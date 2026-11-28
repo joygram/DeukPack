@@ -1,6 +1,6 @@
 {
   "name": "deukpack",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "DeukPack — IDL (.deuk, .proto, .thrift) to typed objects and serializers for C#, Python, JavaScript, TypeScript, C++ and Rust.",
   "main": "dist/index.js",
   "exports": {

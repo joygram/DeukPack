@@ -34,8 +34,44 @@ function arg(name: string, fallback: string): string {
 }
 
 const fmt = (n: number): string => Math.round(n).toLocaleString('en-US');
+// README 표 = 줄임 표기 (12.1M, 358K)
+const short = (n: number): string =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(Math.round(n));
+
+// README 성능 표: 줄 = 언어, 칸 = record, 값 = dppack pack / unpack 초당 횟수 (그 실행 값 그대로)
+function writeReadmeSummary(rows: readonly Row[], languages: readonly string[], records: readonly string[]): void {
+  const names = records.map((record) => record.split('.').pop()!);
+  const summary = [
+    `| dppack, ops/s (pack / unpack) | ${names.join(' | ')} |`,
+    `|---|${names.map(() => '---:|').join('')}`,
+    ...languages.map((language) => {
+      const cells = records.map((record) => {
+        const row = rows.find((one) => one.language === language && one.record === record && one.format === 'dppack');
+        return row ? `${short(row.packPerSec)} / ${short(row.unpackPerSec)}` : '';
+      });
+      return `| ${language} | ${cells.join(' | ')} |`;
+    }),
+  ].join('\n');
+  for (const readme of ['README.md', 'README.ko.md']) {
+    const file = path.join(ROOT, readme);
+    const text = fs.readFileSync(file, 'utf8');
+    const marked = /<!-- bench:begin -->[\s\S]*?<!-- bench:end -->/;
+    if (!marked.test(text)) throw new Error(`${readme} has no <!-- bench:begin --> / <!-- bench:end --> markers`);
+    fs.writeFileSync(file, text.replace(marked, `<!-- bench:begin -->\n${summary}\n<!-- bench:end -->`), 'utf8');
+    console.log(`[bench] wrote ${readme} summary`);
+  }
+}
 
 function main(): void {
+  // --summary-only <result.json>: 다시 재지 않고 그 실행 결과로 README 표만 씀
+  const summaryOnly = arg('--summary-only', '');
+  if (summaryOnly) {
+    const saved = JSON.parse(fs.readFileSync(path.resolve(summaryOnly), 'utf8')) as { rows: Row[] };
+    const languages = [...new Set(saved.rows.map((row) => row.language))];
+    const records = [...new Set(saved.rows.map((row) => row.record))];
+    writeReadmeSummary(saved.rows, languages, records);
+    return;
+  }
   const idl = path.resolve(arg('--idl', path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')));
   const budgetMs = Number(arg('--ms', '150'));
   const languages = arg('--lang', SERIALIZER_LANGUAGES.join(',')).split(',') as GeneratorLanguage[];
@@ -131,24 +167,8 @@ function main(): void {
   if (process.argv.includes('--write-doc')) {
     fs.writeFileSync(DOC, `${doc.join('\n')}\n`, 'utf8');
     console.log(`[bench] wrote ${path.relative(ROOT, DOC).replace(/\\/g, '/')}`);
-    // README 요약 = dppack, record 마다 언어별 pack/unpack 초당 횟수 (같은 실행 값 그대로)
     const shown = fromData.size > 0 ? plans.filter((entry) => fromData.has(entry.name)) : plans;
-    const summary = [
-      `| record (dppack) | ${languages.map((l) => `${l} pack/s, unpack/s`).join(' | ')} |`,
-      `|---|${languages.map(() => '---:|').join('')}`,
-      ...shown.map((plan) => {
-        const cells = languages.map((language) => rows.find((row) => row.language === language && row.record === plan.name && row.format === 'dppack'));
-        return `| ${plan.name.split('.').pop()} | ${cells.map((cell) => (cell ? `${fmt(cell.packPerSec)}, ${fmt(cell.unpackPerSec)}` : '')).join(' | ')} |`;
-      }),
-    ].join('\n');
-    for (const readme of ['README.md', 'README.ko.md']) {
-      const file = path.join(ROOT, readme);
-      const text = fs.readFileSync(file, 'utf8');
-      const marked = /<!-- bench:begin -->[\s\S]*?<!-- bench:end -->/;
-      if (!marked.test(text)) throw new Error(`${readme} has no <!-- bench:begin --> / <!-- bench:end --> markers`);
-      fs.writeFileSync(file, text.replace(marked, `<!-- bench:begin -->\n${summary}\n<!-- bench:end -->`), 'utf8');
-      console.log(`[bench] wrote ${readme} summary`);
-    }
+    writeReadmeSummary(rows, languages, shown.map((plan) => plan.name));
   }
 }
 
