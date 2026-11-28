@@ -58,6 +58,7 @@ export class RustSerializerBackend implements SerializerBackend {
         .map((file) => ({ artifact: 'ser-codec' as const, path: file.path, content: file.content })),
       { artifact: 'ser-gate-host', path: 'dp_gate_diff.rs', content: render('ser_gate_diff.rs.hbs') },
       { artifact: 'ser-gate-host', path: 'main.rs', content: render('ser_gate_host.rs.hbs') },
+      { artifact: 'ser-bench-host', path: 'bench_main.rs', content: render('ser_bench_host.rs.hbs') },
     ];
   }
 }

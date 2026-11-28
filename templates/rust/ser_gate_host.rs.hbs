@@ -9,7 +9,6 @@ mod dp_gate_diff;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::time::Instant;
 
 use dp_gate_diff::DpDiff;
 use {{runtimeModule}}::*;
@@ -183,70 +182,13 @@ fn run_record<T: DpRecord + DpDiff>(stage: &Path, name: &str, log: &mut impl Wri
     steps
 }
 
-// Operations per second: median of five timed rounds after one warm-up round.
-fn rate(mut work: impl FnMut(), budget_ms: f64) -> f64 {
-    let mut round = || {
-        let mut count = 0u64;
-        let start = Instant::now();
-        loop {
-            for _ in 0..64 {
-                work();
-            }
-            count += 64;
-            let elapsed = start.elapsed().as_secs_f64();
-            if elapsed * 1000.0 >= budget_ms {
-                return count as f64 / elapsed;
-            }
-        }
-    };
-    round();
-    let mut rounds: Vec<f64> = (0..5).map(|_| round()).collect();
-    rounds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    rounds[2]
-}
-
-fn bench_record<T: DpRecord>(stage: &Path, name: &str, budget_ms: f64, log: &mut impl Write) {
-    let seed = read_file(&stage.join("oracle").join(format!("{}.filled.seed", name)));
-    let record = match read_record::<T>("dppack", seed) {
-        Ok(record) => record,
-        Err(_) => return,
-    };
-    for &format in FORMATS {
-        if format == "dpcsv" && !T::DP_FLAT {
-            continue;
-        }
-        if format == "xpb" && !T::DP_PROTO {
-            continue;
-        }
-        let data = match pack(&record, format, 1) {
-            Ok(data) => data,
-            Err(_) => continue,
-        };
-        let pack_rate = rate(|| {
-            let _ = pack(&record, format, 1);
-        }, budget_ms);
-        let unpack_rate = rate(|| {
-            let _ = read_record::<T>(format, data.clone());
-        }, budget_ms);
-        let _ = writeln!(log, "bench\t{}\t{}\t{}\t{:.0}\t{:.0}", name, format, data.len(), pack_rate, unpack_rate);
-    }
-}
-
+// the benchmark is its own host (ser_bench_host)
 fn main() {
     let stage_arg = std::env::args().nth(1).expect("usage: ser_gate_host <stage dir>");
     let stage = Path::new(&stage_arg);
     let _ = fs::create_dir_all(stage.join("out"));
     let stdout = std::io::stdout();
     let mut log = std::io::BufWriter::new(stdout.lock());
-    let bench_file = stage.join("bench.ms");
-    if bench_file.exists() {
-        let budget_ms: f64 = fs::read_to_string(&bench_file).unwrap_or_default().trim().parse().unwrap_or(100.0);
-{{#each records}}
-        bench_record::<{{path}}>(stage, "{{canonicalName}}", budget_ms, &mut log);
-{{/each}}
-        let _ = writeln!(log, "done\t0");
-        return;
-    }
     let mut total = 0;
 {{#each records}}
     total += run_record::<{{path}}>(stage, "{{canonicalName}}", &mut log);

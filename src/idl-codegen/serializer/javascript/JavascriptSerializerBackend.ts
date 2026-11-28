@@ -35,6 +35,7 @@ export class JavascriptSerializerBackend implements SerializerBackend {
       { artifact: 'ser-file', path: 'dp_file.js', content: render('ser_file.js.hbs') },
       ...perModule,
       { artifact: 'ser-gate-host', path: 'ser_gate_host.js', content: render('ser_gate_host.js.hbs') },
+      { artifact: 'ser-bench-host', path: 'ser_bench_host.js', content: render('ser_bench_host.js.hbs') },
     ];
   }
 }

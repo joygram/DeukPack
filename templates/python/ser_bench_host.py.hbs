@@ -1,0 +1,81 @@
+# Benchmark host: times each record's pack and unpack per format with pyperf (worker processes, calibrated
+# loops, warm-up, statistics), reports the median as operations per second, and the heap bytes one call holds.
+import os
+import sys
+import tracemalloc
+
+import pyperf
+
+from {{packageName}}.{{runtimeModule}} import DpOutput, DpInput, create_writer, create_reader
+{{#each modules}}
+from {{../packageName}}.{{module}}_codec import {{#each records}}{{recordName}}Codec{{#unless @last}}, {{/unless}}{{/each}}
+{{/each}}
+{{#each records}}
+from {{../packageName}}.{{outputModule}} import {{recordName}}
+{{/each}}
+
+FORMATS = ({{#each formats}}'{{this}}', {{/each}})
+
+
+def emit(line):
+    sys.stdout.buffer.write((line + '\n').encode('utf-8'))
+    sys.stdout.flush()
+
+
+def allocated(work):
+    """Heap bytes one call holds at its peak (tracemalloc: Python keeps no running total of bytes allocated)."""
+    work()
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    base = tracemalloc.get_traced_memory()[0]
+    work()
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    return max(0, peak - base)
+
+
+def bench_record(runner, stage, name, codec, make):
+    with open(os.path.join(stage, 'oracle', name + '.filled.seed'), 'rb') as handle:
+        seed = handle.read()
+    record = codec.read(make(), create_reader('dppack', DpInput(seed)))
+    for format_name in FORMATS:
+        if format_name == 'dpcsv' and not codec.flat:
+            continue
+        if format_name == 'xpb' and not codec.proto:
+            continue
+
+        def pack(format_name=format_name):
+            packed = DpOutput()
+            codec.write(record, create_writer(format_name, packed))
+            return packed.to_bytes()
+
+        data = pack()
+
+        def unpack(format_name=format_name, data=data):
+            return codec.read(make(), create_reader(format_name, DpInput(data)))
+
+        packed = runner.bench_func('%s.%s.pack' % (name, format_name), pack)
+        unpacked = runner.bench_func('%s.%s.unpack' % (name, format_name), unpack)
+        # worker processes return None; the parent holds the results
+        if packed is None or unpacked is None:
+            continue
+        emit('bench\t%s\t%s\t%d\t%.0f\t%.0f\t%d\t%d' % (name, format_name, len(data), 1.0 / packed.median(),
+                                                     1.0 / unpacked.median(), allocated(pack), allocated(unpack)))
+
+
+def add_stage(cmd, args):
+    cmd.append(args.stage)
+
+
+def main():
+    runner = pyperf.Runner(processes=6, values=3, add_cmdline_args=add_stage)
+    runner.argparser.add_argument('stage')
+    args = runner.parse_args()
+{{#each records}}
+    bench_record(runner, args.stage, '{{canonicalName}}', {{recordName}}Codec, {{recordName}})
+{{/each}}
+    if not args.worker:
+        emit('done\t0')
+
+
+main()

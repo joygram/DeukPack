@@ -11,6 +11,8 @@ import {
 } from '../serializer-languages';
 
 const HOST = 'ser_gate_host';
+const BENCH_HOST = 'ser_bench_host';
+const GOOGLE_BENCHMARK = '1.9.1';
 
 
 const UNIX_ARGS = (compiler: string): readonly string[] => [`-DCMAKE_CXX_COMPILER=${compiler}`];
@@ -60,6 +62,9 @@ export const spec: LanguageSpec = {
   buildAndRun(stage, sources, root, platform) {
     const src = path.join(stage, 'src');
     place(src, sources);
+    // the benchmark stage (bench.ms) builds the benchmark host, with Google Benchmark
+    const bench = fs.existsSync(path.join(stage, 'bench.ms'));
+    const binaryName = bench ? BENCH_HOST : HOST;
     // the runtime source, every record's codec source and its gate comparison, compiled in parallel
     const codecSources = sources
       .filter((file) => file.path.endsWith('.cpp') && file.path !== `${HOST}.cpp`
@@ -80,7 +85,20 @@ export const spec: LanguageSpec = {
         '  add_compile_options(-Wall -Wextra -Wpedantic)',
         'endif()',
         'include_directories(${CMAKE_SOURCE_DIR})',
-        `add_executable(${HOST} ${HOST}.cpp ${codecSources.join(' ')})`,
+        ...(bench
+          ? [
+            // the benchmark host: Google Benchmark, fetched once into the build dir
+            'include(FetchContent)',
+            'set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)',
+            'set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)',
+            'set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)',
+            'set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)',
+            `FetchContent_Declare(googlebenchmark URL https://github.com/google/benchmark/archive/refs/tags/v${GOOGLE_BENCHMARK}.tar.gz)`,
+            'FetchContent_MakeAvailable(googlebenchmark)',
+            `add_executable(${BENCH_HOST} ${BENCH_HOST}.cpp ${codecSources.join(' ')})`,
+            `target_link_libraries(${BENCH_HOST} benchmark::benchmark)`,
+          ]
+          : [`add_executable(${HOST} ${HOST}.cpp ${codecSources.join(' ')})`]),
       ].join('\n'),
       'utf8',
     );
@@ -119,9 +137,9 @@ export const spec: LanguageSpec = {
     if (build.status !== 0) return failed(`${platform.name}: cmake build`, build);
 
     const candidates = [
-      path.join(buildDir, config, `${HOST}.exe`),
-      path.join(buildDir, `${HOST}.exe`),
-      path.join(buildDir, HOST),
+      path.join(buildDir, config, `${binaryName}.exe`),
+      path.join(buildDir, `${binaryName}.exe`),
+      path.join(buildDir, binaryName),
     ];
     const host = candidates.find((candidate) => fs.existsSync(candidate));
     if (!host) {

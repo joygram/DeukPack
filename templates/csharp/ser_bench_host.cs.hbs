@@ -1,0 +1,144 @@
+// Benchmark host: times each record's pack and unpack per format with BenchmarkDotNet (pilot, warm-up,
+// outlier removal, statistics, MemoryDiagnoser), reports the median as operations per second and the bytes one
+// call allocates.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.Diagnosers;
+using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Running;
+using BenchmarkDotNet.Toolchains.InProcess.Emit;
+using Perfolizer.Horology;
+
+namespace {{namespaceName}}
+{
+
+public sealed class DpBenchCase
+{
+    public string Record = "";
+    public string Format = "";
+    public int Bytes;
+    public Action Pack = () => { };
+    public Action Unpack = () => { };
+}
+
+public class DpCodecBench
+{
+    // filled by Main before the run; the in-process toolchain shares it
+    public static readonly Dictionary<string, DpBenchCase> Cases = new Dictionary<string, DpBenchCase>();
+
+    public static IEnumerable<string> CaseNames() => Cases.Keys;
+
+    [ParamsSource(nameof(CaseNames))]
+    public string Case = "";
+
+    private Action pack = () => { };
+    private Action unpack = () => { };
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        pack = Cases[Case].Pack;
+        unpack = Cases[Case].Unpack;
+    }
+
+    [Benchmark]
+    public void Pack() => pack();
+
+    [Benchmark]
+    public void Unpack() => unpack();
+}
+
+public static class Program
+{
+    private static readonly string[] Formats = { {{#each formats}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}} };
+
+    private static void AddRecord<T>(string stage, string name, bool flat, bool proto, Action<T, IDpWriter> write, Func<T, IDpReader, T> read, Func<T> make)
+    {
+        byte[] seed = File.ReadAllBytes(Path.Combine(stage, "oracle", name + ".filled.seed"));
+        T record = read(make(), DpSerializer.CreateReader(DpFormat.DpPack, new DpInput(seed)));
+        foreach (string format in Formats)
+        {
+            if (format == DpFormat.DpCsv && !flat) continue;
+            if (format == DpFormat.Xpb && !proto) continue;
+            var first = new DpOutput();
+            write(record, DpSerializer.CreateWriter(format, first));
+            byte[] data = first.ToBytes();
+            DpCodecBench.Cases[name + "|" + format] = new DpBenchCase
+            {
+                Record = name,
+                Format = format,
+                Bytes = data.Length,
+                Pack = () =>
+                {
+                    var packed = new DpOutput();
+                    write(record, DpSerializer.CreateWriter(format, packed));
+                    packed.ToBytes();
+                },
+                Unpack = () => read(make(), DpSerializer.CreateReader(format, new DpInput(data))),
+            };
+        }
+    }
+
+    public static int Main(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("usage: ser_bench_host <stage dir>");
+            return 2;
+        }
+
+        string stage = args[0];
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        double budgetMs = double.Parse(File.ReadAllText(Path.Combine(stage, "bench.ms")).Trim(), invariant);
+{{#each records}}
+        AddRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Write, {{qualifiedType}}Codec.Read, () => new {{qualifiedType}}());
+{{/each}}
+
+        var job = Job.Default
+            .WithToolchain(InProcessEmitToolchain.Instance)
+            .WithWarmupCount(5)
+            .WithIterationCount(15)
+            .WithIterationTime(TimeInterval.FromMilliseconds(budgetMs));
+        var config = ManualConfig.CreateEmpty()
+            .AddJob(job)
+            .AddDiagnoser(MemoryDiagnoser.Default)
+            .AddLogger(BenchmarkDotNet.Loggers.NullLogger.Instance)
+            .AddColumnProvider(BenchmarkDotNet.Columns.DefaultColumnProviders.Instance)
+            .WithOption(ConfigOptions.DisableLogFile, true)
+            .WithArtifactsPath(Path.Combine(stage, "bdn"));
+        var summary = BenchmarkRunner.Run<DpCodecBench>(config);
+
+        // one line per case: median ns → operations per second, allocated bytes per operation
+        var rows = new Dictionary<string, (double pack, double unpack, long packBytes, long unpackBytes)>();
+        foreach (var report in summary.Reports)
+        {
+            if (report.ResultStatistics == null) continue;
+            string name = (string)report.BenchmarkCase.Parameters["Case"];
+            double rate = 1e9 / report.ResultStatistics.Median;
+            long bytes = report.GcStats.GetBytesAllocatedPerOperation(report.BenchmarkCase) ?? 0;
+            rows.TryGetValue(name, out var row);
+            if (report.BenchmarkCase.Descriptor.WorkloadMethod.Name == "Pack") row = (rate, row.unpack, bytes, row.unpackBytes);
+            else row = (row.pack, rate, row.packBytes, bytes);
+            rows[name] = row;
+        }
+
+        using var log = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        foreach (var entry in DpCodecBench.Cases)
+        {
+            if (!rows.TryGetValue(entry.Key, out var row)) continue;
+            log.Write("bench\t" + entry.Value.Record + "\t" + entry.Value.Format + "\t" + entry.Value.Bytes.ToString(invariant) + "\t"
+                + row.pack.ToString("F0", invariant) + "\t" + row.unpack.ToString("F0", invariant) + "\t"
+                + row.packBytes.ToString(invariant) + "\t" + row.unpackBytes.ToString(invariant) + "\n");
+        }
+
+        log.Write("done\t0\n");
+        log.Flush();
+        return 0;
+    }
+}
+}

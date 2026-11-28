@@ -95,54 +95,11 @@ function runRecord(stage, name, codec, make) {
   return steps;
 }
 
-// Operations per second: median of five timed rounds after one warm-up round.
-function rate(work, budgetMs) {
-  const round = () => {
-    let count = 0;
-    const start = process.hrtime.bigint();
-    let elapsed = 0n;
-    do {
-      for (let i = 0; i < 64; i += 1) work();
-      count += 64;
-      elapsed = process.hrtime.bigint() - start;
-    } while (elapsed < BigInt(Math.round(budgetMs * 1e6)));
-    return (count * 1e9) / Number(elapsed);
-  };
-  round();
-  return [round(), round(), round(), round(), round()].sort((a, b) => a - b)[2];
-}
-
-function benchRecord(stage, name, codec, make, budgetMs) {
-  const seed = fs.readFileSync(path.join(stage, 'oracle', `${name}.filled.seed`));
-  const record = codec.read(make(), createReader('dppack', new DpInput(seed)));
-  for (const format of FORMATS) {
-    if (format === 'dpcsv' && !codec.flat) continue;
-    if (format === 'xpb' && !codec.proto) continue;
-    const pack = () => {
-      const packed = new DpOutput();
-      codec.write(record, createWriter(format, packed));
-      return packed.toBytes();
-    };
-    const data = pack();
-    const packRate = rate(pack, budgetMs);
-    const unpackRate = rate(() => codec.read(make(), createReader(format, new DpInput(data))), budgetMs);
-    console.log(`bench\t${name}\t${format}\t${data.length}\t${Math.round(packRate)}\t${Math.round(unpackRate)}`);
-  }
-}
-
+// the benchmark is its own host (ser_bench_host)
 const stage = process.argv[2];
 fs.mkdirSync(path.join(stage, 'out'), { recursive: true });
-const benchFile = path.join(stage, 'bench.ms');
-if (fs.existsSync(benchFile)) {
-  const budgetMs = Number(fs.readFileSync(benchFile, 'utf8').trim());
+let total = 0;
 {{#each records}}
-  benchRecord(stage, '{{canonicalName}}', { ...{{recordName}}Codec, equals: {{recordName}}Equals }, () => new {{recordName}}(), budgetMs);
+total += runRecord(stage, '{{canonicalName}}', { ...{{recordName}}Codec, equals: {{recordName}}Equals }, () => new {{recordName}}());
 {{/each}}
-  console.log('done\t0');
-} else {
-  let total = 0;
-{{#each records}}
-  total += runRecord(stage, '{{canonicalName}}', { ...{{recordName}}Codec, equals: {{recordName}}Equals }, () => new {{recordName}}());
-{{/each}}
-  console.log(`done\t${total}`);
-}
+console.log(`done\t${total}`);

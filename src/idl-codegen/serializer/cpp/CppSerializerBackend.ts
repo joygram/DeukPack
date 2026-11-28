@@ -68,6 +68,7 @@ export class CppSerializerBackend implements SerializerBackend {
       ...perModule,
       { artifact: 'ser-gate-host', path: 'dp_gate_diff.hpp', content: render('ser_gate_diff.hpp.hbs') },
       { artifact: 'ser-gate-host', path: 'ser_gate_host.cpp', content: render('ser_gate_host.cpp.hbs') },
+      { artifact: 'ser-bench-host', path: 'ser_bench_host.cpp', content: render('ser_bench_host.cpp.hbs') },
     ];
   }
 }

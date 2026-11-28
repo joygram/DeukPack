@@ -37,6 +37,7 @@ export class PythonSerializerBackend implements SerializerBackend {
       })),
       { artifact: 'ser-gate-host', path: 'dp_gate_diff.py', content: render('ser_gate_diff.py.hbs') },
       { artifact: 'ser-gate-host', path: 'ser_gate_host.py', content: render('ser_gate_host.py.hbs') },
+      { artifact: 'ser-bench-host', path: 'ser_bench_host.py', content: render('ser_bench_host.py.hbs') },
     ];
   }
 }

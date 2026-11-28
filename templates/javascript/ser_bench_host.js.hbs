@@ -1,0 +1,75 @@
+// Benchmark host: times each record's pack and unpack per format with tinybench (warm-up, sample statistics),
+// reports the median latency as operations per second, and the heap bytes one call allocates.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as v8 from 'node:v8';
+import * as vm from 'node:vm';
+import { Bench } from 'tinybench';
+import { DpOutput, DpInput, createWriter, createReader } from './{{runtimeModule}}.js';
+{{#each modules}}
+import { {{#each records}}{{recordName}}Codec{{#unless @last}}, {{/unless}}{{/each}} } from './{{module}}.codec.js';
+{{/each}}
+{{#each imports}}
+import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
+{{/each}}
+
+const FORMATS = [{{#each formats}}'{{this}}'{{#unless @last}}, {{/unless}}{{/each}}];
+
+// heap bytes one call allocates: full gc, then heapUsed growth over 64 calls (fits the young space, no gc between)
+v8.setFlagsFromString('--expose-gc');
+const collect = vm.runInNewContext('gc');
+function allocated(work) {
+  work();
+  collect();
+  const before = process.memoryUsage().heapUsed;
+  for (let i = 0; i < 64; i += 1) work();
+  return Math.max(0, Math.round((process.memoryUsage().heapUsed - before) / 64));
+}
+
+// one tinybench sample = a batch of calls long enough (>= 0.5 ms) for the timer to resolve
+function batchSize(work) {
+  for (let n = 1; ; n *= 2) {
+    const start = performance.now();
+    for (let i = 0; i < n; i += 1) work();
+    if (performance.now() - start >= 0.5) return n;
+  }
+}
+
+// operations per second = batch / median sample latency (ms) of tinybench
+async function opsPerSecond(work, budgetMs) {
+  const n = batchSize(work);
+  const bench = new Bench({ time: budgetMs, warmupTime: Math.max(100, budgetMs / 5) });
+  bench.add('work', () => {
+    for (let i = 0; i < n; i += 1) work();
+  });
+  await bench.run();
+  const result = bench.tasks[0].result;
+  if (result.state !== 'completed') throw new Error(`tinybench: ${result.state}`);
+  return (1000 * n) / result.latency.p50;
+}
+
+async function benchRecord(stage, name, codec, make, budgetMs) {
+  const seed = fs.readFileSync(path.join(stage, 'oracle', `${name}.filled.seed`));
+  const record = codec.read(make(), createReader('dppack', new DpInput(seed)));
+  for (const format of FORMATS) {
+    if (format === 'dpcsv' && !codec.flat) continue;
+    if (format === 'xpb' && !codec.proto) continue;
+    const pack = () => {
+      const packed = new DpOutput();
+      codec.write(record, createWriter(format, packed));
+      return packed.toBytes();
+    };
+    const data = pack();
+    const unpack = () => codec.read(make(), createReader(format, new DpInput(data)));
+    const packRate = await opsPerSecond(pack, budgetMs);
+    const unpackRate = await opsPerSecond(unpack, budgetMs);
+    console.log(`bench\t${name}\t${format}\t${data.length}\t${Math.round(packRate)}\t${Math.round(unpackRate)}\t${allocated(pack)}\t${allocated(unpack)}`);
+  }
+}
+
+const stage = process.argv[2];
+const budgetMs = Number(fs.readFileSync(path.join(stage, 'bench.ms'), 'utf8').trim());
+{{#each records}}
+await benchRecord(stage, '{{canonicalName}}', {{recordName}}Codec, () => new {{recordName}}(), budgetMs);
+{{/each}}
+console.log('done\t0');

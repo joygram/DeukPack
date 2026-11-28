@@ -15,9 +15,11 @@ export const spec: LanguageSpec = {
       const check = run(process.execPath, ['--check', path.join(src, name)], root);
       if (check.status !== 0) return failed(`node --check ${name}`, check);
     }
+    // the benchmark stage (bench.ms) runs the benchmark host
+    const host = path.join(src, fs.existsSync(path.join(stage, 'bench.ms')) ? 'ser_bench_host.js' : 'ser_gate_host.js');
     if (!platform.native) {
-      return platform.exec(['node', platform.pathOf(path.join(src, 'ser_gate_host.js')), platform.pathOf(stage)], root);
+      return platform.exec(['node', platform.pathOf(host), platform.pathOf(stage)], root);
     }
-    return run(process.execPath, [path.join(src, 'ser_gate_host.js'), stage], root);
+    return run(process.execPath, [host, stage], root);
   },
 };

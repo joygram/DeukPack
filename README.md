@@ -40,17 +40,61 @@ Only cells whose gate (`npm run verify`) passes are listed. An empty cell means 
 
 ## Performance
 
-Operations per second, `dppack`, one machine, one run. Written by `npm run bench -- --write-doc`.
+One machine, one run. Written by `npm run bench -- --write-doc`.
 
 <!-- bench:begin -->
+Measured with each language's standard harness: TS, JS = tinybench / Python = pyperf / C++ = Google Benchmark / C# = BenchmarkDotNet / Rust = criterion.
+
+**1. Speed**: dppack operations per second, pack / unpack. Higher = faster
+
 | dppack, ops/s (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 2.90M / 12.1M | 643K / 1.20M | 162K / 238K | 20K / 31K |
-| javascript | 3.08M / 11.3M | 649K / 1.26M | 167K / 237K | 20K / 31K |
-| python | 582K / 359K | 101K / 62K | 25K / 17K | 4K / 2K |
-| cpp | 16.9M / 17.8M | 7.18M / 3.56M | 2.46M / 417K | 359K / 112K |
-| csharp | 42.6M / 37.9M | 8.44M / 5.73M | 1.74M / 866K | 278K / 115K |
-| rust | 8.05M / 13.0M | 2.78M / 2.36M | 1.36M / 530K | 277K / 69K |
+| typescript | 2.38M / 6.51M | 526K / 809K | 164K / 238K | 16K / 27K |
+| javascript | 2.65M / 11.3M | 724K / 1.33M | 190K / 311K | 21K / 37K |
+| python | 614K / 379K | 104K / 65K | 26K / 17K | 5K / 2K |
+| cpp | 16.8M / 20.2M | 7.48M / 4.05M | 2.58M / 444K | 375K / 120K |
+| csharp | 23.8M / 20.0M | 5.02M / 3.11M | 1.19M / 658K | 156K / 74K |
+| rust | 7.40M / 12.7M | 2.91M / 2.46M | 1.42M / 524K | 275K / 73K |
+
+**2. dppack vs other formats**: ×N = dppack is N times as fast (geometric mean over records). Below ×1 = slower
+
+| dppack speed vs (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
+|---|---:|---:|---:|---:|
+| typescript | ×2.2 / ×2.6 | ×1.0 / ×1.0 | ×1.3 / ×1.7 | ×4.7 / ×6.0 |
+| javascript | ×2.7 / ×3.6 | ×1.1 / ×1.0 | ×1.4 / ×2.0 | ×5.5 / ×8.0 |
+| python | ×1.7 / ×1.8 | ×1.2 / ×1.2 | ×1.4 / ×1.2 | ×2.4 / ×6.3 |
+| cpp | ×1.5 / ×1.5 | ×1.3 / ×1.0 | ×1.4 / ×1.1 | ×3.3 / ×4.8 |
+| csharp | ×1.5 / ×1.4 | ×1.3 / ×1.0 | ×1.3 / ×1.1 | ×4.0 / ×6.6 |
+| rust | ×1.7 / ×1.3 | ×1.0 / ×1.0 | ×1.1 / ×1.1 | ×3.5 / ×6.9 |
+
+**3. Encoded size**: bytes per record. Smaller = less network and disk
+
+| bytes | dppack | xpb | xtbinary | xtcompact | dpjson |
+|---|---:|---:|---:|---:|---:|
+| Point | 17 | 17 | 15 | 9 | 24 |
+| Flat | 130 | 122 | 162 | 83 | 316 |
+| Bundles | 596 |  | 722 | 483 | 1215 |
+| Tree | 3462 | 2839 | 4849 | 2851 | 7038 |
+
+**4. Memory**: heap bytes per call, pack / unpack, and how many times less than other formats. Smaller = less GC. Python = peak held during the call, others = total allocated
+
+| dppack heap bytes per call (pack / unpack) | Point | Flat | Bundles | Tree |
+|---|---:|---:|---:|---:|
+| typescript | 715 / 318 | 1K / 1K | 12K / 11K | 47K / 66K |
+| javascript | 715 / 316 | 1K / 2K | 12K / 11K | 43K / 67K |
+| python | 767 / 1K | 702 / 4K | 1K / 8K | 7K / 105K |
+| cpp | 41 / 32 | 154 / 37 | 620 / 2K | 6K / 13K |
+| csharp | 400 / 104 | 512 / 312 | 3K / 4K | 12K / 23K |
+| rust | 72 / 41 | 520 / 180 | 2K / 3K | 8K / 15K |
+
+| dppack uses N× less memory than (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
+|---|---:|---:|---:|---:|
+| typescript | ×3.1 / ×5.4 | ×1.0 / ×1.0 | ×1.4 / ×1.8 | ×2.0 / ×3.7 |
+| javascript | ×3.2 / ×5.2 | ×1.0 / ×1.0 | ×1.5 / ×1.8 | ×5.1 / ×3.5 |
+| python | ×0.9 / ×1.0 | ×1.1 / ×1.0 | ×0.9 / ×1.0 | ×1.6 / ×1.2 |
+| cpp | ×8.3 / ×39 | ×1.3 / ×1.0 | ×2.2 / ×3.1 | ×7.4 / ×11 |
+| csharp | ×1.2 / ×1.6 | ×1.2 / ×1.0 | ×0.9 / ×1.2 | ×6.4 / ×5.4 |
+| rust | ×1.3 / ×3.3 | ×1.0 / ×1.1 | ×0.8 / ×1.1 | ×2.4 / ×3.7 |
 <!-- bench:end -->
 
 - Machine, method and every format: [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)

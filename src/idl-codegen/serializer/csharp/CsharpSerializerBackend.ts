@@ -40,6 +40,7 @@ export class CsharpSerializerBackend implements SerializerBackend {
       { artifact: 'ser-runtime', path: `${CS_RUNTIME_FILE}.cs`, content: render('ser_runtime.cs.hbs') },
       ...perModule,
       { artifact: 'ser-gate-host', path: 'ser_gate_host.cs', content: render('ser_gate_host.cs.hbs') },
+      { artifact: 'ser-bench-host', path: 'ser_bench_host.cs', content: render('ser_bench_host.cs.hbs') },
     ];
   }
 }

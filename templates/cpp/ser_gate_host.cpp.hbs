@@ -249,75 +249,7 @@ int RunRecord(const std::filesystem::path& stage, const std::string& name, bool 
     return steps;
 }
 
-// A call the compiler cannot see through: what is handed to it has to exist in full, so a measured pack
-// really leaves its bytes and a measured unpack really leaves its object.
-void Keep(const void*) {}
-void (*volatile g_keep)(const void*) = Keep;
-
-// Operations per second: median of five timed rounds after one warm-up round.
-template <typename Work>
-double Rate(const Work& work, double budget_ms) {
-    const auto one_round = [&]() {
-        long long count = 0;
-        const auto start = std::chrono::steady_clock::now();
-        for (;;) {
-            for (int i = 0; i < 64; i += 1) work();
-            count += 64;
-            const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-            if (elapsed.count() * 1000.0 >= budget_ms) return static_cast<double>(count) / elapsed.count();
-        }
-    };
-    one_round();
-    std::vector<double> rounds;
-    for (int i = 0; i < 5; i += 1) rounds.push_back(one_round());
-    std::sort(rounds.begin(), rounds.end());
-    return rounds[2];
-}
-
-{{#if pmr}}
-inline constexpr std::size_t kBenchArenaBytes = 1024 * 1024;
-
-{{/if}}
-template <typename Record>
-void BenchRecord(const std::filesystem::path& stage, const std::string& name, bool flat, bool proto, double budget_ms) {
-    Record record;
-    {
-        DpInput seed(ReadFile(stage / "oracle" / (name + ".filled.seed")));
-        DpRead(record, *DpCreateReader("dppack", seed));
-    }
-{{#if pmr}}
-    // An arena is used the way it is meant to be: one buffer, large enough that the upstream is never asked,
-    // each object built over it and the whole of it given back before the next. The resource is constructed
-    // anew over the buffer for each object: release() is not required to rewind a caller's buffer, and the
-    // MSVC library does not, so a kept resource would walk off the end of it.
-    std::vector<std::byte> arena_buffer(kBenchArenaBytes);
-{{/if}}
-    for (const std::string_view format : kDpFormats) {
-        if (format == "dpcsv" && !flat) continue;
-        if (format == "xpb" && !proto) continue;
-        // Measured: the calls a user makes. Each pack returns the bytes, each unpack builds a new object.
-        const std::vector<std::uint8_t> data = DpPack(record, format);
-        const double pack_rate = Rate([&]() {
-            const std::vector<std::uint8_t> packed = DpPack(record, format);
-            g_keep(&packed);
-        }, budget_ms);
-{{#if pmr}}
-        const double unpack_rate = Rate([&]() {
-            std::pmr::monotonic_buffer_resource arena(arena_buffer.data(), arena_buffer.size(), std::pmr::new_delete_resource());
-            Record back(&arena);
-            DpUnpack(back, data, format);
-            g_keep(&back);
-        }, budget_ms);
-{{else}}
-        const double unpack_rate = Rate([&]() {
-            Record back;
-            DpUnpack(back, data, format);
-            g_keep(&back);
-        }, budget_ms);
-{{/if}}
-        std::printf("bench\t%s\t%s\t%zu\t%.0f\t%.0f\n", name.c_str(), std::string(format).c_str(), data.size(), pack_rate, unpack_rate);
-    }
-}
+// the benchmark is its own host (ser_bench_host)
 
 }  // namespace
 
@@ -329,15 +261,6 @@ int main(int argc, char** argv) {
     try {
         const std::filesystem::path stage(argv[1]);
         std::filesystem::create_directories(stage / "out");
-        if (std::filesystem::exists(stage / "bench.ms")) {
-            const std::vector<std::uint8_t> text = ReadFile(stage / "bench.ms");
-            const double budget_ms = std::stod(std::string(text.begin(), text.end()));
-{{#each records}}
-            BenchRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", k{{recordName}}DpFlat, k{{recordName}}DpProto, budget_ms);
-{{/each}}
-            std::printf("done\t0\n");
-            return 0;
-        }
 {{#if pmr}}
         std::pmr::set_default_resource(&g_default_resource);
 {{/if}}

@@ -1,0 +1,136 @@
+// Benchmark host: times each record's pack and unpack per format with criterion (warm-up, sampling, outlier
+// analysis, bootstrap statistics), reports the median as operations per second, and the heap bytes one call
+// allocates (the system allocator behind a counter).
+#![allow(non_snake_case, non_camel_case_types, dead_code, unused_imports, clippy::all)]
+
+mod {{runtimeModule}};
+mod {{modelModule}};
+mod {{codecModule}};
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use criterion::Criterion;
+use {{runtimeModule}}::*;
+
+struct DpCountingAlloc;
+static DP_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+unsafe impl std::alloc::GlobalAlloc for DpCountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        DP_ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
+        std::alloc::System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        std::alloc::System.dealloc(ptr, layout)
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        DP_ALLOCATED.fetch_add(new_size, Ordering::Relaxed);
+        std::alloc::System.realloc(ptr, layout, new_size)
+    }
+}
+#[global_allocator]
+static DP_ALLOC: DpCountingAlloc = DpCountingAlloc;
+
+const FORMATS: &[&str] = &[{{#each formats}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}}];
+
+// heap bytes one call allocates, over 256 calls
+fn allocated(mut work: impl FnMut()) -> usize {
+    work();
+    let before = DP_ALLOCATED.load(Ordering::Relaxed);
+    for _ in 0..256 {
+        work();
+    }
+    (DP_ALLOCATED.load(Ordering::Relaxed) - before) / 256
+}
+
+fn read_record<T: DpRecord>(format: &str, data: &[u8]) -> DpResult<T> {
+    let mut input = DpInput::new(data.to_vec());
+    let mut record = T::default();
+    let mut reader = dp_create_reader(format, &mut input)?;
+    record.dp_read(&mut *reader)?;
+    Ok(record)
+}
+
+fn pack<T: DpRecord>(record: &T, format: &str) -> DpResult<Vec<u8>> {
+    let mut out = DpOutput::new();
+    {
+        let mut writer = dp_create_writer(format, &mut out)?;
+        record.dp_write(&mut *writer)?;
+    }
+    Ok(out.into_bytes())
+}
+
+// criterion's median estimate (ns) from <out>/<id>/new/estimates.json
+fn median_ns(out: &Path, id: &str) -> f64 {
+    let text = fs::read_to_string(out.join(id).join("new").join("estimates.json")).unwrap_or_default();
+    let after = text.find("\"median\"").map(|at| &text[at..]).unwrap_or("");
+    let value = after.find("\"point_estimate\":").map(|at| &after[at + "\"point_estimate\":".len()..]).unwrap_or("");
+    let end = value.find(|c: char| c == ',' || c == '}').unwrap_or(value.len());
+    value[..end].trim().parse().unwrap_or(f64::NAN)
+}
+
+fn bench_record<T: DpRecord>(c: &mut Criterion, out: &Path, stage: &Path, name: &str, log: &mut impl Write) {
+    let seed = fs::read(stage.join("oracle").join(format!("{}.filled.seed", name))).unwrap_or_default();
+    let record = match read_record::<T>("dppack", &seed) {
+        Ok(record) => record,
+        Err(_) => return,
+    };
+    for &format in FORMATS {
+        if format == "dpcsv" && !T::DP_FLAT {
+            continue;
+        }
+        if format == "xpb" && !T::DP_PROTO {
+            continue;
+        }
+        let data = match pack(&record, format) {
+            Ok(data) => data,
+            Err(_) => continue,
+        };
+        let pack_id = format!("{}.{}.pack", name, format);
+        let unpack_id = format!("{}.{}.unpack", name, format);
+        c.bench_function(&pack_id, |b| b.iter(|| criterion::black_box(pack(&record, format))));
+        c.bench_function(&unpack_id, |b| b.iter(|| criterion::black_box(read_record::<T>(format, &data))));
+        let pack_bytes = allocated(|| {
+            let _ = criterion::black_box(pack(&record, format));
+        });
+        let unpack_bytes = allocated(|| {
+            let _ = criterion::black_box(read_record::<T>(format, &data));
+        });
+        let _ = writeln!(
+            log,
+            "bench\t{}\t{}\t{}\t{:.0}\t{:.0}\t{}\t{}",
+            name,
+            format,
+            data.len(),
+            1e9 / median_ns(out, &pack_id),
+            1e9 / median_ns(out, &unpack_id),
+            pack_bytes,
+            unpack_bytes
+        );
+    }
+}
+
+fn main() {
+    let stage_arg = std::env::args().nth(1).expect("usage: ser_bench_host <stage dir>");
+    let stage = Path::new(&stage_arg);
+    let budget_ms: f64 = fs::read_to_string(stage.join("bench.ms")).unwrap_or_default().trim().parse().unwrap_or(250.0);
+    let out: PathBuf = stage.join("criterion");
+    let _ = fs::remove_dir_all(&out);
+    let mut c = Criterion::default()
+        .output_directory(&out)
+        .without_plots()
+        .warm_up_time(Duration::from_millis((budget_ms * 2.0) as u64))
+        .measurement_time(Duration::from_millis((budget_ms * 8.0) as u64));
+    let mut log: Vec<u8> = Vec::new();
+{{#each records}}
+    bench_record::<{{path}}>(&mut c, &out, stage, "{{canonicalName}}", &mut log);
+{{/each}}
+    // criterion writes its own report to stdout; the bench lines follow it
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let _ = lock.write_all(&log);
+    let _ = writeln!(lock, "done\t0");
+}

@@ -35,6 +35,7 @@ export class TypescriptSerializerBackend implements SerializerBackend {
       { artifact: 'ser-file', path: 'dp_file.ts', content: render('ser_file.ts.hbs') },
       ...perModule,
       { artifact: 'ser-gate-host', path: 'ser_gate_host.ts', content: render('ser_gate_host.ts.hbs') },
+      { artifact: 'ser-bench-host', path: 'ser_bench_host.ts', content: render('ser_bench_host.ts.hbs') },
     ];
   }
 }

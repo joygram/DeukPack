@@ -34,7 +34,8 @@ function libraryProject() {
   ].join('\n');
 }
 
-function hostProject(libraryProjectPath) {
+// packages: [[name, version], ...] NuGet references (the benchmark host's BenchmarkDotNet)
+function hostProject(libraryProjectPath, packages = []) {
   return [
     '<Project Sdk="Microsoft.NET.Sdk">',
     '  <PropertyGroup>',
@@ -47,6 +48,9 @@ function hostProject(libraryProjectPath) {
     '  </PropertyGroup>',
     ...(libraryProjectPath
       ? ['  <ItemGroup>', `    <ProjectReference Include="${libraryProjectPath}" />`, '  </ItemGroup>']
+      : []),
+    ...(packages.length > 0
+      ? ['  <ItemGroup>', ...packages.map(([name, version]) => `    <PackageReference Include="${name}" Version="${version}" />`), '  </ItemGroup>']
       : []),
     '</Project>',
   ].join('\n');

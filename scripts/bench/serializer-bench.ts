@@ -33,15 +33,99 @@ function arg(name: string, fallback: string): string {
   return index >= 0 && process.argv[index + 1] ? process.argv[index + 1]! : fallback;
 }
 
+// each language's host times with its ecosystem's benchmark harness (templates/*/ser_bench_host.*)
+const BENCH_TOOLS = 'TS, JS = tinybench / Python = pyperf / C++ = Google Benchmark / C# = BenchmarkDotNet / Rust = criterion';
+
 const fmt = (n: number): string => Math.round(n).toLocaleString('en-US');
 // README 표 = 줄임 표기 (12.1M, 358K)
 const short = (n: number): string =>
   n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(Math.round(n));
 
+const OTHERS = ['xpb', 'xtbinary', 'xtcompact', 'dpjson'] as const;
+const times = (n: number): string => (n >= 10 ? `×${Math.round(n)}` : `×${n.toFixed(1)}`);
+const geomean = (values: readonly number[]): number => Math.exp(values.reduce((sum, v) => sum + Math.log(v), 0) / values.length);
+const find = (rows: readonly Row[], language: string, record: string, format: string): Row | undefined =>
+  rows.find((one) => one.language === language && one.record === record && one.format === format);
+
+function ratioTable(rows: readonly Row[], languages: readonly string[], records: readonly string[]): string[] {
+  const cell = (language: string, format: string): string => {
+    const pairs = records
+      .map((record) => [find(rows, language, record, 'dppack'), find(rows, language, record, format)] as const)
+      .filter((pair): pair is readonly [Row, Row] => pair[0] !== undefined && pair[1] !== undefined);
+    if (pairs.length === 0) return '';
+    const pack = geomean(pairs.map(([dp, other]) => dp.packPerSec / other.packPerSec));
+    const unpack = geomean(pairs.map(([dp, other]) => dp.unpackPerSec / other.unpackPerSec));
+    return `${times(pack)} / ${times(unpack)}`;
+  };
+  return [
+    `| dppack speed vs (pack / unpack) | ${OTHERS.join(' | ')} |`,
+    `|---|${OTHERS.map(() => '---:|').join('')}`,
+    ...languages.map((language) => `| ${language} | ${OTHERS.map((format) => cell(language, format)).join(' | ')} |`),
+  ];
+}
+
+function sizeTable(rows: readonly Row[], records: readonly string[], names: readonly string[]): string[] {
+  const formats = ['dppack', ...OTHERS];
+  return [
+    `| bytes | ${formats.join(' | ')} |`,
+    `|---|${formats.map(() => '---:|').join('')}`,
+    ...records.map((record, i) => {
+      const cells = formats.map((format) => rows.find((one) => one.record === record && one.format === format)?.bytes ?? '');
+      return `| ${names[i]} | ${cells.join(' | ')} |`;
+    }),
+  ];
+}
+
+// 할당 바이트 = 그 언어 호스트가 재는 경우만
+function allocTable(rows: readonly Row[], records: readonly string[], names: readonly string[]): string[] {
+  const measured = [...new Set(rows.filter((one) => one.packAlloc !== undefined).map((one) => one.language))];
+  if (measured.length === 0) return [];
+  const bytes = (language: string, record: string): string => {
+    const row = find(rows, language, record, 'dppack');
+    return row?.packAlloc !== undefined ? `${short(row.packAlloc)} / ${short(row.unpackAlloc!)}` : '';
+  };
+  // 배수 = 그 포맷 할당 ÷ dppack 할당 (기하평균). 1 초과 = dppack 이 덜 씀
+  const less = (language: string, format: string): string => {
+    const pairs = records
+      .map((record) => [find(rows, language, record, 'dppack'), find(rows, language, record, format)] as const)
+      .filter((pair): pair is readonly [Row, Row] => pair[0]?.packAlloc !== undefined && pair[1]?.packAlloc !== undefined);
+    const ratio = (key: 'packAlloc' | 'unpackAlloc'): string => {
+      const usable = pairs.filter(([dp, other]) => dp[key]! > 0 && other[key]! > 0);
+      return usable.length === 0 ? '-' : times(geomean(usable.map(([dp, other]) => other[key]! / dp[key]!)));
+    };
+    return pairs.length === 0 ? '' : `${ratio('packAlloc')} / ${ratio('unpackAlloc')}`;
+  };
+  return [
+    `| dppack heap bytes per call (pack / unpack) | ${names.join(' | ')} |`,
+    `|---|${names.map(() => '---:|').join('')}`,
+    ...measured.map((language) => `| ${language} | ${records.map((record) => bytes(language, record)).join(' | ')} |`),
+    '',
+    `| dppack uses N× less memory than (pack / unpack) | ${OTHERS.join(' | ')} |`,
+    `|---|${OTHERS.map(() => '---:|').join('')}`,
+    ...measured.map((language) => `| ${language} | ${OTHERS.map((format) => less(language, format)).join(' | ')} |`),
+  ];
+}
+
 // README 성능 표: 줄 = 언어, 칸 = record, 값 = dppack pack / unpack 초당 횟수 (그 실행 값 그대로)
 function writeReadmeSummary(rows: readonly Row[], languages: readonly string[], records: readonly string[]): void {
   const names = records.map((record) => record.split('.').pop()!);
-  const summary = [
+  const caption = {
+    'README.md': [
+      `Measured with each language's standard harness: ${BENCH_TOOLS}.\n\n**1. Speed**: dppack operations per second, pack / unpack. Higher = faster`,
+      '**2. dppack vs other formats**: ×N = dppack is N times as fast (geometric mean over records). Below ×1 = slower',
+      '**3. Encoded size**: bytes per record. Smaller = less network and disk',
+      '**4. Memory**: heap bytes per call, pack / unpack, and how many times less than other formats. Smaller = less GC. Python = peak held during the call, others = total allocated',
+    ],
+    'README.ko.md': [
+      `언어별 표준 벤치마크 도구로 측정: ${BENCH_TOOLS}.\n\n**1. 속도**: dppack 초당 횟수, pack / unpack. 클수록 빠름`,
+      '**2. 다른 포맷 대비 배수**: ×N = dppack 이 N배 빠름 (record 기하평균). ×1 미만 = 느림',
+      '**3. 인코딩 크기**: record 하나의 바이트. 작을수록 네트워크, 디스크 절약',
+      '**4. 메모리**: 호출당 힙 바이트 pack / unpack, 다른 포맷보다 몇 배 덜 쓰는지. 작을수록 GC 부담 적음. Python = 호출 중 최대 점유, 나머지 = 총 할당',
+    ],
+  } as const;
+  const alloc = allocTable(rows, records, names);
+  const build = (c: readonly string[]): string => [
+    c[0], '',
     `| dppack, ops/s (pack / unpack) | ${names.join(' | ')} |`,
     `|---|${names.map(() => '---:|').join('')}`,
     ...languages.map((language) => {
@@ -51,8 +135,14 @@ function writeReadmeSummary(rows: readonly Row[], languages: readonly string[], 
       });
       return `| ${language} | ${cells.join(' | ')} |`;
     }),
+    '', c[1], '',
+    ...ratioTable(rows, languages, records),
+    '', c[2], '',
+    ...sizeTable(rows, records, names),
+    ...(alloc.length > 0 ? ['', c[3], '', ...alloc] : []),
   ].join('\n');
-  for (const readme of ['README.md', 'README.ko.md']) {
+  for (const readme of ['README.md', 'README.ko.md'] as const) {
+    const summary = build(caption[readme]);
     const file = path.join(ROOT, readme);
     const text = fs.readFileSync(file, 'utf8');
     const marked = /<!-- bench:begin -->[\s\S]*?<!-- bench:end -->/;
@@ -73,7 +163,7 @@ function main(): void {
     return;
   }
   const idl = path.resolve(arg('--idl', path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')));
-  const budgetMs = Number(arg('--ms', '150'));
+  const budgetMs = Number(arg('--ms', '250'));
   const languages = arg('--lang', SERIALIZER_LANGUAGES.join(',')).split(',') as GeneratorLanguage[];
   const label = path.basename(idl).replace(/\./g, '-');
   // --include-tree <dir>: thrift includes found below it; --data <file.json>: real records (serializer-gate --data
@@ -139,7 +229,8 @@ function main(): void {
     `- 스키마: \`${idlRel}\``,
     `- 기기: ${machine}`,
     `- 실행: ${toolchains.join(', ')}`,
-    `- 방법: 값 = 초당 횟수. 측정 1회 = ${budgetMs}ms, 워밍업 1회 뒤 5회 중 중앙값. pack = 객체 → 바이트, unpack = 바이트 → 새 객체`,
+    `- 방법: 값 = 초당 횟수 = 1 / 중앙 지연. 측정 시간 기준 ${budgetMs}ms. pack = 객체 → 바이트, unpack = 바이트 → 새 객체`,
+    `- 측정 도구: ${BENCH_TOOLS}`,
     '- 언어 사이 비교는 같은 기기에서만 뜻이 있음. 다른 기기 수치와 섞지 않음',
     '- C++ = Release 빌드, C# = Release 빌드',
     '',

@@ -1,0 +1,172 @@
+// Benchmark host: times each record's pack and unpack per format with Google Benchmark (iteration count
+// chosen by the library, repetitions, median aggregate), reports it as operations per second, and the heap bytes
+// one call allocates (global operator new behind a counter).
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+{{#if pmr}}
+#include <memory_resource>
+{{/if}}
+#include <new>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <benchmark/benchmark.h>
+
+#include "{{runtimeHeader}}"
+#include "{{codecHeader}}"
+
+static std::size_t g_allocated = 0;
+void* operator new(std::size_t size) {
+    g_allocated += size;
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+using namespace {{namespaceName}};
+using namespace {{runtimeNamespace}};
+
+namespace {
+
+{{#if pmr}}
+inline constexpr std::size_t kBenchArenaBytes = 1024 * 1024;
+
+{{/if}}
+std::vector<std::uint8_t> ReadFile(const std::filesystem::path& path) {
+    std::ifstream input = DpOpenFileSource(path);
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+}
+
+// heap bytes one call allocates, over 256 calls
+template <typename Work>
+std::size_t Allocated(Work&& work) {
+    work();
+    const std::size_t before = g_allocated;
+    for (int i = 0; i < 256; ++i) work();
+    return (g_allocated - before) / 256;
+}
+
+struct Case {
+    std::string record;
+    std::string format;
+    std::size_t bytes = 0;
+    std::size_t pack_bytes = 0;
+    std::size_t unpack_bytes = 0;
+    double pack_rate = 0;
+    double unpack_rate = 0;
+};
+
+std::map<std::string, Case> g_cases;
+std::vector<std::string> g_order;
+
+// keeps the median aggregate of each benchmark (name = record|format|pack or |unpack)
+class MedianReporter final : public benchmark::ConsoleReporter {
+public:
+    void ReportRuns(const std::vector<Run>& runs) override {
+        ConsoleReporter::ReportRuns(runs);
+        for (const Run& run : runs) {
+            if (run.aggregate_name != "median") continue;
+            const std::string name = run.run_name.function_name;
+            const std::size_t cut = name.rfind('|');
+            Case& found = g_cases[name.substr(0, cut)];
+            const double rate = 1e9 / run.GetAdjustedRealTime();
+            if (name.substr(cut + 1) == "pack") found.pack_rate = rate; else found.unpack_rate = rate;
+        }
+    }
+};
+
+template <typename Record>
+void AddRecord(const std::filesystem::path& stage, const std::string& name, bool flat, bool proto, double budget_ms) {
+    auto record = std::make_shared<Record>();
+    {
+        DpInput seed(ReadFile(stage / "oracle" / (name + ".filled.seed")));
+        DpRead(*record, *DpCreateReader("dppack", seed));
+    }
+{{#if pmr}}
+    auto arena_buffer = std::make_shared<std::vector<std::byte>>(kBenchArenaBytes);
+{{/if}}
+    for (const std::string_view view : kDpFormats) {
+        if (view == "dpcsv" && !flat) continue;
+        if (view == "xpb" && !proto) continue;
+        const std::string format(view);
+        auto data = std::make_shared<std::vector<std::uint8_t>>(DpPack(*record, format));
+        // Measured: the calls a user makes. Each pack returns the bytes, each unpack builds a new object.
+        auto pack = [record, format]() {
+            std::vector<std::uint8_t> packed = DpPack(*record, format);
+            benchmark::DoNotOptimize(packed);
+        };
+{{#if pmr}}
+        auto unpack = [data, format, arena_buffer]() {
+            std::pmr::monotonic_buffer_resource arena(arena_buffer->data(), arena_buffer->size(), std::pmr::new_delete_resource());
+            Record back(&arena);
+            DpUnpack(back, *data, format);
+            benchmark::DoNotOptimize(back);
+        };
+{{else}}
+        auto unpack = [data, format]() {
+            Record back;
+            DpUnpack(back, *data, format);
+            benchmark::DoNotOptimize(back);
+        };
+{{/if}}
+        const std::string key = name + "|" + format;
+        Case& entry = g_cases[key];
+        entry.record = name;
+        entry.format = format;
+        entry.bytes = data->size();
+        entry.pack_bytes = Allocated(pack);
+        entry.unpack_bytes = Allocated(unpack);
+        g_order.push_back(key);
+        const double min_seconds = budget_ms / 1000.0;
+        benchmark::RegisterBenchmark(key + "|pack", [pack](benchmark::State& state) {
+            for (auto _ : state) pack();
+        })->Unit(benchmark::kNanosecond)->MinTime(min_seconds)->Repetitions(5)->ReportAggregatesOnly(true);
+        benchmark::RegisterBenchmark(key + "|unpack", [unpack](benchmark::State& state) {
+            for (auto _ : state) unpack();
+        })->Unit(benchmark::kNanosecond)->MinTime(min_seconds)->Repetitions(5)->ReportAggregatesOnly(true);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "stage path required\n");
+        return 2;
+    }
+    try {
+        const std::filesystem::path stage(argv[1]);
+        const std::vector<std::uint8_t> text = ReadFile(stage / "bench.ms");
+        const double budget_ms = std::stod(std::string(text.begin(), text.end()));
+{{#each records}}
+        AddRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", k{{recordName}}DpFlat, k{{recordName}}DpProto, budget_ms);
+{{/each}}
+        int bench_argc = 1;
+        benchmark::Initialize(&bench_argc, argv);
+        MedianReporter reporter;
+        benchmark::RunSpecifiedBenchmarks(&reporter);
+        benchmark::Shutdown();
+        for (const std::string& key : g_order) {
+            const Case& entry = g_cases[key];
+            std::printf("bench\t%s\t%s\t%zu\t%.0f\t%.0f\t%zu\t%zu\n", entry.record.c_str(), entry.format.c_str(), entry.bytes,
+                        entry.pack_rate, entry.unpack_rate, entry.pack_bytes, entry.unpack_bytes);
+        }
+        std::printf("done\t0\n");
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "ser_bench_host failed: %s\n", error.what());
+        return 1;
+    }
+    return 0;
+}

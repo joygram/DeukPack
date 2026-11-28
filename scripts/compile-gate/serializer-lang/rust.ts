@@ -3,6 +3,8 @@ import * as path from 'path';
 import { agentPlatform, failed, hostPlatform, place, run, type LanguageSpec } from '../serializer-languages';
 
 const CRATE = 'ser_gate_host';
+const BENCH_CRATE = 'ser_bench_host';
+const CRITERION = '0.5';
 
 // One cargo package per stage; every stage shares one target directory so dependencies of the build (the
 // standard library artifacts, incremental state) are reused from run to run.
@@ -10,16 +12,21 @@ export const spec: LanguageSpec = {
   buildAndRun(stage, sources, root, platform) {
     const crate = path.join(stage, 'src');
     place(path.join(crate, 'src'), sources);
+    // the benchmark stage (bench.ms) builds the benchmark host, with criterion
+    const bench = fs.existsSync(path.join(stage, 'bench.ms'));
+    const bin = bench ? BENCH_CRATE : CRATE;
     const manifest = [
       '[package]',
       `name = "${CRATE}"`,
       'version = "0.0.0"',
       'edition = "2021"',
+      'autobins = false',
       '',
       '[[bin]]',
-      `name = "${CRATE}"`,
-      'path = "src/main.rs"',
+      `name = "${bin}"`,
+      `path = "src/${bench ? 'bench_main.rs' : 'main.rs'}"`,
       '',
+      ...(bench ? ['[dependencies]', `criterion = { version = "${CRITERION}", default-features = false }`, ''] : []),
       '[profile.release]',
       'opt-level = 2',
       'debug = false',
@@ -53,7 +60,7 @@ export const spec: LanguageSpec = {
     const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
     const build = runWith(cargo, ['build', '--release', '--quiet', '--manifest-path', manifestPath], root, env);
     if (build.status !== 0) return failed('cargo build', build);
-    const binary = path.join(target, 'release', process.platform === 'win32' ? `${CRATE}.exe` : CRATE);
+    const binary = path.join(target, 'release', process.platform === 'win32' ? `${bin}.exe` : bin);
     return run(binary, [stage], root);
   },
   platforms(root) {

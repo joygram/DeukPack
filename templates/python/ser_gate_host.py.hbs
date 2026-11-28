@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 
 from {{packageName}}.{{runtimeModule}} import (
     {{errorType}},
@@ -126,52 +125,9 @@ def run_record(stage, name, codec, make):
     return steps
 
 
-def rate(work, budget_ms):
-    """Operations per second: median of five timed rounds after one warm-up round."""
-    def one_round():
-        count = 0
-        start = time.perf_counter()
-        while True:
-            for _ in range(16):
-                work()
-            count += 16
-            elapsed = time.perf_counter() - start
-            if elapsed * 1000.0 >= budget_ms:
-                return count / elapsed
-    one_round()
-    return sorted(one_round() for _ in range(5))[2]
-
-
-def bench_record(stage, name, codec, make, budget_ms):
-    seed = read_file(os.path.join(stage, 'oracle', name + '.filled.seed'))
-    record = codec.read(make(), create_reader('dppack', DpInput(seed)))
-    for format_name in FORMATS:
-        if format_name == 'dpcsv' and not codec.flat:
-            continue
-        if format_name == 'xpb' and not codec.proto:
-            continue
-
-        def pack():
-            packed = DpOutput()
-            codec.write(record, create_writer(format_name, packed))
-            return packed.to_bytes()
-
-        data = pack()
-        pack_rate = rate(pack, budget_ms)
-        unpack_rate = rate(lambda: codec.read(make(), create_reader(format_name, DpInput(data))), budget_ms)
-        emit('bench\t%s\t%s\t%d\t%.0f\t%.0f' % (name, format_name, len(data), pack_rate, unpack_rate))
-
-
 def main():
+    # the benchmark is its own host (ser_bench_host)
     stage = sys.argv[1]
-    bench_file = os.path.join(stage, 'bench.ms')
-    if os.path.exists(bench_file):
-        budget_ms = float(read_file(bench_file).decode('ascii').strip())
-{{#each records}}
-        bench_record(stage, '{{canonicalName}}', {{recordName}}Codec, {{recordName}}, budget_ms)
-{{/each}}
-        emit('done\t0')
-        return
     os.makedirs(os.path.join(stage, 'out'), exist_ok=True)
     total = 0
 {{#each records}}

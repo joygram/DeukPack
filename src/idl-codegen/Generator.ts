@@ -65,7 +65,7 @@ export interface GenerateOptions {
   readonly pythonBind?: PythonBind;
 }
 
-const GATE_ARTIFACTS: readonly string[] = ['deukpack-observe', 'ser-gate-host'];
+const GATE_ARTIFACTS: readonly string[] = ['deukpack-observe', 'ser-gate-host', 'ser-bench-host'];
 
 // A file is its own namespace: a declaration before (or without) a namespace line lives in the namespace named
 // by the file's stem. One namespace shared by several files is the explicit DeukPack extension (namespace line).

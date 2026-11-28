@@ -29,17 +29,19 @@ export const spec: LanguageSpec = {
     );
     const tsc = run(process.execPath, [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '-p', path.join(src, 'tsconfig.json')], root);
     if (tsc.status !== 0) return failed('tsc --noEmit', tsc);
+    // the benchmark stage (bench.ms) runs the benchmark host
+    const host = path.join(src, fs.existsSync(path.join(stage, 'bench.ms')) ? 'ser_bench_host.ts' : 'ser_gate_host.ts');
     if (!platform.native) {
       return platform.exec(
         [
           'node',
           platform.pathOf(path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs')),
-          platform.pathOf(path.join(src, 'ser_gate_host.ts')),
+          platform.pathOf(host),
           platform.pathOf(stage),
         ],
         root,
       );
     }
-    return run(process.execPath, [path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), path.join(src, 'ser_gate_host.ts'), stage], root);
+    return run(process.execPath, [path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), host, stage], root);
   },
 };
