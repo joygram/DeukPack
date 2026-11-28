@@ -38,6 +38,28 @@ Only cells whose gate (`npm run verify`) passes are listed. An empty cell means 
 - Rust: observed on Windows x64 and Linux x64 (cargo 1.75 on the linux build agent)
 - Measured performance: [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
 
+## Performance
+
+Operations per second, `dppack`, one machine, one run. Written by `npm run bench -- --write-doc`.
+
+<!-- bench:begin -->
+| record (dppack) | typescript pack/s, unpack/s | javascript pack/s, unpack/s | python pack/s, unpack/s | cpp pack/s, unpack/s | csharp pack/s, unpack/s | rust pack/s, unpack/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Point | 2,900,570, 12,094,815 | 3,076,096, 11,346,347 | 581,832, 358,514 | 16,904,258, 17,811,330 | 42,637,398, 37,891,040 | 8,049,381, 13,020,151 |
+| Flat | 642,701, 1,196,477 | 648,626, 1,259,262 | 100,654, 61,797 | 7,176,730, 3,562,937 | 8,438,523, 5,728,743 | 2,780,720, 2,363,508 |
+| Bundles | 162,331, 237,697 | 167,072, 237,013 | 25,455, 16,519 | 2,457,487, 417,103 | 1,735,306, 866,162 | 1,357,595, 529,725 |
+| Tree | 19,809, 31,458 | 19,734, 30,882 | 4,405, 2,110 | 359,384, 112,031 | 277,679, 115,208 | 277,322, 69,451 |
+<!-- bench:end -->
+
+- Machine, method and every format: [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
+
+## AI agents
+
+- `npm i -g deukpack` registers the DeukPack skill at `~/.claude/skills/deukpack/`
+- Agents that read Agent Skills (Claude Code and others) then know how to write IDL, generate and call codecs
+- Register again: `deukpack skill`. Skip at install: `DEUKPACK_NO_SKILL=1`
+- Skill source: [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
+
 ## IDL example
 
 ```deuk
@@ -155,3 +177,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <language> [--idl <file>] [--fuz
 ## License
 
 Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Not an Apache Thrift subproject.
+
+---
+
+Made by deuklab, built together with AI (Claude Code).

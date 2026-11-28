@@ -1,6 +1,6 @@
 {
   "name": "deukpack",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "DeukPack — IDL (.deuk, .proto, .thrift) to typed objects and serializers for C#, Python, JavaScript, TypeScript, C++ and Rust.",
   "main": "dist/index.js",
   "exports": {
@@ -22,7 +22,8 @@
     "bench": "node scripts/gen-engine-version.js && tsx scripts/bench/serializer-bench.ts",
     "mirror:oss": "node sync-to-oss/mirror-to-oss.js",
     "clean": "rimraf dist test-output",
-    "dev:install": "node scripts/dev-install.js"
+    "dev:install": "node scripts/dev-install.js",
+    "postinstall": "node scripts/register-skill.js --postinstall"
   },
   "keywords": [
     "deukpack",
@@ -46,7 +47,12 @@
     "csharp",
     "cpp",
     "rust",
-    "pyo3"
+    "pyo3",
+    "ai",
+    "ai-agent",
+    "agent-skills",
+    "claude-code",
+    "llm"
   ],
   "author": "deuklab",
   "license": "Apache-2.0",
@@ -78,6 +84,8 @@
   "files": [
     "dist",
     "templates",
+    "skills",
+    "scripts/register-skill.js",
     "README.md",
     "README.ko.md",
     "RELEASING.md",

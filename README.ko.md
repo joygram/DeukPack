@@ -38,6 +38,28 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 - Rust = Windows x64, Linux x64 (linux 빌드 에이전트의 cargo 1.75) 에서 확인
 - 성능 실측 = [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
 
+## 성능
+
+초당 횟수, `dppack`, 한 기기 한 실행. `npm run bench -- --write-doc` 가 씀.
+
+<!-- bench:begin -->
+| record (dppack) | typescript pack/s, unpack/s | javascript pack/s, unpack/s | python pack/s, unpack/s | cpp pack/s, unpack/s | csharp pack/s, unpack/s | rust pack/s, unpack/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Point | 2,900,570, 12,094,815 | 3,076,096, 11,346,347 | 581,832, 358,514 | 16,904,258, 17,811,330 | 42,637,398, 37,891,040 | 8,049,381, 13,020,151 |
+| Flat | 642,701, 1,196,477 | 648,626, 1,259,262 | 100,654, 61,797 | 7,176,730, 3,562,937 | 8,438,523, 5,728,743 | 2,780,720, 2,363,508 |
+| Bundles | 162,331, 237,697 | 167,072, 237,013 | 25,455, 16,519 | 2,457,487, 417,103 | 1,735,306, 866,162 | 1,357,595, 529,725 |
+| Tree | 19,809, 31,458 | 19,734, 30,882 | 4,405, 2,110 | 359,384, 112,031 | 277,679, 115,208 | 277,322, 69,451 |
+<!-- bench:end -->
+
+- 기기, 방법, 전 포맷 = [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
+
+## AI 에이전트
+
+- `npm i -g deukpack` = 득팩 스킬을 `~/.claude/skills/deukpack/` 에 등록
+- Agent Skills 를 읽는 에이전트(Claude Code 등) = IDL 쓰기, 생성, 코덱 호출법을 앎
+- 다시 등록 = `deukpack skill`. 설치 때 건너뜀 = `DEUKPACK_NO_SKILL=1`
+- 스킬 원본 = [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
+
 ## IDL 예
 
 ```deuk
@@ -155,3 +177,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <언어> [--idl <파일>] [--fuz
 ## 라이선스
 
 Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Apache Thrift의 서브프로젝트가 아님.
+
+---
+
+deuklab 이 만들고, AI(Claude Code)와 함께 만듦.

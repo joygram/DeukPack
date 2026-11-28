@@ -131,6 +131,24 @@ function main(): void {
   if (process.argv.includes('--write-doc')) {
     fs.writeFileSync(DOC, `${doc.join('\n')}\n`, 'utf8');
     console.log(`[bench] wrote ${path.relative(ROOT, DOC).replace(/\\/g, '/')}`);
+    // README 요약 = dppack, record 마다 언어별 pack/unpack 초당 횟수 (같은 실행 값 그대로)
+    const shown = fromData.size > 0 ? plans.filter((entry) => fromData.has(entry.name)) : plans;
+    const summary = [
+      `| record (dppack) | ${languages.map((l) => `${l} pack/s, unpack/s`).join(' | ')} |`,
+      `|---|${languages.map(() => '---:|').join('')}`,
+      ...shown.map((plan) => {
+        const cells = languages.map((language) => rows.find((row) => row.language === language && row.record === plan.name && row.format === 'dppack'));
+        return `| ${plan.name.split('.').pop()} | ${cells.map((cell) => (cell ? `${fmt(cell.packPerSec)}, ${fmt(cell.unpackPerSec)}` : '')).join(' | ')} |`;
+      }),
+    ].join('\n');
+    for (const readme of ['README.md', 'README.ko.md']) {
+      const file = path.join(ROOT, readme);
+      const text = fs.readFileSync(file, 'utf8');
+      const marked = /<!-- bench:begin -->[\s\S]*?<!-- bench:end -->/;
+      if (!marked.test(text)) throw new Error(`${readme} has no <!-- bench:begin --> / <!-- bench:end --> markers`);
+      fs.writeFileSync(file, text.replace(marked, `<!-- bench:begin -->\n${summary}\n<!-- bench:end -->`), 'utf8');
+      console.log(`[bench] wrote ${readme} summary`);
+    }
   }
 }
 

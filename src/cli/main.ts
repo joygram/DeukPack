@@ -23,6 +23,7 @@ usage:
   deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
   deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>]
+  deukpack skill    registers the DeukPack skill for AI agents (~/.claude/skills/deukpack); npm i -g does it too
 
   init              writes ${CONFIG_FILE} in the current directory: the IDL and, per language, where its code goes
   gen (no idl)      generates every language ${CONFIG_FILE} names, each into its own directory
@@ -218,6 +219,13 @@ function main(argv: string[]): void {
   }
   if (argv[0] === 'init') return init(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
+  if (argv[0] === 'skill') {
+    // AI 에이전트용 득팩 스킬 → ~/.claude/skills/deukpack (설치 때 자동, 이 명령은 다시 등록)
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { registerSkill } = require(path.join(__dirname, '..', '..', 'scripts', 'register-skill.js')) as { registerSkill(): string };
+    process.stdout.write(`[deukpack] skill registered: ${registerSkill()}\n`);
+    return;
+  }
   fail(`unknown command "${argv[0]}"`);
 }
 
