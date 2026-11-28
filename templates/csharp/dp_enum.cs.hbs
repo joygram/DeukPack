@@ -1,0 +1,108 @@
+using System;
+using System.Collections.Generic;
+
+namespace {{namespaceName}}
+{
+using {{sharedNamespace}};
+
+{{#each attributes}}
+{{this}}
+{{/each}}
+public enum {{enumName}}
+{
+{{#each members}}
+    {{memberName}} = {{wireValue}},
+{{/each}}
+}
+
+public sealed class {{enumName}}ConversionError : Exception
+{
+    public {{enumName}}ConversionError(string message)
+        : base($"[{{enumName}}] {message}")
+    {
+    }
+}
+
+public static class {{enumName}}Conversion
+{
+    // the default value: the first member the definition declares
+    public const {{enumName}} First = {{#each members}}{{#if @first}}{{../enumName}}.{{memberName}}{{/if}}{{/each}};
+
+    // Two members may share a wire value (thrift aliases, e.g. None = 0 and _NONE = 0): the first declared wins.
+    private static readonly Dictionary<int, {{enumName}}> WireToMember = BuildWireToMember();
+
+    private static Dictionary<int, {{enumName}}> BuildWireToMember()
+    {
+        var map = new Dictionary<int, {{enumName}}>();
+{{#each members}}
+        map.TryAdd({{wireValue}}, {{../enumName}}.{{memberName}});
+{{/each}}
+        return map;
+    }
+
+    private static readonly Dictionary<string, {{enumName}}> SchemaToMember = new()
+    {
+{{#each members}}
+        { "{{schemaName}}", {{../enumName}}.{{memberName}} },
+{{/each}}
+    };
+
+    private static readonly Dictionary<{{enumName}}, string> MemberToSchema = BuildMemberToSchema();
+
+    private static Dictionary<{{enumName}}, string> BuildMemberToSchema()
+    {
+        var map = new Dictionary<{{enumName}}, string>();
+{{#each members}}
+        map.TryAdd({{../enumName}}.{{memberName}}, "{{schemaName}}");
+{{/each}}
+        return map;
+    }
+
+    public static int ToWire({{enumName}} member)
+    {
+        if (!MemberToSchema.ContainsKey(member))
+        {
+            throw new {{enumName}}ConversionError($"unknown member {member}");
+        }
+
+        return (int)member;
+    }
+
+    public static {{enumName}} FromWire(int wire)
+    {
+        if (!WireToMember.TryGetValue(wire, out var member))
+        {
+            throw new {{enumName}}ConversionError($"unknown wire value {wire}");
+        }
+
+        return member;
+    }
+
+    public static string ToSchemaName({{enumName}} member)
+    {
+        if (!MemberToSchema.TryGetValue(member, out var name))
+        {
+            throw new {{enumName}}ConversionError($"unknown member {member}");
+        }
+
+        return name;
+    }
+
+    public static {{enumName}} FromSchemaName(string name)
+    {
+        if (!SchemaToMember.TryGetValue(name, out var member))
+        {
+            throw new {{enumName}}ConversionError($"unknown schema name {name}");
+        }
+
+        return member;
+    }
+
+    public static string DumpName(int wire)
+    {
+        return WireToMember.TryGetValue(wire, out var member) && MemberToSchema.TryGetValue(member, out var name)
+            ? name
+            : $"<unknown enum {wire}>";
+    }
+}
+}

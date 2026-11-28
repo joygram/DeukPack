@@ -1,0 +1,54 @@
+// DeukPack python.native runtime: fills the caller's pydantic models the way pydantic-core does. Generated: edit the schema, not this file.
+use pyo3::prelude::*;
+use pyo3::types::*;
+use std::collections::HashMap;
+
+pub struct Ctx {
+    pub classes: Vec<Py<PyType>>,
+    // python attribute names, in canonical field order
+    pub keys: Vec<Vec<Py<PyString>>>,
+    pub names: Vec<Py<PyFrozenSet>>,
+    // python containers per field: one letter per level (t tuple, l list, f frozenset, s set, d dict)
+    pub shapes: Vec<Vec<String>>,
+    pub enums: Vec<HashMap<i64, Py<PyAny>>>,
+    pub enum_wire: Vec<Py<PyDict>>,
+    pub by_class: Py<PyDict>,
+    pub new_: Py<PyAny>,
+    pub setattr: Py<PyAny>,
+    pub k_dict: Py<PyString>,
+    pub k_set: Py<PyString>,
+    pub k_extra: Py<PyString>,
+    pub k_private: Py<PyString>,
+}
+
+pub fn err(what: &str) -> PyErr {
+    pyo3::exceptions::PyValueError::new_err(what.to_string())
+}
+
+pub fn fail<E: std::fmt::Debug>(e: E) -> PyErr {
+    err(&format!("{e:?}"))
+}
+
+pub fn rest(shape: &str) -> &str {
+    if shape.is_empty() { shape } else { &shape[1..] }
+}
+
+pub fn seq<'py>(py: Python<'py>, shape: &str, items: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match shape.as_bytes().first() {
+        Some(b't') => PyTuple::new(py, items)?.into_any(),
+        Some(b'f') => PyFrozenSet::new(py, &items)?.into_any(),
+        Some(b's') => PySet::new(py, &items)?.into_any(),
+        _ => PyList::new(py, items)?.into_any(),
+    })
+}
+
+// cls.__new__(cls); __dict__, every field set, no extra, no private
+pub fn finish<'py>(py: Python<'py>, c: &Ctx, k: usize, d: Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    let obj = c.new_.bind(py).call1((c.classes[k].bind(py),))?;
+    let set = c.setattr.bind(py);
+    set.call1((&obj, c.k_dict.bind(py), d))?;
+    set.call1((&obj, c.k_set.bind(py), PySet::new(py, c.names[k].bind(py).iter())?))?;
+    set.call1((&obj, c.k_extra.bind(py), py.None()))?;
+    set.call1((&obj, c.k_private.bind(py), py.None()))?;
+    Ok(obj)
+}

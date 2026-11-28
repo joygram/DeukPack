@@ -1,0 +1,140 @@
+#ifndef {{guardMacro}}
+#define {{guardMacro}}
+
+{{#if pmr}}
+#include <cstddef>
+{{/if}}
+#include <cstdint>
+#include <map>
+{{#if pmr}}
+#include <memory_resource>
+#include <optional>
+{{/if}}
+#include <stdexcept>
+#include <string>
+{{#if pmr}}
+#include <string_view>
+{{/if}}
+#include <unordered_set>
+{{#if pmr}}
+#include <utility>
+{{/if}}
+#include <vector>
+
+namespace {{namespaceName}} {
+
+class DpTypeError : public std::runtime_error {
+public:
+    explicit DpTypeError(const std::string& message)
+        : std::runtime_error(message) {}
+};
+
+struct DpTypeDescriptor {
+    const char* schema_kind;
+    const char* record_type;
+    const char* enum_type;
+    const DpTypeDescriptor* element;
+    const DpTypeDescriptor* key;
+    const DpTypeDescriptor* value;
+};
+
+struct DpSchemaFieldDescriptor {
+    std::int32_t id;
+    const char* schema_name;
+    const char* member_name;
+    const char* cardinality;
+    bool has_default;
+    DpTypeDescriptor type;
+
+    const char* schema_kind_of() const { return type.schema_kind; }
+};
+
+struct DpDumpNode {
+    enum class Kind { Text, Absent, Cycle, Sequence, Record };
+
+    Kind kind = Kind::Absent;
+    std::string text;
+    std::vector<DpDumpNode> sequence;
+    std::map<std::string, DpDumpNode> record;
+
+{{#if pmr}}
+    // Takes a view, so a std::pmr::string member is dumped like any other text.
+    static DpDumpNode Text(std::string_view value) {
+        DpDumpNode node;
+        node.kind = Kind::Text;
+        node.text = std::string(value);
+        return node;
+    }
+{{else}}
+    static DpDumpNode Text(std::string value) {
+        DpDumpNode node;
+        node.kind = Kind::Text;
+        node.text = std::move(value);
+        return node;
+    }
+{{/if}}
+
+    static DpDumpNode Absent() {
+        DpDumpNode node;
+        node.kind = Kind::Absent;
+        node.text = "<absent>";
+        return node;
+    }
+
+    static DpDumpNode Cycle(std::string record_name) {
+        DpDumpNode node;
+        node.kind = Kind::Cycle;
+        node.text = std::move(record_name);
+        return node;
+    }
+
+    static DpDumpNode Sequence(std::vector<DpDumpNode> entries) {
+        DpDumpNode node;
+        node.kind = Kind::Sequence;
+        node.sequence = std::move(entries);
+        return node;
+    }
+
+    static DpDumpNode Record(std::map<std::string, DpDumpNode> entries) {
+        DpDumpNode node;
+        node.kind = Kind::Record;
+        node.record = std::move(entries);
+        return node;
+    }
+};
+
+using DpDumpSeen = std::unordered_set<const void*>;
+{{#if pmr}}
+
+// The allocator a record was constructed with, kept by a record that has no member holding it. It is not
+// part of the record's value: two records compare equal whatever memory resource each was built over.
+struct DpAllocatorSlot {
+    std::pmr::polymorphic_allocator<std::byte> value;
+
+    bool operator==(const DpAllocatorSlot&) const noexcept { return true; }
+};
+
+// std::optional is not allocator-aware: a value engaged without an allocator would use the default
+// resource. These engage an optional member with the allocator of the record that owns it.
+template <typename Value, typename Source>
+std::optional<Value> DpOptionalOver(Source&& source, const std::pmr::polymorphic_allocator<std::byte>& allocator) {
+    std::optional<Value> out;
+    if (source.has_value()) out.emplace(*std::forward<Source>(source), allocator);
+    return out;
+}
+
+template <typename Value, typename Source>
+void DpAssignOptional(std::optional<Value>& target, Source&& source, const std::pmr::polymorphic_allocator<std::byte>& allocator) {
+    if (!source.has_value()) {
+        target.reset();
+    } else if (target.has_value()) {
+        *target = *std::forward<Source>(source);
+    } else {
+        target.emplace(*std::forward<Source>(source), allocator);
+    }
+}
+{{/if}}
+
+}  // namespace {{namespaceName}}
+
+#endif  // {{guardMacro}}

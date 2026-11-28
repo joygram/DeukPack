@@ -1,0 +1,80 @@
+# DeukPack python.native: the Rust codec reads and writes the bound pydantic models directly. Generated: edit the schema, not this file.
+# dp_native_ext = the crate in native/ built (cargo build --release) and placed beside this file.
+import enum
+import importlib
+import types
+import typing
+
+from . import dp_native_ext as _ext
+
+_MODULES = tuple(importlib.import_module(name) for name in ({{#each modules}}'{{this}}', {{/each}}))
+_RECORDS = ({{#each records}}('{{name}}', ({{#each fields}}'{{this}}', {{/each}})), {{/each}})
+_ENUMS = ({{#each enums}}('{{name}}', ({{#each pairs}}('{{name}}', {{wire}}), {{/each}})), {{/each}})
+
+
+def _bound(name):
+    for module in _MODULES:
+        found = getattr(module, name, None)
+        if found is not None:
+            return found
+    raise ImportError("bound model " + name + " is in none of " + ", ".join(module.__name__ for module in _MODULES))
+
+
+def _shape(annotation):
+    # the python containers of a field, outermost first: t tuple, l list, f frozenset, s set, d dict
+    origin = typing.get_origin(annotation)
+    if origin in (typing.Union, types.UnionType):
+        parts = [one for one in typing.get_args(annotation) if one is not type(None)]
+        return _shape(parts[0]) if len(parts) == 1 else ""
+    if origin is typing.Annotated:
+        return _shape(typing.get_args(annotation)[0])
+    args = typing.get_args(annotation)
+    letter = {tuple: "t", list: "l", frozenset: "f", set: "s", dict: "d"}.get(origin)
+    if letter is None:
+        return ""
+    inner = args[1] if origin is dict and len(args) > 1 else (args[0] if args else None)
+    return letter + (_shape(inner) if inner is not None else "")
+
+
+def _attribute(model, schema_name):
+    # the python attribute a schema field names (a schema name may carry _ against an IDL keyword)
+    fields = model.model_fields
+    if schema_name in fields:
+        return schema_name
+    if schema_name.endswith("_") and schema_name[:-1] in fields:
+        return schema_name[:-1]
+    raise ImportError("bound model " + model.__name__ + " has no field " + schema_name)
+
+
+def _init():
+    classes = {}
+    fields = {}
+    for name, schema_fields in _RECORDS:
+        model = _bound(name)
+        classes[name] = model
+        fields[name] = [
+            (attribute, _shape(model.model_fields[attribute].annotation))
+            for attribute in (_attribute(model, one) for one in schema_fields)
+        ]
+    enums = {}
+    for name, pairs in _ENUMS:
+        enum_type = _bound(name)
+        table = {}
+        for member, wire in pairs:
+            found = enum_type.__members__.get(member)
+            if found is None:
+                raise ImportError("bound enum " + name + " has no member " + member)
+            table[wire] = found
+        enums[name] = table
+    _ext.init(classes, fields, enums)
+
+
+_init()
+
+
+def pack(record, fmt="dppack"):
+    return _ext.pack(record, fmt)
+
+
+def unpack(model, data, fmt="dppack"):
+    return _ext.unpack(model, data, fmt)

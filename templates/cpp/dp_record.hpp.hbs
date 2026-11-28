@@ -1,0 +1,200 @@
+#ifndef {{guardMacro}}
+#define {{guardMacro}}
+
+{{#each includes}}
+{{#if isSystem}}
+#include <{{header}}>
+{{else}}
+#include "{{header}}"
+{{/if}}
+{{/each}}
+
+#include "dp_shared.hpp"
+
+{{#each forwardDeclarations}}
+namespace {{namespaceName}} { class {{name}}; }
+{{/each}}
+
+namespace {{namespaceName}} {
+{{#if usesSharedNamespace}}
+using namespace {{sharedNamespace}};
+{{/if}}
+
+{{#each attributes}}
+// {{this}}
+{{/each}}
+class {{recordName}} {
+public:
+    static constexpr const char* kRecordName = "{{recordName}}";
+    static constexpr const char* kQualifiedName = "{{qualifiedName}}";
+    static constexpr const char* kDeclarationKind = "{{declarationKind}}";
+
+{{#each fields}}
+{{#if element}}
+    static const DpTypeDescriptor& dp_element_{{id}}() {
+        static const DpTypeDescriptor inner{ "{{element.schemaKind}}", {{#if element.recordType}}"{{element.recordType}}"{{else}}nullptr{{/if}}, {{#if element.enumType}}"{{element.enumType}}"{{else}}nullptr{{/if}}, nullptr, nullptr, nullptr };
+        return inner;
+    }
+{{/if}}
+{{#if key}}
+    static const DpTypeDescriptor& dp_key_{{id}}() {
+        static const DpTypeDescriptor inner{ "{{key.schemaKind}}", {{#if key.recordType}}"{{key.recordType}}"{{else}}nullptr{{/if}}, {{#if key.enumType}}"{{key.enumType}}"{{else}}nullptr{{/if}}, nullptr, nullptr, nullptr };
+        return inner;
+    }
+{{/if}}
+{{#if value}}
+    static const DpTypeDescriptor& dp_value_{{id}}() {
+        static const DpTypeDescriptor inner{ "{{value.schemaKind}}", {{#if value.recordType}}"{{value.recordType}}"{{else}}nullptr{{/if}}, {{#if value.enumType}}"{{value.enumType}}"{{else}}nullptr{{/if}}, nullptr, nullptr, nullptr };
+        return inner;
+    }
+{{/if}}
+{{/each}}
+
+    static const std::vector<DpSchemaFieldDescriptor>& dp_schema() {
+        static const std::vector<DpSchemaFieldDescriptor> fields = {
+{{#each fields}}
+            { {{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}true{{else}}false{{/if}},
+              { "{{schemaKind}}",
+                {{#if recordType}}"{{recordType}}"{{else}}nullptr{{/if}},
+                {{#if enumType}}"{{enumType}}"{{else}}nullptr{{/if}},
+                {{#if element}}&dp_element_{{id}}(){{else}}nullptr{{/if}},
+                {{#if key}}&dp_key_{{id}}(){{else}}nullptr{{/if}},
+                {{#if value}}&dp_value_{{id}}(){{else}}nullptr{{/if}} } },
+{{/each}}
+        };
+        return fields;
+    }
+
+{{#if pmr}}
+{{{allocatorMembers}}}
+
+{{/if}}
+{{#each fields}}
+{{#each attributes}}
+    // {{this}}
+{{/each}}
+{{#if constructorInitialized}}
+    {{{declaredType}}} {{memberName}};
+{{else}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+    {{{../declaredType}}} {{../memberName}} = {{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isList}}{ {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}} }{{/if}}{{#if isSet}}{ {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}{ {{#each entries}}{ {{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{/with}} }, {{/each}} }{{/if}}{{#if isRecord}}{{{literal}}}{{/if}};
+{{/with}}
+{{else}}
+    {{{declaredType}}} {{memberName}} = {{#if isOptional}}{}{{else}}{{#if isBool}}false{{/if}}{{#if isNumeric}}0{{/if}}{{#if isEnum}}{{enumType}}First{{/if}}{{#unless isBool}}{{#unless isNumeric}}{{#unless isEnum}}{}{{/unless}}{{/unless}}{{/unless}}{{/if}};
+{{/if}}
+{{/if}}
+
+{{/each}}
+    // Whether the record declares the field id. One flat `if constexpr` per field below, not an else-if chain:
+    // a record with hundreds of fields (a proto extension envelope) would nest past the compiler's block limit.
+    template <std::int32_t FieldId>
+    static constexpr bool dp_has_field() {
+        constexpr std::int32_t ids[] = { {{#each fields}}{{id}}, {{/each}}0 };
+        for (const std::int32_t id : ids) {
+            if (id == FieldId && id != 0) return true;
+        }
+        return false;
+    }
+
+    template <std::int32_t FieldId>
+    auto& dp_get() {
+        static_assert(dp_has_field<FieldId>(), "dp_get: unknown field id");
+{{#each fields}}
+        if constexpr (FieldId == {{id}}) return {{memberName}};
+{{/each}}
+    }
+
+    template <std::int32_t FieldId, typename Value>
+    void dp_set(Value&& value) {
+        static_assert(dp_has_field<FieldId>(), "dp_set: unknown field id");
+{{#each fields}}
+        if constexpr (FieldId == {{id}}) {
+            static_assert(
+                std::is_same_v<std::decay_t<Value>, {{{declaredType}}}>,
+                "dp_set: field {{id}} ({{schemaName}}) expects {{schemaKind}}");
+{{#if allocatorOptional}}
+            DpAssignOptional({{memberName}}, std::forward<Value>(value), get_allocator());
+{{else}}
+            {{memberName}} = std::forward<Value>(value);
+{{/if}}
+        }
+{{/each}}
+    }
+
+    const DpSchemaFieldDescriptor& dp_field(std::int32_t field_id) const {
+        for (const auto& field : dp_schema()) {
+            if (field.id == field_id) {
+                return field;
+            }
+        }
+        throw DpTypeError("[{{recordName}}] dp_field: unknown field id " + std::to_string(field_id));
+    }
+
+    template <typename Key>
+    static std::string dp_dump_key(const Key& key) {
+{{#if pmr}}
+        if constexpr (std::is_convertible_v<const Key&, std::string_view>) {
+            return std::string(std::string_view(key));
+        } else if constexpr (std::is_enum_v<Key>) {
+{{else}}
+        if constexpr (std::is_convertible_v<Key, std::string>) {
+            return std::string(key);
+        } else if constexpr (std::is_enum_v<Key>) {
+{{/if}}
+            // an enum key (map<item_e, …>) dumps as its wire value
+            return std::to_string(static_cast<std::underlying_type_t<Key>>(key));
+        } else {
+            return std::to_string(key);
+        }
+    }
+
+    std::map<std::string, DpDumpNode> dp_dump() const {
+        DpDumpSeen seen;
+        return dp_dump(seen);
+    }
+
+    // A template so the body compiles where it is used, after every record it reaches is complete.
+    template <typename Self = {{recordName}}>
+    std::map<std::string, DpDumpNode> dp_dump(DpDumpSeen& seen) const {
+        [[maybe_unused]] const Self& self = static_cast<const Self&>(*this);
+        std::map<std::string, DpDumpNode> output;
+        const void* identity = static_cast<const void*>(this);
+        if (!seen.insert(identity).second) {
+            output.emplace("<cycle>", DpDumpNode::Cycle("{{recordName}}"));
+            return output;
+        }
+{{#each fields}}
+{{#unless isSequence}}{{#unless isMap}}
+        output.emplace("{{schemaName}}", {{#if isOptional}}!{{memberName}}.has_value() ? DpDumpNode::Absent() : {{#if isRecord}}DpDumpNode::Record({{memberName}}->dp_dump(seen)){{/if}}{{#if isEnum}}DpDumpNode::Text({{enumType}}DumpName(static_cast<std::int64_t>(*{{memberName}}))){{/if}}{{#if isBinary}}DpDumpNode::Text("<binary " + std::to_string({{memberName}}->size()) + "B>"){{/if}}{{#if isString}}DpDumpNode::Text(*{{memberName}}){{/if}}{{#if isBool}}DpDumpNode::Text(*{{memberName}} ? "true" : "false"){{/if}}{{#if isNumeric}}DpDumpNode::Text(std::to_string(*{{memberName}})){{/if}}{{else}}{{#if isRecord}}DpDumpNode::Record({{memberName}}.dp_dump(seen)){{/if}}{{#if isEnum}}DpDumpNode::Text({{enumType}}DumpName(static_cast<std::int64_t>({{memberName}}))){{/if}}{{#if isBinary}}DpDumpNode::Text("<binary " + std::to_string({{memberName}}.size()) + "B>"){{/if}}{{#if isString}}DpDumpNode::Text({{memberName}}){{/if}}{{#if isBool}}DpDumpNode::Text({{memberName}} ? "true" : "false"){{/if}}{{#if isNumeric}}DpDumpNode::Text(std::to_string({{memberName}})){{/if}}{{/if}});
+{{/unless}}{{/unless}}
+{{#if isSequence}}
+{{#with element}}
+        output.emplace("{{../schemaName}}", [&]() { std::vector<DpDumpNode> entries; for (const auto& entry : self.{{../memberName}}) { entries.push_back({{#if isRecord}}DpDumpNode::Record(entry.dp_dump(seen)){{/if}}{{#if isEnum}}DpDumpNode::Text({{enumType}}DumpName(static_cast<std::int64_t>(entry))){{/if}}{{#if isBinary}}DpDumpNode::Text("<binary " + std::to_string(entry.size()) + "B>"){{/if}}{{#if isString}}DpDumpNode::Text(entry){{/if}}{{#if isBool}}DpDumpNode::Text(entry ? "true" : "false"){{/if}}{{#if isNumeric}}DpDumpNode::Text(std::to_string(entry)){{/if}}{{#if isSequence}}DpDumpNode::Text("<{{schemaKind}} " + std::to_string(entry.size()) + ">"){{/if}}{{#if isMap}}DpDumpNode::Text("<{{schemaKind}} " + std::to_string(entry.size()) + ">"){{/if}}); } return DpDumpNode::Sequence(std::move(entries)); }());
+{{/with}}
+{{/if}}
+{{#if isMap}}
+{{#with value}}
+        output.emplace("{{../schemaName}}", [&]() { std::map<std::string, DpDumpNode> entries; for (const auto& entry : self.{{../memberName}}) { entries.emplace(dp_dump_key(entry.first), {{#if isRecord}}DpDumpNode::Record(entry.second.dp_dump(seen)){{/if}}{{#if isEnum}}DpDumpNode::Text({{enumType}}DumpName(static_cast<std::int64_t>(entry.second))){{/if}}{{#if isBinary}}DpDumpNode::Text("<binary " + std::to_string(entry.second.size()) + "B>"){{/if}}{{#if isString}}DpDumpNode::Text(entry.second){{/if}}{{#if isBool}}DpDumpNode::Text(entry.second ? "true" : "false"){{/if}}{{#if isNumeric}}DpDumpNode::Text(std::to_string(entry.second)){{/if}}{{#if isSequence}}DpDumpNode::Text("<{{schemaKind}} " + std::to_string(entry.second.size()) + ">"){{/if}}{{#if isMap}}DpDumpNode::Text("<{{schemaKind}} " + std::to_string(entry.second.size()) + ">"){{/if}}); } return DpDumpNode::Record(std::move(entries)); }());
+{{/with}}
+{{/if}}
+{{/each}}
+        seen.erase(identity);
+        return output;
+    }
+
+    bool operator==(const {{recordName}}& other) const = default;
+
+    template <typename Self = {{recordName}}>
+    Self dp_clone() const {
+        return static_cast<const Self&>(*this);
+    }
+};
+
+}  // namespace {{namespaceName}}
+
+{{#each lateIncludes}}
+#include "{{this}}"
+{{/each}}
+
+#endif  // {{guardMacro}}

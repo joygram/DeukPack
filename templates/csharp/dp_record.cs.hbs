@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+
+namespace {{namespaceName}}
+{
+using {{sharedNamespace}};
+
+{{#each attributes}}
+{{this}}
+{{/each}}
+public sealed class {{recordName}} : IDpObservable
+{
+    public static readonly DpRecordSchemaDescriptor DpSchemaDescriptor = new(
+        "{{recordName}}",
+        "{{qualifiedName}}",
+        "{{declarationKind}}",
+        new List<DpSchemaFieldDescriptor>
+        {
+{{#each fields}}
+            new({{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+{{/each}}
+        });
+{{#each fields}}
+{{#each attributes}}
+    {{this}}
+{{/each}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+    public {{{../declaredType}}} {{../memberName}} { get; set; } = {{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}new() { {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}} }{{/if}}{{#if isSet}}new() { {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}new() { {{#each entries}}{ {{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}} }, {{/each}} }{{/if}}{{#if isRecord}}{{{literal}}}{{/if}};
+{{/with}}
+{{else}}
+    public {{{declaredType}}}{{#if isOptional}}?{{/if}} {{memberName}} { get; set; } = {{#if isOptional}}null{{else}}{{#if isString}}""{{/if}}{{#if isBinary}}System.Array.Empty<byte>(){{/if}}{{#if isList}}new(){{/if}}{{#if isSet}}new(){{/if}}{{#if isMap}}new(){{/if}}{{#if isEnum}}{{enumType}}Conversion.First{{/if}}{{#unless isString}}{{#unless isBinary}}{{#unless isList}}{{#unless isSet}}{{#unless isMap}}{{#unless isEnum}}default!{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/if}};
+{{/if}}
+
+{{/each}}
+    public DpRecordSchemaDescriptor DpSchema() => DpSchemaDescriptor;
+
+    public object? DpGet(int fieldId)
+    {
+        switch (fieldId)
+        {
+{{#each fields}}
+            case {{id}}: return {{memberName}};
+{{/each}}
+            default:
+                throw new DpTypeError($"[{{recordName}}] DpGet: unknown field id {fieldId}");
+        }
+    }
+
+    public void DpSet(int fieldId, object? value)
+    {
+        switch (fieldId)
+        {
+{{#each fields}}
+            case {{id}}: {{memberName}} = DpGuard.As<{{{declaredType}}}>(value, "{{@root.recordName}}", {{id}}, "{{schemaName}}", "{{schemaKind}}"); return;
+{{/each}}
+            default:
+                throw new DpTypeError($"[{{recordName}}] DpSet: unknown field id {fieldId}");
+        }
+    }
+
+    public Dictionary<string, object?> DpDump(HashSet<object>? seen = null)
+    {
+        var visited = seen ?? new HashSet<object>(DpReferenceComparer.Instance);
+        var output = new Dictionary<string, object?>();
+        if (!visited.Add(this))
+        {
+            output["<cycle>"] = "{{recordName}}";
+            return output;
+        }
+
+        try
+        {
+{{#each fields}}
+{{#if enumType}}
+            output["{{schemaName}}"] = {{#if isOptional}}{{memberName}} is null ? DpObserve.DumpAny(null, visited) : {{enumType}}Conversion.DumpName((int){{memberName}}.Value){{else}}{{enumType}}Conversion.DumpName((int){{memberName}}){{/if}};
+{{else}}
+            output["{{schemaName}}"] = DpObserve.DumpAny({{memberName}}, visited);
+{{/if}}
+{{/each}}
+        }
+        catch (Exception error)
+        {
+            output["<dump error>"] = error.Message;
+        }
+
+        visited.Remove(this);
+        return output;
+    }
+
+    public {{recordName}} DpClone()
+    {
+        return new {{recordName}}
+        {
+{{#each fields}}
+            {{memberName}} = {{{cloneExpr}}},
+{{/each}}
+        };
+    }
+}
+}

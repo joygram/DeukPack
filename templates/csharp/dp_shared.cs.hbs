@@ -1,0 +1,226 @@
+using System;
+using System.Collections.Generic;
+
+namespace {{namespaceName}}
+{
+
+public sealed class DpTypeError : Exception
+{
+    public DpTypeError(string message)
+        : base(message)
+    {
+    }
+}
+
+// Identity comparison for cycle detection. netstandard2.1 has no ReferenceEqualityComparer.
+public sealed class DpReferenceComparer : IEqualityComparer<object>
+{
+    public static readonly DpReferenceComparer Instance = new DpReferenceComparer();
+
+    bool IEqualityComparer<object>.Equals(object? left, object? right)
+    {
+        return ReferenceEquals(left, right);
+    }
+
+    int IEqualityComparer<object>.GetHashCode(object value)
+    {
+        return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
+    }
+}
+
+public sealed class DpTypeDescriptor
+{
+    public DpTypeDescriptor(
+        string schemaKind,
+        string? recordType = null,
+        string? enumType = null,
+        DpTypeDescriptor? element = null,
+        DpTypeDescriptor? key = null,
+        DpTypeDescriptor? value = null)
+    {
+        SchemaKind = schemaKind;
+        RecordType = recordType;
+        EnumType = enumType;
+        Element = element;
+        Key = key;
+        Value = value;
+    }
+
+    public string SchemaKind { get; }
+
+    public string? RecordType { get; }
+
+    public string? EnumType { get; }
+
+    public DpTypeDescriptor? Element { get; }
+
+    public DpTypeDescriptor? Key { get; }
+
+    public DpTypeDescriptor? Value { get; }
+}
+
+public readonly struct DpSchemaFieldDescriptor
+{
+    public DpSchemaFieldDescriptor(
+        int id,
+        string schemaName,
+        string memberName,
+        string cardinality,
+        bool hasDefault,
+        DpTypeDescriptor type)
+    {
+        Id = id;
+        SchemaName = schemaName;
+        MemberName = memberName;
+        Cardinality = cardinality;
+        HasDefault = hasDefault;
+        Type = type;
+    }
+
+    public int Id { get; }
+
+    public string SchemaName { get; }
+
+    public string MemberName { get; }
+
+    public string Cardinality { get; }
+
+    public bool HasDefault { get; }
+
+    public DpTypeDescriptor Type { get; }
+
+    public string SchemaKind => Type.SchemaKind;
+}
+
+public readonly struct DpRecordSchemaDescriptor
+{
+    public DpRecordSchemaDescriptor(
+        string recordName,
+        string qualifiedName,
+        string declarationKind,
+        IReadOnlyList<DpSchemaFieldDescriptor> fields)
+    {
+        RecordName = recordName;
+        QualifiedName = qualifiedName;
+        DeclarationKind = declarationKind;
+        Fields = fields;
+    }
+
+    public string RecordName { get; }
+
+    public string QualifiedName { get; }
+
+    public string DeclarationKind { get; }
+
+    public IReadOnlyList<DpSchemaFieldDescriptor> Fields { get; }
+}
+
+public interface IDpObservable
+{
+    Dictionary<string, object?> DpDump(HashSet<object>? seen = null);
+}
+
+public static class DpObserve
+{
+    public static object? DumpAny(object? value, HashSet<object> seen)
+    {
+        if (value is null)
+        {
+            return "<absent>";
+        }
+
+        if (value is IDpObservable observable)
+        {
+            return observable.DpDump(seen);
+        }
+
+        if (value is byte[] bytes)
+        {
+            return $"<binary {bytes.Length}B>";
+        }
+
+        if (value is System.Collections.IDictionary map)
+        {
+            var dumped = new Dictionary<string, object?>();
+            foreach (System.Collections.DictionaryEntry entry in map)
+            {
+                dumped[entry.Key?.ToString() ?? "<absent>"] = DumpAny(entry.Value, seen);
+            }
+
+            return dumped;
+        }
+
+        if (value is System.Collections.IEnumerable sequence && value is not string)
+        {
+            var dumped = new List<object?>();
+            foreach (var entry in sequence)
+            {
+                dumped.Add(DumpAny(entry, seen));
+            }
+
+            return dumped;
+        }
+
+        if (value is bool || value is string || value is System.IConvertible)
+        {
+            return value;
+        }
+
+        return $"<unsupported {value.GetType().Name}>";
+    }
+}
+// Shared object-surface helpers: what every record would otherwise re-declare per field.
+public static class DpT
+{
+    public static DpTypeDescriptor Of(string schemaKind) => new DpTypeDescriptor(schemaKind);
+    public static DpTypeDescriptor Record(string recordType) => new DpTypeDescriptor("record", recordType: recordType);
+    public static DpTypeDescriptor Enum(string enumType) => new DpTypeDescriptor("enum", enumType: enumType);
+    public static DpTypeDescriptor List(DpTypeDescriptor element) => new DpTypeDescriptor("list", element: element);
+    public static DpTypeDescriptor Set(DpTypeDescriptor element) => new DpTypeDescriptor("set", element: element);
+    public static DpTypeDescriptor Map(DpTypeDescriptor key, DpTypeDescriptor value) => new DpTypeDescriptor("map", key: key, value: value);
+}
+
+public static class DpGuard
+{
+    // dpSet: the value must already be the member's type; nothing is converted
+    public static T As<T>(object? value, string record, int fieldId, string schemaName, string expected)
+    {
+        if (value is T typed)
+        {
+            return typed;
+        }
+
+        throw new DpTypeError(
+            $"[{record}] field {fieldId} ({schemaName}) expects {expected}, received {(value is null ? "null" : value.GetType().Name)}");
+    }
+}
+
+public static class DpCopy
+{
+    public static byte[]? Bytes(byte[]? value) => value is null ? null : (byte[])value.Clone();
+
+    public static List<T>? List<T>(List<T>? value, Func<T, T>? each = null)
+    {
+        if (value is null) return null;
+        var copy = new List<T>(value.Count);
+        foreach (var item in value) copy.Add(each is null ? item : each(item));
+        return copy;
+    }
+
+    public static HashSet<T>? Set<T>(HashSet<T>? value, Func<T, T>? each = null)
+    {
+        if (value is null) return null;
+        var copy = new HashSet<T>();
+        foreach (var item in value) copy.Add(each is null ? item : each(item));
+        return copy;
+    }
+
+    public static Dictionary<K, V>? Map<K, V>(Dictionary<K, V>? value, Func<V, V>? each = null) where K : notnull
+    {
+        if (value is null) return null;
+        var copy = new Dictionary<K, V>(value.Count);
+        foreach (var entry in value) copy[entry.Key] = each is null ? entry.Value : each(entry.Value);
+        return copy;
+    }
+}
+}

@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import base64
+from typing import Any, ClassVar, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .dp_shared import DpI8, DpU8, DpI16, DpU16, DpI32, DpU32, DpI64, DpU64
+from .dp_shared import DpTypeError, dp_f, dp_t, dp_guard, dp_dump_any, dp_dump_enum
+
+
+{{#each attributes}}
+# {{this}}
+{{/each}}
+class {{recordName}}(BaseModel):
+    """Schema-driven DeukPack object generated from {{qualifiedName}}. A pydantic v2 model."""
+
+    model_config = ConfigDict(strict=True, validate_assignment=True, extra="forbid")
+
+    dp_schema: ClassVar[dict] = {
+        "record_name": "{{recordName}}",
+        "qualified_name": "{{qualifiedName}}",
+        "declaration_kind": "{{declarationKind}}",
+        "fields": (
+{{#each fields}}
+            dp_f({{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}True{{else}}False{{/if}}, {{{descriptorExpr}}}),
+{{/each}}
+        ),
+    }
+
+{{#each fields}}
+{{#each attributes}}
+    # {{this}}
+{{/each}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+    {{../memberName}}: {{#if ../isOptional}}Optional[{{{../modelType}}}]{{else}}{{{../modelType}}}{{/if}} = Field(default_factory=lambda: {{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}[{{#each values}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}}]{{/if}}{{#if isSet}}{ {{#each values}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}{ {{#each entries}}{{#with key}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}: {{#with value}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{/each}} }{{/if}}{{#if isRecord}}{{{literal}}}{{/if}})
+{{/with}}
+{{else}}
+{{#if isOptional}}
+    {{memberName}}: {{#if isList}}{{{modelType}}} = Field(default_factory=list){{/if}}{{#if isSet}}{{{modelType}}} = Field(default_factory=set){{/if}}{{#if isMap}}{{{modelType}}} = Field(default_factory=dict){{/if}}{{#unless isList}}{{#unless isSet}}{{#unless isMap}}Optional[{{{modelType}}}] = None{{/unless}}{{/unless}}{{/unless}}
+{{else}}
+    {{memberName}}: {{#if isRecord}}Optional[{{{modelType}}}] = None{{/if}}{{#if isBool}}{{{modelType}}} = False{{/if}}{{#if isInteger}}{{{modelType}}} = 0{{/if}}{{#if isBigint}}{{{modelType}}} = 0{{/if}}{{#if isFloat}}{{{modelType}}} = 0.0{{/if}}{{#if isString}}{{{modelType}}} = ''{{/if}}{{#if isBinary}}{{{modelType}}} = b''{{/if}}{{#if isEnum}}{{{modelType}}} = {{enumType}}_FIRST{{/if}}{{#if isList}}{{{modelType}}} = Field(default_factory=list){{/if}}{{#if isSet}}{{{modelType}}} = Field(default_factory=set){{/if}}{{#if isMap}}{{{modelType}}} = Field(default_factory=dict){{/if}}
+{{/if}}
+{{/if}}
+{{/each}}
+
+    def dp_get(self, field_id: int) -> Any:
+        match field_id:
+{{#each fields}}
+            case {{id}}: return self.{{memberName}}
+{{/each}}
+            case _:
+                raise DpTypeError("{{recordName}}", f"dp_get: unknown field id {field_id}")
+
+    def dp_set(self, field_id: int, value: Any) -> None:
+        match field_id:
+{{#each fields}}
+            case {{id}}:
+                with dp_guard("{{@root.recordName}}", {{id}}, "{{schemaName}}", value): self.{{memberName}} = value
+{{/each}}
+            case _:
+                raise DpTypeError("{{recordName}}", f"dp_set: unknown field id {field_id}")
+
+    def dp_dump(self, seen: Any = None) -> dict:
+        visited = set() if seen is None else seen
+        if id(self) in visited:
+            return {"<cycle>": "{{recordName}}"}
+        visited.add(id(self))
+        out: dict = {}
+        try:
+            pass
+{{#each fields}}
+            out["{{schemaName}}"] = {{#if enumType}}dp_dump_enum(self.{{memberName}}, {{enumType}}_dump_name){{else}}dp_dump_any(self.{{memberName}}, visited){{/if}}
+{{/each}}
+        except Exception as error:
+            out["<dump error>"] = str(error)
+        visited.discard(id(self))
+        return out
+
+    def dp_clone(self) -> "{{recordName}}":
+        return self.model_copy(deep=True)
+
+
+# Imported after the class: records may refer to each other in a cycle, and every use above is an
+# annotation or a call made later, so pydantic resolves them on first use.
+{{#each imports}}
+from {{module}} import {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}  # noqa: E402
+{{/each}}

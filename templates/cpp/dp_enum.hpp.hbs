@@ -1,0 +1,106 @@
+#ifndef {{guardMacro}}
+#define {{guardMacro}}
+
+#include <cstdint>
+#include <map>
+#include <stdexcept>
+#include <string>
+
+namespace {{namespaceName}} {
+
+{{#each attributes}}
+// {{this}}
+{{/each}}
+enum class {{enumName}} : {{underlyingType}} {
+{{#each members}}
+    {{memberName}} = {{wireValue}},
+{{/each}}
+};
+
+// the default value: the first member the definition declares
+inline constexpr {{enumName}} {{enumName}}First = {{#each members}}{{#if @first}}{{../enumName}}::{{memberName}}{{/if}}{{/each}};
+
+class {{enumName}}ConversionError : public std::runtime_error {
+public:
+    explicit {{enumName}}ConversionError(const std::string& message)
+        : std::runtime_error("[{{enumName}}] " + message) {}
+};
+
+inline const std::map<{{underlyingType}}, {{enumName}}>& {{enumName}}WireToMember() {
+    static const std::map<{{underlyingType}}, {{enumName}}> table = {
+{{#each members}}
+        { {{wireValue}}, {{../enumName}}::{{memberName}} },
+{{/each}}
+    };
+    return table;
+}
+
+inline const std::map<std::string, {{enumName}}>& {{enumName}}SchemaToMember() {
+    static const std::map<std::string, {{enumName}}> table = {
+{{#each members}}
+        { "{{schemaName}}", {{../enumName}}::{{memberName}} },
+{{/each}}
+    };
+    return table;
+}
+
+inline const std::map<{{enumName}}, std::string>& {{enumName}}MemberToSchema() {
+    static const std::map<{{enumName}}, std::string> table = {
+{{#each members}}
+        { {{../enumName}}::{{memberName}}, "{{schemaName}}" },
+{{/each}}
+    };
+    return table;
+}
+
+inline {{underlyingType}} {{enumName}}ToWire({{enumName}} member) {
+    const auto& table = {{enumName}}MemberToSchema();
+    if (table.find(member) == table.end()) {
+        throw {{enumName}}ConversionError(
+            "unknown member " + std::to_string(static_cast<{{underlyingType}}>(member)));
+    }
+    return static_cast<{{underlyingType}}>(member);
+}
+
+inline {{enumName}} {{enumName}}FromWire({{underlyingType}} wire) {
+    const auto& table = {{enumName}}WireToMember();
+    const auto found = table.find(wire);
+    if (found == table.end()) {
+        throw {{enumName}}ConversionError("unknown wire value " + std::to_string(wire));
+    }
+    return found->second;
+}
+
+inline std::string {{enumName}}ToSchemaName({{enumName}} member) {
+    const auto& table = {{enumName}}MemberToSchema();
+    const auto found = table.find(member);
+    if (found == table.end()) {
+        throw {{enumName}}ConversionError(
+            "unknown member " + std::to_string(static_cast<{{underlyingType}}>(member)));
+    }
+    return found->second;
+}
+
+inline {{enumName}} {{enumName}}FromSchemaName(const std::string& name) {
+    const auto& table = {{enumName}}SchemaToMember();
+    const auto found = table.find(name);
+    if (found == table.end()) {
+        throw {{enumName}}ConversionError("unknown schema name " + name);
+    }
+    return found->second;
+}
+
+inline std::string {{enumName}}DumpName({{underlyingType}} wire) {
+    const auto& table = {{enumName}}WireToMember();
+    const auto found = table.find(wire);
+    if (found == table.end()) {
+        return "<unknown enum " + std::to_string(wire) + ">";
+    }
+    const auto& names = {{enumName}}MemberToSchema();
+    const auto named = names.find(found->second);
+    return named == names.end() ? "<unknown enum " + std::to_string(wire) + ">" : named->second;
+}
+
+}  // namespace {{namespaceName}}
+
+#endif  // {{guardMacro}}

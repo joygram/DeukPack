@@ -1,0 +1,131 @@
+# Serializer 계약
+
+IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE.md`.
+
+## 생성물 세 겹
+
+| 겹 | 산출 | 스키마 의존 |
+|---|---|---|
+| 객체 | record · enum 파일 | 있음 |
+| 코덱 | record별 write, read (필드당 헬퍼 호출 한 줄) | 있음 |
+| 헬퍼 | 타입별 필드 처리 (presence, required, zero, expect, 컬렉션) | 없음 |
+| 포맷 | 포맷별 writer, reader, 입출력 | 없음 |
+
+- 객체 = `GENERATED_OBJECT_CONTRACT.md`
+- 객체는 코덱, 헬퍼, 포맷을 import하지 않음
+
+## 생성 단위
+
+- 단위 = IDL 원본 파일 하나 (`sourceModule`). protobuf의 `.proto` 하나 = 생성물 한 벌과 같음
+- 원본 파일 하나 → 언어마다 객체 파일 하나 + 코덱 파일 하나 (언어 관례상 헤더, 소스 쌍은 한 벌로 셈)
+- 런타임 = 스키마와 무관한 파일 하나 (C++ = 헤더, 소스 쌍)
+- record마다 파일 금지. 스키마 전체를 한 파일에 몰기 금지
+- 다른 원본 파일의 타입 = 그 파일의 생성물을 import
+
+## 코덱 = 필드당 한 줄
+
+- 생성 시점 타입드 코드 (실행 중 표 해석, 노드 종류 분기 없음)
+- write = 필드마다 헬퍼 호출 한 줄. read = id case마다 헬퍼 호출 한 줄
+- 호출 인자 = id, 이름, 멤버, 필드 속성 상수(cardinality, 선언 기본값, unpacked)
+- 필드마다 presence, required, zero, expect, 컬렉션 루프를 펼쳐 쓰기 금지
+- 필드별 비교(diff) = 게이트 전용. 제품 생성물에 없음
+
+## 객체 표면 = 필드당 한 줄
+
+- 서술자, `dpGet`, `dpSet`, dump, clone (`GENERATED_OBJECT_CONTRACT.md`) = 필드당 한 줄씩
+- 타입 검사, 서술자 조립, dump 변환 = 공유 런타임 (record마다 재정의 금지)
+- enum 쓰기 = enum의 검증 변환 경유. 멤버 아닌 값 = 오류
+
+## 헬퍼 = 런타임 한 벌
+
+- 타입(스칼라 op, enum, record, list, set, map)마다 제네릭 하나. record 수, 필드 수와 무관
+- 필드 속성 = 컴파일 상수 인자. 분기는 언어 컴파일러가 접음
+- required 미등장 오류 = 헬퍼 한 곳
+- 중첩 record = 그 record의 코덱 write, read 호출
+- 성능 = 벤치로 전후 비교. 퇴행은 보고 대상
+
+## python 모델 묶음
+
+- `deukpack.json` `python.models` = 사용자 pydantic 모듈 목록 → 코덱이 그 모델을 바로 읽고 씀. 객체 모듈 생성 없음
+- record, enum = 스키마 이름으로 모듈에서 찾음 (import 시 한 번). 없으면 import 실패
+- enum = 멤버 이름 ↔ IDL 정의 값
+- 컨테이너 = 묶은 모델 필드 주석대로 (tuple, list, frozenset, set). 필드마다 import 시 한 번
+- read = 검증 없이 `__dict__`에 넣고 fields_set 표시. 코덱이 값 확인함
+- `python.scalarChoice` = optional 스칼라만 가진 record ↔ 담긴 값 하나 (`bool | int | float | str`). 값의 타입과 같은 멤버로 씀
+- `python.native` = python 출력 아래 `native/` pyo3 크레이트 + `dp_native.py`. 바이트 = 같은 스키마의 Rust 코덱, 객체 = 묶은 모델
+- native 다리 = pydantic-core 방식 (`cls.__new__`, `__dict__`, fields_set). dict 경유, 재검증 없음
+- native 필드 키 = 묶은 모델 속성 이름. 컨테이너, enum 멤버 = `dp_native.py` import 시 한 번 넘김
+- native 빌드 = 사용 측 몫 (cargo). 확장 없으면 `dp_native` import 실패
+
+## 포맷
+
+- 포맷 = 템플릿 고정부. record를 모름
+- 런타임 소스 = 한 번만 컴파일 (C++ = 별도 소스, 다른 언어 = 모듈 하나)
+
+## 코덱 ↔ 포맷 접점
+
+- 접점 = writer · reader 연산 집합 하나
+- 코덱 한 벌이 `dppack` · `xpb` · `xtbinary` · `xtcompact` · `dpjson` · `dpcsv`를 모두 구동
+
+### writer 연산
+
+- `structBegin(fields)` / `structEnd()`
+- `fieldBegin(id, name, type)` / `fieldEnd()`
+- 스칼라: `bool` `i8` `u8` `i16` `u16` `i32` `u32` `i64` `u64` `f32` `f64` `string` `binary`
+- `listBegin(elemType, count)` / `listEnd()`
+- `setBegin(elemType, count)` / `setEnd()`
+- `mapBegin(keyType, valueType, count)` / `mapEnd()`
+
+### reader 연산
+
+- `structBegin(fields)` / `structEnd()`
+- `fieldBegin()` → field id, 끝 = 0
+- `expect(type)` → 필드 wire 타입 불일치 시 오류
+- `skip()` → 미지 필드 소비
+- 스칼라 · 컬렉션 = writer와 대칭. `listBegin(elemType)` → count
+
+### 규칙
+
+- `type` = `DpWireType` 값
+- `fields` = record의 `(id, name)` 상수표. 텍스트 포맷의 이름 ↔ id 변환 전용
+- enum = `i32`
+- 타입 판정은 코덱이 스키마로 확정. wire 타입은 검증 · skip에만 사용
+- 코덱 실행 경로에 reflection, 디스크립터 해석, factory 주입 없음 [DR-25]
+
+## presence
+
+- 미설정 값 → 필드 미기록
+- `required` 미설정 → write 오류
+- read 후 미등장 필드 = 객체 초기값 유지
+- `required` 미등장 → read 오류
+- 컬렉션 = presence 없음. `optional` 빈 컬렉션 → 미기록, 미등장 → 빈 컬렉션
+- `implicit` 미등장 = 선언 기본값 유지
+- `xpb` = zero 값이 wire에서 빠지는 포맷이고 선언 기본값이 없음. `required` · `implicit` 미등장 → 오류나 기본값 대신 zero
+- 판정 기준 = wire에 그 필드가 있었는가. 객체에 값이 들어 있는지로 판정하지 않음
+
+## 타입 운반
+
+- 포맷에 같은 칸이 있으면 그 칸
+- 없으면 넓은 칸으로 올림, read가 스키마 타입으로 복원
+- Thrift: unsigned → 같은 폭 signed, `float` → `double`
+- 좁히기 금지
+
+## 입출력
+
+- `DpOutput` = 버퍼 + 선택적 sink. 최상위 record 종료 시 sink로 flush
+- `DpInput` = 버퍼 + 선택적 source. 부족분만 source에서 보충
+- sink · source = 언어 표준 스트림
+- 파일 = 스트림의 파일 바인딩
+- 스트림 위 레코드 연속 = 포맷 자체 경계로 구분 (STOP · 줄 · JSON 값)
+- `xpb`는 자체 경계 없음 → 입력 하나에 record 하나. 스트림 연속 기록 없음
+
+## 한계
+
+- 길이 ≤ 10MB, 원소 수 ≤ 1M, 깊이 ≤ 64
+- 초과 = 할당 전 오류
+
+## 오류
+
+- 포맷 오류 = 전용 오류 타입 하나 (`DpProtocolError`)
+- 잘린 입력 · 타입 불일치 · 한계 초과 · 잘못된 utf-8 = 전부 이 타입
+- 값 보정 · 폴백 없음

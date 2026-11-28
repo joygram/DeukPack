@@ -1,0 +1,354 @@
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+{{#if pmr}}
+#include <memory_resource>
+{{/if}}
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "{{runtimeHeader}}"
+#include "{{codecHeader}}"
+#include "dp_gate_diff.hpp"
+
+using namespace {{namespaceName}};
+using namespace {{runtimeNamespace}};
+
+namespace {
+
+constexpr int kStreamCount = 3;
+
+// The record's cases: every <name>.<case>.seed the gate wrote (filled, sparse, and any data cases).
+std::vector<std::string> CasesOf(const std::filesystem::path& oracle, const std::string& name) {
+    const std::string prefix = name + ".";
+    const std::string suffix = ".seed";
+    std::vector<std::string> cases;
+    for (const auto& entry : std::filesystem::directory_iterator(oracle)) {
+        const std::string file = entry.path().filename().string();
+        if (file.size() <= prefix.size() + suffix.size()) continue;
+        if (file.compare(0, prefix.size(), prefix) != 0) continue;
+        if (file.compare(file.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+        std::string case_name = file.substr(prefix.size(), file.size() - prefix.size() - suffix.size());
+        if (case_name.find('.') == std::string::npos) cases.push_back(std::move(case_name));
+    }
+    std::sort(cases.begin(), cases.end());
+    return cases;
+}
+
+std::vector<std::uint8_t> ReadFile(const std::filesystem::path& path) {
+    std::ifstream input = DpOpenFileSource(path);
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+}
+
+void WriteFile(const std::filesystem::path& path, std::span<const std::uint8_t> bytes) {
+    std::ofstream output = DpOpenFileSink(path);
+    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+{{#if pmr}}
+// Every record the host reads is constructed over a monotonic arena of its own. Nothing a generated record
+// allocates may come from anywhere else, so the default resource counts what reaches it: a count that moves
+// while records are read means an allocator did not propagate to some nested level.
+class CountingResource final : public std::pmr::memory_resource {
+public:
+    std::size_t Count() const { return count_; }
+
+private:
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+        count_ += 1;
+        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    }
+    void do_deallocate(void* at, std::size_t bytes, std::size_t alignment) override {
+        std::pmr::new_delete_resource()->deallocate(at, bytes, alignment);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+
+    std::size_t count_ = 0;
+};
+
+CountingResource g_default_resource;
+
+{{/if}}
+// Reads one record through the format's own reader, the path DpUnpack takes, and names how it ended.
+template <typename Record>
+std::string DirectVerdict(const std::vector<std::uint8_t>& bytes, std::string_view format) {
+    try {
+        DpInput input(bytes.data(), bytes.size());
+{{#if pmr}}
+        std::pmr::monotonic_buffer_resource arena(std::pmr::new_delete_resource());
+        Record record(&arena);
+{{else}}
+        Record record;
+{{/if}}
+        DpRead(record, *DpCreateReader(format, input));
+    } catch (const {{errorType}}&) {
+        return "protocol-error";
+    } catch (const std::exception& error) {
+        return std::string("other-error ") + error.what();
+    }
+    return "accepted";
+}
+
+template <typename Record>
+int RunRecord(const std::filesystem::path& stage, const std::string& name, bool flat, bool proto) {
+    const std::filesystem::path oracle = stage / "oracle";
+    const std::filesystem::path out = stage / "out";
+    int steps = 0;
+
+    // Control: the two seeded cases hold different values, so the comparison must name a field here.
+    {
+{{#if pmr}}
+        std::pmr::monotonic_buffer_resource control_arena(std::pmr::new_delete_resource());
+        Record control_a(&control_arena);
+        Record control_b(&control_arena);
+{{else}}
+        Record control_a;
+        Record control_b;
+{{/if}}
+        DpInput seed_a(ReadFile(oracle / (name + ".filled.seed")));
+        DpRead(control_a, *DpCreateReader("dppack", seed_a));
+        DpInput seed_b(ReadFile(oracle / (name + ".sparse.seed")));
+        DpRead(control_b, *DpCreateReader("dppack", seed_b));
+        const std::string control_diff = DpDiff(control_a, control_b);
+        std::printf("control\t%s\t%s\n", name.c_str(), control_diff.empty() ? "ok" : control_diff.c_str());
+    }
+
+    for (const std::string& case_name : CasesOf(oracle, name)) {
+        // The record under test is read from the native format; nothing below goes back through a text form.
+{{#if pmr}}
+        const std::size_t outside_before = g_default_resource.Count();
+        std::pmr::monotonic_buffer_resource record_arena(std::pmr::new_delete_resource());
+        Record record(&record_arena);
+{{else}}
+        Record record;
+{{/if}}
+        {
+            DpInput seed(ReadFile(oracle / (name + "." + case_name + ".seed")));
+            DpRead(record, *DpCreateReader("dppack", seed));
+        }
+
+        for (const std::string_view format : kDpFormats) {
+            if (format == "dpcsv" && !flat) continue;
+            if (format == "xpb" && !proto) continue;
+            const std::string stem = name + "." + case_name + "." + std::string(format);
+            // a format that cannot carry the record (thrift field ids past i16): the gate wrote no oracle for it
+            if (!std::filesystem::exists(oracle / stem)) continue;
+
+            // Two paths write the same record: DpPack through the format's own writer, and the abstract
+            // interface with the format chosen at run time. The file holds the first; the second must match it.
+            const std::vector<std::uint8_t> packed = DpPack(record, format);
+            WriteFile(out / stem, packed);
+            DpOutput dynamic;
+            DpWrite(record, *DpCreateWriter(format, dynamic));
+            const std::span<const std::uint8_t> dynamic_bytes = dynamic.Data();
+            const bool same_bytes = std::equal(packed.begin(), packed.end(), dynamic_bytes.begin(), dynamic_bytes.end());
+
+            // foreign bytes -> object, compared field by field in memory with the record under test, on both paths
+            const std::vector<std::uint8_t> foreign_bytes = ReadFile(oracle / stem);
+{{#if pmr}}
+            std::pmr::monotonic_buffer_resource read_arena(std::pmr::new_delete_resource());
+            Record back(&read_arena);
+{{else}}
+            Record back;
+{{/if}}
+            {
+                DpInput foreign(foreign_bytes.data(), foreign_bytes.size());
+                DpRead(back, *DpCreateReader(format, foreign));
+            }
+{{#if pmr}}
+            Record direct(&read_arena);
+{{else}}
+            Record direct;
+{{/if}}
+            DpUnpack(direct, foreign_bytes, format);
+            std::string read_diff = DpDiff(record, back);
+            if (read_diff.empty()) read_diff = DpDiff(record, direct);
+{{#if pmr}}
+            if (read_diff.empty() && g_default_resource.Count() != outside_before) {
+                read_diff = "<" + std::to_string(g_default_resource.Count() - outside_before) +
+                            " allocation(s) reached the default resource instead of the arena>";
+            }
+{{/if}}
+            if (read_diff.empty() && !same_bytes) read_diff = "<DpPack and the run-time writer wrote different bytes>";
+            std::printf("read\t%s\t%s\n", stem.c_str(), read_diff.empty() ? "ok" : read_diff.c_str());
+
+            steps += 2;
+            // A protobuf message has no boundary of its own, so xpb carries one record per input.
+            if (format == "xpb") continue;
+
+            const std::filesystem::path stream_path = out / (stem + ".stream");
+            {
+                std::ofstream sink = DpOpenFileSink(stream_path);
+                DpOutput stream_out(sink);
+                const auto stream_writer = DpCreateWriter(format, stream_out);
+                for (int i = 0; i < kStreamCount; i += 1) DpWrite(record, *stream_writer);
+            }
+
+            int stream_count = 0;
+            std::string stream_diff;
+            {
+                std::ifstream source = DpOpenFileSource(stream_path);
+                DpInput stream_in(source);
+                const auto stream_reader = DpCreateReader(format, stream_in);
+                while (!stream_reader->AtEnd()) {
+{{#if pmr}}
+                    std::pmr::monotonic_buffer_resource item_arena(std::pmr::new_delete_resource());
+                    Record item(&item_arena);
+{{else}}
+                    Record item;
+{{/if}}
+                    DpRead(item, *stream_reader);
+                    std::string difference = DpDiff(record, item);
+                    if (!difference.empty() && stream_diff.empty()) stream_diff = std::move(difference);
+                    stream_count += 1;
+                }
+            }
+            std::printf("stream\t%s\t%d\t%s\n", stem.c_str(), stream_count, stream_diff.empty() ? "ok" : stream_diff.c_str());
+            steps += 1;
+        }
+    }
+
+    std::vector<std::string> entries;
+    for (const auto& entry : std::filesystem::directory_iterator(oracle / "malformed")) {
+        const std::string file = entry.path().filename().string();
+        if (file.rfind(name + ".", 0) == 0) entries.push_back(file);
+    }
+    std::sort(entries.begin(), entries.end());
+    for (const std::string& file : entries) {
+        const std::string format = file.substr(file.rfind('.') + 1);
+        const std::vector<std::uint8_t> bytes = ReadFile(oracle / "malformed" / file);
+        std::string verdict = "accepted";
+        try {
+            DpInput input(bytes.data(), bytes.size());
+{{#if pmr}}
+            std::pmr::monotonic_buffer_resource arena(std::pmr::new_delete_resource());
+            Record record(&arena);
+{{else}}
+            Record record;
+{{/if}}
+            DpRead(record, *DpCreateReader(format, input));
+        } catch (const {{errorType}}&) {
+            verdict = "protocol-error";
+        } catch (const std::exception& error) {
+            verdict = std::string("other-error ") + error.what();
+        }
+        // The format's own reader must end the same way as the run-time one.
+        const std::string direct = DirectVerdict<Record>(bytes, format);
+        if (direct != verdict) verdict = "paths-disagree run-time=" + verdict + " direct=" + direct;
+        std::printf("malformed\t%s\t%s\n", file.c_str(), verdict.c_str());
+    }
+    return steps;
+}
+
+// A call the compiler cannot see through: what is handed to it has to exist in full, so a measured pack
+// really leaves its bytes and a measured unpack really leaves its object.
+void Keep(const void*) {}
+void (*volatile g_keep)(const void*) = Keep;
+
+// Operations per second: median of five timed rounds after one warm-up round.
+template <typename Work>
+double Rate(const Work& work, double budget_ms) {
+    const auto one_round = [&]() {
+        long long count = 0;
+        const auto start = std::chrono::steady_clock::now();
+        for (;;) {
+            for (int i = 0; i < 64; i += 1) work();
+            count += 64;
+            const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+            if (elapsed.count() * 1000.0 >= budget_ms) return static_cast<double>(count) / elapsed.count();
+        }
+    };
+    one_round();
+    std::vector<double> rounds;
+    for (int i = 0; i < 5; i += 1) rounds.push_back(one_round());
+    std::sort(rounds.begin(), rounds.end());
+    return rounds[2];
+}
+
+{{#if pmr}}
+inline constexpr std::size_t kBenchArenaBytes = 1024 * 1024;
+
+{{/if}}
+template <typename Record>
+void BenchRecord(const std::filesystem::path& stage, const std::string& name, bool flat, bool proto, double budget_ms) {
+    Record record;
+    {
+        DpInput seed(ReadFile(stage / "oracle" / (name + ".filled.seed")));
+        DpRead(record, *DpCreateReader("dppack", seed));
+    }
+{{#if pmr}}
+    // An arena is used the way it is meant to be: one buffer, large enough that the upstream is never asked,
+    // each object built over it and the whole of it given back before the next. The resource is constructed
+    // anew over the buffer for each object: release() is not required to rewind a caller's buffer, and the
+    // MSVC library does not, so a kept resource would walk off the end of it.
+    std::vector<std::byte> arena_buffer(kBenchArenaBytes);
+{{/if}}
+    for (const std::string_view format : kDpFormats) {
+        if (format == "dpcsv" && !flat) continue;
+        if (format == "xpb" && !proto) continue;
+        // Measured: the calls a user makes. Each pack returns the bytes, each unpack builds a new object.
+        const std::vector<std::uint8_t> data = DpPack(record, format);
+        const double pack_rate = Rate([&]() {
+            const std::vector<std::uint8_t> packed = DpPack(record, format);
+            g_keep(&packed);
+        }, budget_ms);
+{{#if pmr}}
+        const double unpack_rate = Rate([&]() {
+            std::pmr::monotonic_buffer_resource arena(arena_buffer.data(), arena_buffer.size(), std::pmr::new_delete_resource());
+            Record back(&arena);
+            DpUnpack(back, data, format);
+            g_keep(&back);
+        }, budget_ms);
+{{else}}
+        const double unpack_rate = Rate([&]() {
+            Record back;
+            DpUnpack(back, data, format);
+            g_keep(&back);
+        }, budget_ms);
+{{/if}}
+        std::printf("bench\t%s\t%s\t%zu\t%.0f\t%.0f\n", name.c_str(), std::string(format).c_str(), data.size(), pack_rate, unpack_rate);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "stage path required\n");
+        return 2;
+    }
+    try {
+        const std::filesystem::path stage(argv[1]);
+        std::filesystem::create_directories(stage / "out");
+        if (std::filesystem::exists(stage / "bench.ms")) {
+            const std::vector<std::uint8_t> text = ReadFile(stage / "bench.ms");
+            const double budget_ms = std::stod(std::string(text.begin(), text.end()));
+{{#each records}}
+            BenchRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", k{{recordName}}DpFlat, k{{recordName}}DpProto, budget_ms);
+{{/each}}
+            std::printf("done\t0\n");
+            return 0;
+        }
+{{#if pmr}}
+        std::pmr::set_default_resource(&g_default_resource);
+{{/if}}
+        int total = 0;
+{{#each records}}
+        total += RunRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", k{{recordName}}DpFlat, k{{recordName}}DpProto);
+{{/each}}
+        std::printf("done\t%d\n", total);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "ser_gate_host failed: %s\n", error.what());
+        return 1;
+    }
+    return 0;
+}

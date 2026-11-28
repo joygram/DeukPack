@@ -1,0 +1,2401 @@
+// The format writers and readers, compiled once. Codecs reach them through DpCreateWriter / DpCreateReader.
+#include "{{runtimeHeader}}"
+
+namespace deukpack {
+
+void DpReader::Missing(const char* field) const {
+    if (!AbsentIsZero()) throw {{errorType}}(std::string("required field ") + field + " is missing");
+}
+
+void DpRequiredSelf(bool seen, const char* field) {
+    if (!seen) throw {{errorType}}(std::string("required field ") + field + " is missing");
+}
+
+// ── dppack ──────────────────────────────────────────────────────────────
+
+class DpPackWriter final : public DpWriter {
+public:
+    explicit DpPackWriter(DpOutput& out) : out_(out) {}
+
+    void StructBegin(DpFieldTable) override {
+        if (depth_ == 0) {
+            std::uint8_t* at = out_.Reserve(4);
+            at[0] = detail::kMagic0;
+            at[1] = detail::kMagic1;
+            at[2] = detail::kVersion;
+            at[3] = detail::kFormatPack;
+            out_.Commit(at + 4);
+        }
+        detail::CheckDepth(++depth_);
+    }
+
+    void StructEnd() override {
+        out_.Byte(0);
+        if (--depth_ == 0) out_.Flush();
+    }
+
+    void FieldBegin(std::int32_t id, std::string_view, DpType type) override {
+        std::uint8_t* at = out_.Reserve(1 + detail::kVarint32Max);
+        *at = detail::Raw(type);
+        out_.Commit(detail::PutVarint32(at + 1, static_cast<std::uint32_t>(id)));
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override { out_.Byte(value ? 1 : 0); }
+    void I8(std::int8_t value) override { out_.Byte(static_cast<std::uint8_t>(value)); }
+    void U8(std::uint8_t value) override { out_.Byte(value); }
+    void I16(std::int16_t value) override { out_.U16(static_cast<std::uint16_t>(value), true); }
+    void U16(std::uint16_t value) override { out_.U16(value, true); }
+    void I32(std::int32_t value) override { out_.U32(static_cast<std::uint32_t>(value), true); }
+    void U32(std::uint32_t value) override { out_.U32(value, true); }
+    void I64(std::int64_t value) override { out_.U64(static_cast<std::uint64_t>(value), true); }
+    void U64(std::uint64_t value) override { out_.U64(value, true); }
+    void F32(float value) override { out_.F32(value, true); }
+    void F64(double value) override { out_.F64(value, true); }
+
+    void String(std::string_view value) override { out_.Counted(value.data(), value.size()); }
+
+    void Binary(std::span<const std::uint8_t> value) override { out_.Counted(value.data(), value.size()); }
+
+    void ListBegin(DpType elementType, std::size_t count) override {
+        std::uint8_t* at = out_.Reserve(1 + detail::kVarint32Max);
+        *at = detail::Raw(elementType);
+        out_.Commit(detail::PutVarint32(at + 1, static_cast<std::uint32_t>(count)));
+    }
+
+    void ListEnd() override {}
+
+    void SetBegin(DpType elementType, std::size_t count) override { ListBegin(elementType, count); }
+
+    void SetEnd() override {}
+
+    void MapBegin(DpType keyType, DpType valueType, std::size_t count) override {
+        std::uint8_t* at = out_.Reserve(2 + detail::kVarint32Max);
+        at[0] = detail::Raw(keyType);
+        at[1] = detail::Raw(valueType);
+        out_.Commit(detail::PutVarint32(at + 2, static_cast<std::uint32_t>(count)));
+    }
+
+    void MapEnd() override {}
+
+private:
+    DpOutput& out_;
+    std::size_t depth_ = 0;
+};
+
+class DpPackReader final : public DpReader {
+public:
+    explicit DpPackReader(DpInput& input) : input_(input) {}
+
+    bool AtEnd() override { return input_.AtEnd(); }
+
+    void StructBegin(DpFieldTable) override {
+        if (depth_ == 0) {
+            if (input_.Byte() != detail::kMagic0 || input_.Byte() != detail::kMagic1) {
+                detail::Fail("dppack magic missing");
+            }
+            const unsigned version = input_.Byte();
+            if (version != detail::kVersion) detail::Fail("unsupported dppack version " + std::to_string(version));
+            const unsigned format = input_.Byte();
+            if (format != detail::kFormatPack) {
+                detail::Fail("envelope format " + std::to_string(format) + " is not dppack");
+            }
+        }
+        detail::CheckDepth(++depth_);
+    }
+
+    void StructEnd() override { depth_ -= 1; }
+
+    std::int32_t FieldBegin() override {
+        const std::uint8_t type = input_.Byte();
+        if (type == 0) return 0;
+        last_ = type;
+        const std::uint32_t id = input_.Varint();
+        if (id == 0) detail::Fail("field id 0 is reserved");
+        return static_cast<std::int32_t>(id);
+    }
+
+    void FieldEnd() override {}
+
+    void Expect(DpType type) override {
+        if (last_ != detail::Raw(type)) detail::TypeMismatch(detail::Raw(type), last_);
+    }
+
+    void Skip() override { SkipValue(last_, depth_); }
+
+    bool Bool() override {
+        const unsigned value = input_.Byte();
+        if (value > 1) detail::Fail("bool byte " + std::to_string(value) + " is neither 0 nor 1");
+        return value == 1;
+    }
+
+    std::int8_t I8() override { return static_cast<std::int8_t>(input_.Byte()); }
+    std::uint8_t U8() override { return input_.Byte(); }
+    std::int16_t I16() override { return static_cast<std::int16_t>(input_.U16(true)); }
+    std::uint16_t U16() override { return input_.U16(true); }
+    std::int32_t I32() override { return static_cast<std::int32_t>(input_.U32(true)); }
+    std::uint32_t U32() override { return input_.U32(true); }
+    std::int64_t I64() override { return static_cast<std::int64_t>(input_.U64(true)); }
+    std::uint64_t U64() override { return input_.U64(true); }
+    float F32() override { return input_.F32(true); }
+    double F64() override { return input_.F64(true); }
+
+    std::string_view StringView() override {
+        const std::size_t length = Length();
+        return detail::Utf8Text(input_.Borrow(length), length);
+    }
+
+    std::span<const std::uint8_t> BinaryView() override {
+        const std::size_t length = Length();
+        return std::span<const std::uint8_t>(input_.Borrow(length), length);
+    }
+
+    std::size_t ListBegin(DpType elementType) override {
+        const std::uint8_t actual = input_.Byte();
+        if (actual != detail::Raw(elementType)) detail::TypeMismatch(detail::Raw(elementType), actual);
+        return detail::CheckCount(input_.Varint());
+    }
+
+    void ListEnd() override {}
+
+    std::size_t SetBegin(DpType elementType) override { return ListBegin(elementType); }
+
+    void SetEnd() override {}
+
+    std::size_t MapBegin(DpType keyType, DpType valueType) override {
+        const std::uint8_t key = input_.Byte();
+        const std::uint8_t value = input_.Byte();
+        if (key != detail::Raw(keyType)) detail::TypeMismatch(detail::Raw(keyType), key);
+        if (value != detail::Raw(valueType)) detail::TypeMismatch(detail::Raw(valueType), value);
+        return detail::CheckCount(input_.Varint());
+    }
+
+    void MapEnd() override {}
+
+private:
+    std::size_t Length() { return detail::CheckLength(input_.Varint()); }
+
+    void SkipValue(std::uint8_t type, std::size_t depth) {
+        detail::CheckDepth(depth);
+        switch (static_cast<DpType>(type)) {
+            case DpType::Bool:
+            case DpType::Byte:
+            case DpType::SByte:
+                input_.Advance(1);
+                return;
+            case DpType::Int16:
+            case DpType::UInt16:
+                input_.Advance(2);
+                return;
+            case DpType::Int32:
+            case DpType::UInt32:
+            case DpType::Float:
+                input_.Advance(4);
+                return;
+            case DpType::Int64:
+            case DpType::UInt64:
+            case DpType::Double:
+                input_.Advance(8);
+                return;
+            case DpType::String:
+            case DpType::Binary:
+                input_.Advance(Length());
+                return;
+            case DpType::Struct:
+                for (;;) {
+                    const std::uint8_t inner = input_.Byte();
+                    if (inner == 0) return;
+                    input_.Varint();
+                    SkipValue(inner, depth + 1);
+                }
+            case DpType::List:
+            case DpType::Set: {
+                const std::uint8_t element = input_.Byte();
+                const std::size_t count = detail::CheckCount(input_.Varint());
+                for (std::size_t i = 0; i < count; i += 1) SkipValue(element, depth + 1);
+                return;
+            }
+            case DpType::Map: {
+                const std::uint8_t key = input_.Byte();
+                const std::uint8_t value = input_.Byte();
+                const std::size_t count = detail::CheckCount(input_.Varint());
+                for (std::size_t i = 0; i < count; i += 1) {
+                    SkipValue(key, depth + 1);
+                    SkipValue(value, depth + 1);
+                }
+                return;
+            }
+            default:
+                detail::Fail("unknown dppack wire type " + std::to_string(static_cast<unsigned>(type)));
+        }
+    }
+
+    DpInput& input_;
+    std::size_t depth_ = 0;
+    std::uint8_t last_ = 0;
+};
+
+// ── xtbinary (Apache Thrift TBinaryProtocol, struct serialization) ──────
+
+namespace detail {
+
+inline constexpr std::uint8_t kTtBool = 2;
+inline constexpr std::uint8_t kTtByte = 3;
+inline constexpr std::uint8_t kTtDouble = 4;
+inline constexpr std::uint8_t kTtI16 = 6;
+inline constexpr std::uint8_t kTtI32 = 8;
+inline constexpr std::uint8_t kTtI64 = 10;
+inline constexpr std::uint8_t kTtString = 11;
+inline constexpr std::uint8_t kTtStruct = 12;
+inline constexpr std::uint8_t kTtMap = 13;
+inline constexpr std::uint8_t kTtSet = 14;
+inline constexpr std::uint8_t kTtList = 15;
+
+inline std::uint8_t ThriftType(DpType type) {
+    switch (type) {
+        case DpType::Bool:
+            return kTtBool;
+        case DpType::Byte:
+        case DpType::SByte:
+            return kTtByte;
+        case DpType::Int16:
+        case DpType::UInt16:
+            return kTtI16;
+        case DpType::Int32:
+        case DpType::UInt32:
+            return kTtI32;
+        case DpType::Int64:
+        case DpType::UInt64:
+            return kTtI64;
+        case DpType::Float:
+        case DpType::Double:
+            return kTtDouble;
+        case DpType::String:
+        case DpType::Binary:
+            return kTtString;
+        case DpType::Struct:
+            return kTtStruct;
+        case DpType::Map:
+            return kTtMap;
+        case DpType::Set:
+            return kTtSet;
+        case DpType::List:
+            return kTtList;
+        default:
+            Fail("schema type " + std::to_string(static_cast<unsigned>(Raw(type))) + " has no thrift type");
+    }
+}
+
+[[noreturn]] inline void ThriftFieldIdOverRange(std::int32_t id) {
+    Fail("field id " + std::to_string(id) + " exceeds the thrift i16 range");
+}
+
+inline void CheckThriftFieldId(std::int32_t id) {
+    if (id > 32767) ThriftFieldIdOverRange(id);
+}
+
+}  // namespace detail
+
+class XtBinaryWriter final : public DpWriter {
+public:
+    explicit XtBinaryWriter(DpOutput& out) : out_(out) {}
+
+    void StructBegin(DpFieldTable) override { detail::CheckDepth(++depth_); }
+
+    void StructEnd() override {
+        out_.Byte(0);
+        if (--depth_ == 0) out_.Flush();
+    }
+
+    void FieldBegin(std::int32_t id, std::string_view, DpType type) override {
+        detail::CheckThriftFieldId(id);
+        std::uint8_t* at = out_.Reserve(3);
+        *at = detail::ThriftType(type);
+        detail::StoreFixed(at + 1, static_cast<std::uint16_t>(id), false);
+        out_.Commit(at + 3);
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override { out_.Byte(value ? 1 : 0); }
+    void I8(std::int8_t value) override { out_.Byte(static_cast<std::uint8_t>(value)); }
+    void U8(std::uint8_t value) override { out_.Byte(value); }
+    void I16(std::int16_t value) override { out_.U16(static_cast<std::uint16_t>(value), false); }
+    void U16(std::uint16_t value) override { out_.U16(value, false); }
+    void I32(std::int32_t value) override { out_.U32(static_cast<std::uint32_t>(value), false); }
+    void U32(std::uint32_t value) override { out_.U32(value, false); }
+    void I64(std::int64_t value) override { out_.U64(static_cast<std::uint64_t>(value), false); }
+    void U64(std::uint64_t value) override { out_.U64(value, false); }
+    void F32(float value) override { out_.F64(static_cast<double>(value), false); }
+    void F64(double value) override { out_.F64(value, false); }
+
+    void String(std::string_view value) override { Counted(value.data(), value.size()); }
+
+    void Binary(std::span<const std::uint8_t> value) override { Counted(value.data(), value.size()); }
+
+    void ListBegin(DpType elementType, std::size_t count) override {
+        std::uint8_t* at = out_.Reserve(5);
+        *at = detail::ThriftType(elementType);
+        detail::StoreFixed(at + 1, static_cast<std::uint32_t>(count), false);
+        out_.Commit(at + 5);
+    }
+
+    void ListEnd() override {}
+
+    void SetBegin(DpType elementType, std::size_t count) override { ListBegin(elementType, count); }
+
+    void SetEnd() override {}
+
+    void MapBegin(DpType keyType, DpType valueType, std::size_t count) override {
+        std::uint8_t* at = out_.Reserve(6);
+        at[0] = detail::ThriftType(keyType);
+        at[1] = detail::ThriftType(valueType);
+        detail::StoreFixed(at + 2, static_cast<std::uint32_t>(count), false);
+        out_.Commit(at + 6);
+    }
+
+    void MapEnd() override {}
+
+private:
+    void Counted(const void* data, std::size_t size) {
+        std::uint8_t* at = out_.Reserve(4 + size);
+        detail::StoreFixed(at, static_cast<std::uint32_t>(size), false);
+        if (size > 0) std::memcpy(at + 4, data, size);
+        out_.Commit(at + 4 + size);
+    }
+
+    DpOutput& out_;
+    std::size_t depth_ = 0;
+};
+
+class XtBinaryReader final : public DpReader {
+public:
+    explicit XtBinaryReader(DpInput& input) : input_(input) {}
+
+    bool AtEnd() override { return input_.AtEnd(); }
+
+    void StructBegin(DpFieldTable) override { detail::CheckDepth(++depth_); }
+
+    void StructEnd() override { depth_ -= 1; }
+
+    std::int32_t FieldBegin() override {
+        const std::uint8_t type = input_.Byte();
+        if (type == 0) return 0;
+        last_ = type;
+        const std::int16_t id = static_cast<std::int16_t>(input_.U16(false));
+        if (id <= 0) detail::Fail("field id " + std::to_string(id) + " is not positive");
+        return id;
+    }
+
+    void FieldEnd() override {}
+
+    void Expect(DpType type) override {
+        const std::uint8_t wanted = detail::ThriftType(type);
+        if (last_ != wanted) detail::TypeMismatch(wanted, last_);
+    }
+
+    void Skip() override { SkipValue(last_, depth_); }
+
+    bool Bool() override { return input_.Byte() != 0; }
+    std::int8_t I8() override { return static_cast<std::int8_t>(input_.Byte()); }
+    std::uint8_t U8() override { return input_.Byte(); }
+    std::int16_t I16() override { return static_cast<std::int16_t>(input_.U16(false)); }
+    std::uint16_t U16() override { return input_.U16(false); }
+    std::int32_t I32() override { return static_cast<std::int32_t>(input_.U32(false)); }
+    std::uint32_t U32() override { return input_.U32(false); }
+    std::int64_t I64() override { return static_cast<std::int64_t>(input_.U64(false)); }
+    std::uint64_t U64() override { return input_.U64(false); }
+    float F32() override { return detail::NarrowFloat(input_.F64(false)); }
+    double F64() override { return input_.F64(false); }
+
+    std::string_view StringView() override {
+        const std::size_t length = Length();
+        return detail::Utf8Text(input_.Borrow(length), length);
+    }
+
+    std::span<const std::uint8_t> BinaryView() override {
+        const std::size_t length = Length();
+        return std::span<const std::uint8_t>(input_.Borrow(length), length);
+    }
+
+    std::size_t ListBegin(DpType elementType) override {
+        const std::uint8_t actual = input_.Byte();
+        const std::uint8_t wanted = detail::ThriftType(elementType);
+        if (actual != wanted) detail::TypeMismatch(wanted, actual);
+        return Count();
+    }
+
+    void ListEnd() override {}
+
+    std::size_t SetBegin(DpType elementType) override { return ListBegin(elementType); }
+
+    void SetEnd() override {}
+
+    std::size_t MapBegin(DpType keyType, DpType valueType) override {
+        const std::uint8_t key = input_.Byte();
+        const std::uint8_t value = input_.Byte();
+        const std::size_t count = Count();
+        if (count > 0) {
+            if (key != detail::ThriftType(keyType)) detail::TypeMismatch(detail::ThriftType(keyType), key);
+            if (value != detail::ThriftType(valueType)) detail::TypeMismatch(detail::ThriftType(valueType), value);
+        }
+        return count;
+    }
+
+    void MapEnd() override {}
+
+private:
+    std::size_t Count() { return detail::CheckCount(input_.U32(false)); }
+
+    std::size_t Length() { return detail::CheckLength(input_.U32(false)); }
+
+    void SkipValue(std::uint8_t type, std::size_t depth) {
+        detail::CheckDepth(depth);
+        switch (type) {
+            case detail::kTtBool:
+            case detail::kTtByte:
+                input_.Advance(1);
+                return;
+            case detail::kTtI16:
+                input_.Advance(2);
+                return;
+            case detail::kTtI32:
+                input_.Advance(4);
+                return;
+            case detail::kTtI64:
+            case detail::kTtDouble:
+                input_.Advance(8);
+                return;
+            case detail::kTtString:
+                input_.Advance(Length());
+                return;
+            case detail::kTtStruct:
+                for (;;) {
+                    const std::uint8_t inner = input_.Byte();
+                    if (inner == 0) return;
+                    input_.Advance(2);
+                    SkipValue(inner, depth + 1);
+                }
+            case detail::kTtList:
+            case detail::kTtSet: {
+                const std::uint8_t element = input_.Byte();
+                const std::size_t count = Count();
+                for (std::size_t i = 0; i < count; i += 1) SkipValue(element, depth + 1);
+                return;
+            }
+            case detail::kTtMap: {
+                const std::uint8_t key = input_.Byte();
+                const std::uint8_t value = input_.Byte();
+                const std::size_t count = Count();
+                for (std::size_t i = 0; i < count; i += 1) {
+                    SkipValue(key, depth + 1);
+                    SkipValue(value, depth + 1);
+                }
+                return;
+            }
+            default:
+                detail::Fail("unknown thrift type " + std::to_string(static_cast<unsigned>(type)));
+        }
+    }
+
+    DpInput& input_;
+    std::size_t depth_ = 0;
+    std::uint8_t last_ = 0;
+};
+
+// ── xtcompact (Apache Thrift TCompactProtocol, struct serialization) ────
+
+namespace detail {
+
+inline constexpr std::uint8_t kCtTrue = 1;
+inline constexpr std::uint8_t kCtFalse = 2;
+inline constexpr std::uint8_t kCtByte = 3;
+inline constexpr std::uint8_t kCtI16 = 4;
+inline constexpr std::uint8_t kCtI32 = 5;
+inline constexpr std::uint8_t kCtI64 = 6;
+inline constexpr std::uint8_t kCtDouble = 7;
+inline constexpr std::uint8_t kCtBinary = 8;
+inline constexpr std::uint8_t kCtList = 9;
+inline constexpr std::uint8_t kCtSet = 10;
+inline constexpr std::uint8_t kCtMap = 11;
+inline constexpr std::uint8_t kCtStruct = 12;
+
+inline std::uint8_t CompactType(DpType type) {
+    switch (type) {
+        case DpType::Bool:
+            return kCtTrue;
+        case DpType::Byte:
+        case DpType::SByte:
+            return kCtByte;
+        case DpType::Int16:
+        case DpType::UInt16:
+            return kCtI16;
+        case DpType::Int32:
+        case DpType::UInt32:
+            return kCtI32;
+        case DpType::Int64:
+        case DpType::UInt64:
+            return kCtI64;
+        case DpType::Float:
+        case DpType::Double:
+            return kCtDouble;
+        case DpType::String:
+        case DpType::Binary:
+            return kCtBinary;
+        case DpType::Struct:
+            return kCtStruct;
+        case DpType::Map:
+            return kCtMap;
+        case DpType::Set:
+            return kCtSet;
+        case DpType::List:
+            return kCtList;
+        default:
+            Fail("schema type " + std::to_string(static_cast<unsigned>(Raw(type))) + " has no thrift compact type");
+    }
+}
+
+inline std::uint32_t Zigzag32(std::int32_t value) {
+    return (static_cast<std::uint32_t>(value) << 1) ^ static_cast<std::uint32_t>(value >> 31);
+}
+
+inline std::int32_t Unzigzag32(std::uint32_t value) {
+    return static_cast<std::int32_t>((value >> 1) ^ (~(value & 1u) + 1u));
+}
+
+inline std::uint64_t Zigzag64(std::int64_t value) {
+    return (static_cast<std::uint64_t>(value) << 1) ^ static_cast<std::uint64_t>(value >> 63);
+}
+
+inline std::int64_t Unzigzag64(std::uint64_t value) {
+    return static_cast<std::int64_t>((value >> 1) ^ (~(value & 1ull) + 1ull));
+}
+
+inline std::uint8_t FoldCompactBool(std::uint8_t type) {
+    return type == kCtFalse ? kCtTrue : type;
+}
+
+}  // namespace detail
+
+class XtCompactWriter final : public DpWriter {
+public:
+    explicit XtCompactWriter(DpOutput& out) : out_(out) {}
+
+    void StructBegin(DpFieldTable) override {
+        detail::CheckDepth(++depth_);
+        last_ids_[depth_ - 1] = last_id_;
+        last_id_ = 0;
+    }
+
+    void StructEnd() override {
+        out_.Byte(0);
+        last_id_ = last_ids_[depth_ - 1];
+        if (--depth_ == 0) out_.Flush();
+    }
+
+    void FieldBegin(std::int32_t id, std::string_view, DpType type) override {
+        detail::CheckThriftFieldId(id);
+        if (type == DpType::Bool) {
+            pending_bool_id_ = id;
+            return;
+        }
+        Header(id, detail::CompactType(type));
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override {
+        if (pending_bool_id_ >= 0) {
+            Header(pending_bool_id_, value ? detail::kCtTrue : detail::kCtFalse);
+            pending_bool_id_ = -1;
+            return;
+        }
+        out_.Byte(value ? detail::kCtTrue : detail::kCtFalse);
+    }
+
+    void I8(std::int8_t value) override { out_.Byte(static_cast<std::uint8_t>(value)); }
+    void U8(std::uint8_t value) override { out_.Byte(value); }
+    void I16(std::int16_t value) override { out_.Varint(detail::Zigzag32(value)); }
+    void U16(std::uint16_t value) override { out_.Varint(detail::Zigzag32(static_cast<std::int16_t>(value))); }
+    void I32(std::int32_t value) override { out_.Varint(detail::Zigzag32(value)); }
+    void U32(std::uint32_t value) override { out_.Varint(detail::Zigzag32(static_cast<std::int32_t>(value))); }
+    void I64(std::int64_t value) override { out_.Varint64(detail::Zigzag64(value)); }
+    void U64(std::uint64_t value) override { out_.Varint64(detail::Zigzag64(static_cast<std::int64_t>(value))); }
+    void F32(float value) override { out_.F64(static_cast<double>(value), true); }
+    void F64(double value) override { out_.F64(value, true); }
+
+    void String(std::string_view value) override { out_.Counted(value.data(), value.size()); }
+
+    void Binary(std::span<const std::uint8_t> value) override { out_.Counted(value.data(), value.size()); }
+
+    void ListBegin(DpType elementType, std::size_t count) override {
+        const std::uint8_t type = detail::CompactType(elementType);
+        if (count < 15) {
+            out_.Byte(static_cast<std::uint8_t>((count << 4) | type));
+        } else {
+            out_.Byte(static_cast<std::uint8_t>(0xf0 | type));
+            out_.Varint(static_cast<std::uint32_t>(count));
+        }
+    }
+
+    void ListEnd() override {}
+
+    void SetBegin(DpType elementType, std::size_t count) override { ListBegin(elementType, count); }
+
+    void SetEnd() override {}
+
+    void MapBegin(DpType keyType, DpType valueType, std::size_t count) override {
+        if (count == 0) {
+            out_.Byte(0);
+            return;
+        }
+        out_.Varint(static_cast<std::uint32_t>(count));
+        out_.Byte(static_cast<std::uint8_t>((detail::CompactType(keyType) << 4) | detail::CompactType(valueType)));
+    }
+
+    void MapEnd() override {}
+
+private:
+    void Header(std::int32_t id, std::uint8_t type) {
+        const std::int32_t delta = id - last_id_;
+        if (delta > 0 && delta <= 15) {
+            out_.Byte(static_cast<std::uint8_t>((delta << 4) | type));
+        } else {
+            std::uint8_t* at = out_.Reserve(1 + detail::kVarint32Max);
+            *at = type;
+            out_.Commit(detail::PutVarint32(at + 1, detail::Zigzag32(id)));
+        }
+        last_id_ = id;
+    }
+
+    DpOutput& out_;
+    std::size_t depth_ = 0;
+    std::int32_t last_id_ = 0;
+    // one saved id per open struct; the depth check runs before a slot is used
+    std::int32_t last_ids_[kDpMaxDepth];
+    std::int32_t pending_bool_id_ = -1;
+};
+
+class XtCompactReader final : public DpReader {
+public:
+    explicit XtCompactReader(DpInput& input) : input_(input) {}
+
+    bool AtEnd() override { return input_.AtEnd(); }
+
+    void StructBegin(DpFieldTable) override {
+        detail::CheckDepth(++depth_);
+        last_ids_[depth_ - 1] = last_id_;
+        last_id_ = 0;
+    }
+
+    void StructEnd() override {
+        depth_ -= 1;
+        last_id_ = last_ids_[depth_];
+    }
+
+    std::int32_t FieldBegin() override {
+        const std::uint8_t head = input_.Byte();
+        if (head == 0) return 0;
+        const std::uint8_t type = static_cast<std::uint8_t>(head & 15);
+        const std::int32_t delta = head >> 4;
+        const std::int64_t id = delta == 0
+            ? static_cast<std::int64_t>(detail::Unzigzag32(input_.Varint()))
+            : static_cast<std::int64_t>(last_id_) + delta;
+        if (id <= 0) detail::Fail("field id " + std::to_string(id) + " is not positive");
+        if (id > std::numeric_limits<std::int32_t>::max()) {
+            detail::Fail("field id " + std::to_string(id) + " exceeds 32 bits");
+        }
+        last_id_ = static_cast<std::int32_t>(id);
+        last_ = type;
+        pending_bool_ = type == detail::kCtTrue ? 1 : type == detail::kCtFalse ? 0 : -1;
+        return last_id_;
+    }
+
+    void FieldEnd() override { pending_bool_ = -1; }
+
+    void Expect(DpType type) override {
+        const std::uint8_t wanted = detail::CompactType(type);
+        if (detail::FoldCompactBool(last_) != wanted) detail::TypeMismatch(wanted, last_);
+    }
+
+    void Skip() override {
+        if (last_ == detail::kCtTrue || last_ == detail::kCtFalse) return;
+        SkipValue(last_, depth_);
+    }
+
+    bool Bool() override {
+        if (pending_bool_ >= 0) {
+            const bool value = pending_bool_ == 1;
+            pending_bool_ = -1;
+            return value;
+        }
+        return input_.Byte() == detail::kCtTrue;
+    }
+
+    std::int8_t I8() override { return static_cast<std::int8_t>(input_.Byte()); }
+    std::uint8_t U8() override { return input_.Byte(); }
+    std::int16_t I16() override { return static_cast<std::int16_t>(detail::Unzigzag32(input_.Varint())); }
+    std::uint16_t U16() override {
+        return static_cast<std::uint16_t>(static_cast<std::uint32_t>(detail::Unzigzag32(input_.Varint())) & 0xffffu);
+    }
+    std::int32_t I32() override { return detail::Unzigzag32(input_.Varint()); }
+    std::uint32_t U32() override { return static_cast<std::uint32_t>(detail::Unzigzag32(input_.Varint())); }
+    std::int64_t I64() override { return detail::Unzigzag64(input_.Varint64()); }
+    std::uint64_t U64() override { return static_cast<std::uint64_t>(detail::Unzigzag64(input_.Varint64())); }
+    float F32() override { return detail::NarrowFloat(input_.F64(true)); }
+    double F64() override { return input_.F64(true); }
+
+    std::string_view StringView() override {
+        const std::size_t length = Length();
+        return detail::Utf8Text(input_.Borrow(length), length);
+    }
+
+    std::span<const std::uint8_t> BinaryView() override {
+        const std::size_t length = Length();
+        return std::span<const std::uint8_t>(input_.Borrow(length), length);
+    }
+
+    std::size_t ListBegin(DpType elementType) override {
+        const std::uint8_t head = input_.Byte();
+        std::uint64_t count = static_cast<std::uint64_t>(head >> 4);
+        if (count == 15) count = input_.Varint();
+        const std::uint8_t wanted = detail::CompactType(elementType);
+        const std::uint8_t actual = static_cast<std::uint8_t>(head & 15);
+        if (detail::FoldCompactBool(actual) != wanted) detail::TypeMismatch(wanted, actual);
+        return detail::CheckCount(count);
+    }
+
+    void ListEnd() override {}
+
+    std::size_t SetBegin(DpType elementType) override { return ListBegin(elementType); }
+
+    void SetEnd() override {}
+
+    std::size_t MapBegin(DpType keyType, DpType valueType) override {
+        const std::size_t count = detail::CheckCount(input_.Varint());
+        if (count == 0) return 0;
+        const std::uint8_t types = input_.Byte();
+        const std::uint8_t key = static_cast<std::uint8_t>(types >> 4);
+        const std::uint8_t value = static_cast<std::uint8_t>(types & 15);
+        if (detail::FoldCompactBool(key) != detail::CompactType(keyType)) {
+            detail::TypeMismatch(detail::CompactType(keyType), key);
+        }
+        if (detail::FoldCompactBool(value) != detail::CompactType(valueType)) {
+            detail::TypeMismatch(detail::CompactType(valueType), value);
+        }
+        return count;
+    }
+
+    void MapEnd() override {}
+
+private:
+    std::size_t Length() { return detail::CheckLength(input_.Varint()); }
+
+    void SkipValue(std::uint8_t type, std::size_t depth) {
+        detail::CheckDepth(depth);
+        switch (type) {
+            case detail::kCtTrue:
+            case detail::kCtFalse:
+            case detail::kCtByte:
+                input_.Advance(1);
+                return;
+            case detail::kCtI16:
+            case detail::kCtI32:
+            case detail::kCtI64:
+                input_.Varint64();
+                return;
+            case detail::kCtDouble:
+                input_.Advance(8);
+                return;
+            case detail::kCtBinary:
+                input_.Advance(Length());
+                return;
+            case detail::kCtStruct:
+                for (;;) {
+                    const std::uint8_t head = input_.Byte();
+                    if (head == 0) return;
+                    const std::uint8_t inner = static_cast<std::uint8_t>(head & 15);
+                    if ((head >> 4) == 0) input_.Varint();
+                    if (inner != detail::kCtTrue && inner != detail::kCtFalse) SkipValue(inner, depth + 1);
+                }
+            case detail::kCtList:
+            case detail::kCtSet: {
+                const std::uint8_t head = input_.Byte();
+                std::uint64_t raw = static_cast<std::uint64_t>(head >> 4);
+                if (raw == 15) raw = input_.Varint();
+                const std::size_t count = detail::CheckCount(raw);
+                for (std::size_t i = 0; i < count; i += 1) {
+                    SkipValue(static_cast<std::uint8_t>(head & 15), depth + 1);
+                }
+                return;
+            }
+            case detail::kCtMap: {
+                const std::size_t count = detail::CheckCount(input_.Varint());
+                if (count == 0) return;
+                const std::uint8_t types = input_.Byte();
+                for (std::size_t i = 0; i < count; i += 1) {
+                    SkipValue(static_cast<std::uint8_t>(types >> 4), depth + 1);
+                    SkipValue(static_cast<std::uint8_t>(types & 15), depth + 1);
+                }
+                return;
+            }
+            default:
+                detail::Fail("unknown thrift compact type " + std::to_string(static_cast<unsigned>(type)));
+        }
+    }
+
+    DpInput& input_;
+    std::size_t depth_ = 0;
+    std::int32_t last_id_ = 0;
+    // one saved id per open struct; the depth check runs before a slot is used
+    std::int32_t last_ids_[kDpMaxDepth];
+    std::uint8_t last_ = 0;
+    int pending_bool_ = -1;
+};
+
+// ── text helpers ────────────────────────────────────────────────────────
+
+namespace detail {
+
+inline bool IsDigit(char ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+// -?(0|[1-9]\d*) ; returns the offset after the integer part, 0 when it does not match
+inline std::size_t ScanInteger(std::string_view text) {
+    std::size_t i = 0;
+    if (i < text.size() && text[i] == '-') i += 1;
+    if (i >= text.size() || !IsDigit(text[i])) return 0;
+    if (text[i] == '0') return i + 1;
+    while (i < text.size() && IsDigit(text[i])) i += 1;
+    return i;
+}
+
+inline bool IsIntegerText(std::string_view text) {
+    const std::size_t end = ScanInteger(text);
+    return end != 0 && end == text.size();
+}
+
+// -?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?
+inline bool IsNumberText(std::string_view text) {
+    std::size_t i = ScanInteger(text);
+    if (i == 0) return false;
+    if (i < text.size() && text[i] == '.') {
+        i += 1;
+        if (i >= text.size() || !IsDigit(text[i])) return false;
+        while (i < text.size() && IsDigit(text[i])) i += 1;
+    }
+    if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
+        i += 1;
+        if (i < text.size() && (text[i] == '+' || text[i] == '-')) i += 1;
+        if (i >= text.size() || !IsDigit(text[i])) return false;
+        while (i < text.size() && IsDigit(text[i])) i += 1;
+    }
+    return i == text.size();
+}
+
+// ECMAScript Number::toString layout over the shortest round-trip digits.
+inline std::string FloatText(double value) {
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return value > 0 ? "Infinity" : "-Infinity";
+    if (value == 0) return std::signbit(value) ? "-0" : "0";
+
+    char raw[64];
+    const std::to_chars_result result =
+        std::to_chars(raw, raw + sizeof(raw), std::fabs(value), std::chars_format::scientific);
+    if (result.ec != std::errc()) Fail("float is not representable as text");
+    const std::string_view text(raw, static_cast<std::size_t>(result.ptr - raw));
+    const std::size_t mark = text.find('e');
+    std::string digits;
+    for (const char ch : text.substr(0, mark)) {
+        if (ch != '.') digits.push_back(ch);
+    }
+    int exponent = 0;
+    const std::string_view tail = text.substr(mark + 1);
+    const std::size_t skip = !tail.empty() && tail[0] == '+' ? 1 : 0;
+    std::from_chars(tail.data() + skip, tail.data() + tail.size(), exponent);
+
+    const int count = static_cast<int>(digits.size());
+    const int point = exponent + 1;
+    std::string out = value < 0 ? "-" : "";
+    if (count <= point && point <= 21) {
+        out += digits;
+        out.append(static_cast<std::size_t>(point - count), '0');
+    } else if (point > 0 && point <= 21) {
+        out += digits.substr(0, static_cast<std::size_t>(point));
+        out.push_back('.');
+        out += digits.substr(static_cast<std::size_t>(point));
+    } else if (point > -6 && point <= 0) {
+        out += "0.";
+        out.append(static_cast<std::size_t>(-point), '0');
+        out += digits;
+    } else {
+        out.push_back(digits[0]);
+        if (count > 1) {
+            out.push_back('.');
+            out += digits.substr(1);
+        }
+        out.push_back('e');
+        out.push_back(exponent < 0 ? '-' : '+');
+        out += std::to_string(exponent < 0 ? -exponent : exponent);
+    }
+    return out;
+}
+
+inline double ParseFloatText(std::string_view text) {
+    if (text == "NaN") return std::numeric_limits<double>::quiet_NaN();
+    if (text == "Infinity") return std::numeric_limits<double>::infinity();
+    if (text == "-Infinity") return -std::numeric_limits<double>::infinity();
+    if (!IsNumberText(text)) Fail("\"" + std::string(text) + "\" is not a number");
+    double value = 0;
+    const std::from_chars_result result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec == std::errc::result_out_of_range) {
+        // beyond the double range: the nearest double is +-infinity or +-0
+        const std::string copy(text);
+        return std::strtod(copy.c_str(), nullptr);
+    }
+    if (result.ec != std::errc() || result.ptr != text.data() + text.size()) {
+        Fail("\"" + std::string(text) + "\" is not a number");
+    }
+    return value;
+}
+
+[[noreturn]] inline void IntegerOutOfRange(std::string_view text) {
+    Fail("integer " + std::string(text) + " is out of range");
+}
+
+inline std::int64_t ParseSignedText(std::string_view text, std::int64_t min, std::int64_t max) {
+    if (!IsIntegerText(text)) Fail("\"" + std::string(text) + "\" is not an integer");
+    std::int64_t value = 0;
+    const std::from_chars_result result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc() || value < min || value > max) IntegerOutOfRange(text);
+    return value;
+}
+
+inline std::uint64_t ParseUnsignedText(std::string_view text, std::uint64_t max) {
+    if (!IsIntegerText(text)) Fail("\"" + std::string(text) + "\" is not an integer");
+    if (text[0] == '-') {
+        if (text != "-0") IntegerOutOfRange(text);
+        return 0;
+    }
+    std::uint64_t value = 0;
+    const std::from_chars_result result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc() || value > max) IntegerOutOfRange(text);
+    return value;
+}
+
+inline bool ParseBoolText(std::string_view text) {
+    if (text == "true") return true;
+    if (text == "false") return false;
+    Fail("\"" + std::string(text) + "\" is not a bool");
+}
+
+inline std::int32_t IdByName(DpFieldTable fields, std::string_view name) {
+    for (const DpFieldEntry& entry : fields) {
+        if (entry.name == name) return entry.id;
+    }
+    return 0;
+}
+
+inline constexpr int kJsonTop = 0;
+inline constexpr int kJsonObject = 1;
+inline constexpr int kJsonArray = 2;
+inline constexpr int kJsonMap = 3;
+
+inline void JsonQuoteTo(DpOutput& out, std::string_view value) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.Byte('"');
+    std::size_t run = 0;
+    for (std::size_t i = 0; i < value.size(); i += 1) {
+        const unsigned code = static_cast<unsigned char>(value[i]);
+        if (code >= 32 && code != 34 && code != 92) continue;
+        out.Text(value.substr(run, i - run));
+        run = i + 1;
+        if (code == 34) {
+            out.Text("\\\"");
+        } else if (code == 92) {
+            out.Text("\\\\");
+        } else if (code == 10) {
+            out.Text("\\n");
+        } else if (code == 13) {
+            out.Text("\\r");
+        } else if (code == 9) {
+            out.Text("\\t");
+        } else {
+            const char escape[6] = {'\\', 'u', '0', '0', kHex[code >> 4], kHex[code & 15u]};
+            out.Text(std::string_view(escape, sizeof(escape)));
+        }
+    }
+    out.Text(value.substr(run));
+    out.Byte('"');
+}
+
+inline bool IsSpace(int b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+inline std::string CsvQuote(std::string_view value) {
+    std::string out = "\"";
+    for (const char ch : value) {
+        if (ch == '"') out.push_back('"');
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+[[noreturn]] inline void CsvFlatOnly() {
+    Fail("dpcsv carries flat records only: scalar and enum fields");
+}
+
+}  // namespace detail
+
+// ── dpjson (RFC 8259) ───────────────────────────────────────────────────
+
+class DpJsonWriter final : public DpWriter {
+public:
+    explicit DpJsonWriter(DpOutput& out) : out_(out) { frames_.push(Frame{detail::kJsonTop, 0}); }
+
+    void StructBegin(DpFieldTable) override { Open(detail::kJsonObject, '{'); }
+    void StructEnd() override { Close('}'); }
+
+    void FieldBegin(std::int32_t, std::string_view name, DpType) override {
+        Frame& frame = frames_.back();
+        if (frame.index > 0) out_.Byte(',');
+        frame.index += 1;
+        detail::JsonQuoteTo(out_, name);
+        out_.Byte(':');
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override { Bare(value ? "true" : "false"); }
+    void I8(std::int8_t value) override { Integer(static_cast<std::int64_t>(value), false); }
+    void U8(std::uint8_t value) override { Integer(static_cast<std::uint64_t>(value), false); }
+    void I16(std::int16_t value) override { Integer(static_cast<std::int64_t>(value), false); }
+    void U16(std::uint16_t value) override { Integer(static_cast<std::uint64_t>(value), false); }
+    void I32(std::int32_t value) override { Integer(static_cast<std::int64_t>(value), false); }
+    void U32(std::uint32_t value) override { Integer(static_cast<std::uint64_t>(value), false); }
+    void I64(std::int64_t value) override { Integer(value, true); }
+    void U64(std::uint64_t value) override { Integer(value, true); }
+    void F32(float value) override { F64(static_cast<double>(value)); }
+
+    void F64(double value) override {
+        if (std::isfinite(value)) {
+            Bare(detail::FloatText(value));
+        } else {
+            Quoted("\"" + detail::FloatText(value) + "\"");
+        }
+    }
+
+    void String(std::string_view value) override {
+        Before();
+        detail::JsonQuoteTo(out_, value);
+    }
+
+    void Binary(std::span<const std::uint8_t> value) override {
+        Quoted("\"" + detail::Base64Encode(value) + "\"");
+    }
+
+    void ListBegin(DpType, std::size_t) override { Open(detail::kJsonArray, '['); }
+    void ListEnd() override { Close(']'); }
+    void SetBegin(DpType, std::size_t) override { Open(detail::kJsonArray, '['); }
+    void SetEnd() override { Close(']'); }
+    void MapBegin(DpType, DpType, std::size_t) override { Open(detail::kJsonMap, '{'); }
+    void MapEnd() override { Close('}'); }
+
+private:
+    struct Frame {
+        int kind;
+        std::size_t index;
+    };
+
+    // Decimal digits of an integer; 64-bit values travel as json strings.
+    template <typename T>
+    void Integer(T value, bool quoted) {
+        char text[24];
+        const std::to_chars_result result = std::to_chars(text, text + sizeof(text), value);
+        const std::string_view digits(text, static_cast<std::size_t>(result.ptr - text));
+        if (Before() || quoted) {
+            out_.Byte('"');
+            out_.Text(digits);
+            out_.Byte('"');
+        } else {
+            out_.Text(digits);
+        }
+    }
+
+    bool Before() {
+        Frame& frame = frames_.back();
+        if (frame.kind == detail::kJsonArray) {
+            if (frame.index > 0) out_.Byte(',');
+            frame.index += 1;
+            return false;
+        }
+        if (frame.kind == detail::kJsonMap) {
+            const bool is_key = frame.index % 2 == 0;
+            if (is_key && frame.index > 0) out_.Byte(',');
+            if (!is_key) out_.Byte(':');
+            frame.index += 1;
+            return is_key;
+        }
+        return false;
+    }
+
+    void Open(int kind, char bracket) {
+        if (Before()) detail::Fail("a json map key must be a scalar");
+        out_.Byte(static_cast<std::uint8_t>(bracket));
+        frames_.push(Frame{kind, 0});
+        detail::CheckDepth(frames_.size() - 1);
+    }
+
+    void Close(char bracket) {
+        out_.Byte(static_cast<std::uint8_t>(bracket));
+        frames_.pop();
+        if (frames_.size() == 1) {
+            out_.Byte('\n');
+            out_.Flush();
+        }
+    }
+
+    void Bare(std::string_view text) {
+        if (Before()) {
+            out_.Byte('"');
+            out_.Text(text);
+            out_.Byte('"');
+        } else {
+            out_.Text(text);
+        }
+    }
+
+    void Quoted(std::string_view text) {
+        Before();
+        out_.Text(text);
+    }
+
+    DpOutput& out_;
+    detail::FrameStack<Frame, kDpMaxDepth + 2> frames_;
+};
+
+class DpJsonReader final : public DpReader {
+public:
+    explicit DpJsonReader(DpInput& input) : input_(input) {
+        frames_.push(Frame{detail::kJsonTop, 0, DpFieldTable()});
+    }
+
+    bool AtEnd() override {
+        Ws();
+        return input_.AtEnd();
+    }
+
+    void StructBegin(DpFieldTable fields) override { Open(detail::kJsonObject, '{', fields); }
+
+    void StructEnd() override {
+        Want('}');
+        frames_.pop();
+    }
+
+    std::int32_t FieldBegin() override {
+        for (;;) {
+            Ws();
+            if (input_.PeekAt(0) == '}') return 0;
+            if (frames_.back().index > 0) Want(',');
+            frames_.back().index += 1;
+            const std::string name = StringToken();
+            Want(':');
+            const std::int32_t id = detail::IdByName(frames_.back().ids, name);
+            Ws();
+            if (id == 0) {
+                SkipValue(frames_.size());
+            } else if (input_.PeekAt(0) == 'n') {
+                if (BareToken() != "null") detail::Fail("json value expected");
+            } else {
+                return id;
+            }
+        }
+    }
+
+    void FieldEnd() override {}
+
+    void Expect(DpType) override {}
+
+    void Skip() override { SkipValue(frames_.size()); }
+
+    bool Bool() override { return detail::ParseBoolText(ScalarText()); }
+    std::int8_t I8() override { return static_cast<std::int8_t>(detail::ParseSignedText(ScalarText(), -128, 127)); }
+    std::uint8_t U8() override { return static_cast<std::uint8_t>(detail::ParseUnsignedText(ScalarText(), 255)); }
+    std::int16_t I16() override {
+        return static_cast<std::int16_t>(detail::ParseSignedText(ScalarText(), -32768, 32767));
+    }
+    std::uint16_t U16() override { return static_cast<std::uint16_t>(detail::ParseUnsignedText(ScalarText(), 65535)); }
+    std::int32_t I32() override {
+        return static_cast<std::int32_t>(detail::ParseSignedText(
+            ScalarText(), std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+    }
+    std::uint32_t U32() override {
+        return static_cast<std::uint32_t>(
+            detail::ParseUnsignedText(ScalarText(), std::numeric_limits<std::uint32_t>::max()));
+    }
+    std::int64_t I64() override {
+        return detail::ParseSignedText(
+            ScalarText(), std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max());
+    }
+    std::uint64_t U64() override {
+        return detail::ParseUnsignedText(ScalarText(), std::numeric_limits<std::uint64_t>::max());
+    }
+    float F32() override { return detail::NarrowFloat(detail::ParseFloatText(ScalarText())); }
+    double F64() override { return detail::ParseFloatText(ScalarText()); }
+
+    std::string_view StringView() override {
+        Before();
+        text_ = StringToken();
+        return text_;
+    }
+
+    std::span<const std::uint8_t> BinaryView() override {
+        Before();
+        bytes_ = detail::Base64Decode(StringToken());
+        return bytes_;
+    }
+
+    std::size_t ListBegin(DpType) override {
+        Open(detail::kJsonArray, '[', DpFieldTable());
+        return CountAhead(']');
+    }
+
+    void ListEnd() override {
+        Want(']');
+        frames_.pop();
+    }
+
+    std::size_t SetBegin(DpType elementType) override { return ListBegin(elementType); }
+
+    void SetEnd() override { ListEnd(); }
+
+    std::size_t MapBegin(DpType, DpType) override {
+        Open(detail::kJsonMap, '{', DpFieldTable());
+        return CountAhead('}');
+    }
+
+    void MapEnd() override {
+        Want('}');
+        frames_.pop();
+    }
+
+private:
+    struct Frame {
+        int kind;
+        std::size_t index;
+        DpFieldTable ids;
+    };
+
+    void Ws() {
+        while (detail::IsSpace(input_.PeekAt(0))) input_.Advance(1);
+    }
+
+    void Want(char expected) {
+        Ws();
+        const char actual = static_cast<char>(input_.Byte());
+        if (actual != expected) {
+            detail::Fail(std::string("json expected '") + expected + "' but found '" + actual + "'");
+        }
+    }
+
+    bool Before() {
+        Frame& frame = frames_.back();
+        if (frame.kind == detail::kJsonArray) {
+            if (frame.index > 0) Want(',');
+            frame.index += 1;
+            return false;
+        }
+        if (frame.kind == detail::kJsonMap) {
+            const bool is_key = frame.index % 2 == 0;
+            if (is_key && frame.index > 0) Want(',');
+            if (!is_key) Want(':');
+            frame.index += 1;
+            return is_key;
+        }
+        return false;
+    }
+
+    std::uint32_t Hex4() {
+        std::uint32_t code = 0;
+        for (int i = 0; i < 4; i += 1) {
+            const std::uint8_t b = input_.Byte();
+            std::uint32_t digit = 0;
+            if (b >= '0' && b <= '9') {
+                digit = static_cast<std::uint32_t>(b - '0');
+            } else if (b >= 'a' && b <= 'f') {
+                digit = static_cast<std::uint32_t>(b - 'a' + 10);
+            } else if (b >= 'A' && b <= 'F') {
+                digit = static_cast<std::uint32_t>(b - 'A' + 10);
+            } else {
+                detail::Fail("invalid json unicode escape");
+            }
+            code = code * 16 + digit;
+        }
+        return code;
+    }
+
+    static void AppendUtf8(std::string& out, std::uint32_t code) {
+        if (code < 0x80) {
+            out.push_back(static_cast<char>(code));
+        } else if (code < 0x800) {
+            out.push_back(static_cast<char>(0xc0 | (code >> 6)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+        } else if (code < 0x10000) {
+            out.push_back(static_cast<char>(0xe0 | (code >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+        } else {
+            out.push_back(static_cast<char>(0xf0 | (code >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3f)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+        }
+    }
+
+    std::string StringToken() {
+        Want('"');
+        std::string bytes;
+        for (;;) {
+            const std::uint8_t b = input_.Byte();
+            if (b == '"') break;
+            if (b < 32) detail::Fail("unescaped control character in json string");
+            if (b != '\\') {
+                bytes.push_back(static_cast<char>(b));
+            } else {
+                const std::uint8_t escape = input_.Byte();
+                switch (escape) {
+                    case '"':
+                    case '\\':
+                    case '/':
+                        bytes.push_back(static_cast<char>(escape));
+                        break;
+                    case 'b':
+                        bytes.push_back('\b');
+                        break;
+                    case 'f':
+                        bytes.push_back('\f');
+                        break;
+                    case 'n':
+                        bytes.push_back('\n');
+                        break;
+                    case 'r':
+                        bytes.push_back('\r');
+                        break;
+                    case 't':
+                        bytes.push_back('\t');
+                        break;
+                    case 'u': {
+                        std::uint32_t code = Hex4();
+                        if (code >= 0xd800 && code <= 0xdbff) {
+                            if (input_.Byte() != '\\' || input_.Byte() != 'u') detail::Fail("lone json surrogate");
+                            const std::uint32_t low = Hex4();
+                            if (low < 0xdc00 || low > 0xdfff) detail::Fail("invalid json surrogate pair");
+                            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                        } else if (code >= 0xdc00 && code <= 0xdfff) {
+                            detail::Fail("lone json surrogate");
+                        }
+                        AppendUtf8(bytes, code);
+                        break;
+                    }
+                    default:
+                        detail::Fail("invalid json escape");
+                }
+            }
+            if (bytes.size() > kDpMaxLength) {
+                detail::Fail("length exceeds limit " + std::to_string(kDpMaxLength));
+            }
+        }
+        detail::CheckUtf8(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        return bytes;
+    }
+
+    std::string BareToken() {
+        Ws();
+        std::string text;
+        for (;;) {
+            const int b = input_.PeekAt(0);
+            const bool is_token_byte = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                                       b == '+' || b == '-' || b == '.';
+            if (!is_token_byte) break;
+            text.push_back(static_cast<char>(b));
+            input_.Advance(1);
+            if (text.size() > 64) detail::Fail("json token too long");
+        }
+        if (text.empty()) detail::Fail("json value expected");
+        return text;
+    }
+
+    std::string ScalarText() {
+        const bool is_key = Before();
+        Ws();
+        if (is_key || input_.PeekAt(0) == '"') return StringToken();
+        return BareToken();
+    }
+
+    void SkipValue(std::size_t depth) {
+        detail::CheckDepth(depth);
+        Ws();
+        const int b = input_.PeekAt(0);
+        if (b == '"') {
+            StringToken();
+            return;
+        }
+        if (b == '{' || b == '[') {
+            const int close = b == '{' ? '}' : ']';
+            input_.Advance(1);
+            Ws();
+            if (input_.PeekAt(0) == close) {
+                input_.Advance(1);
+                return;
+            }
+            for (;;) {
+                if (b == '{') {
+                    StringToken();
+                    Want(':');
+                }
+                SkipValue(depth + 1);
+                Ws();
+                const int next = input_.Byte();
+                if (next == close) return;
+                if (next != ',') detail::Fail("json expected , or a closing bracket");
+            }
+        }
+        BareToken();
+    }
+
+    std::size_t CountAhead(char close) {
+        std::size_t offset = 0;
+        while (detail::IsSpace(input_.PeekAt(offset))) offset += 1;
+        if (input_.PeekAt(offset) == close) return 0;
+        std::uint64_t count = 1;
+        std::size_t depth = 0;
+        for (;;) {
+            const int b = input_.PeekAt(offset);
+            if (b < 0) detail::Fail("unterminated json container");
+            offset += 1;
+            if (b == '"') {
+                for (;;) {
+                    const int c = input_.PeekAt(offset);
+                    if (c < 0) detail::Fail("unterminated json string");
+                    offset += 1;
+                    if (c == '\\') {
+                        offset += 1;
+                    } else if (c == '"') {
+                        break;
+                    }
+                }
+            } else if (b == '{' || b == '[') {
+                depth += 1;
+            } else if (b == '}' || b == ']') {
+                if (depth == 0) return detail::CheckCount(count);
+                depth -= 1;
+            } else if (b == ',' && depth == 0) {
+                count += 1;
+            }
+        }
+    }
+
+    void Open(int kind, char bracket, DpFieldTable ids) {
+        if (Before()) detail::Fail("a json map key must be a scalar");
+        Want(bracket);
+        frames_.push(Frame{kind, 0, ids});
+        detail::CheckDepth(frames_.size() - 1);
+    }
+
+    DpInput& input_;
+    // What the last StringView / BinaryView handed out, for a value that is decoded rather than borrowed.
+    std::string text_;
+    std::vector<std::uint8_t> bytes_;
+    detail::FrameStack<Frame, kDpMaxDepth + 2> frames_;
+};
+
+// ── dpcsv (RFC 4180) ────────────────────────────────────────────────────
+
+class DpCsvWriter final : public DpWriter {
+public:
+    explicit DpCsvWriter(DpOutput& out) : out_(out) {}
+
+    void StructBegin(DpFieldTable fields) override {
+        if (open_) detail::CsvFlatOnly();
+        open_ = true;
+        if (!header_written_) {
+            for (std::size_t i = 0; i < fields.size(); i += 1) {
+                if (i > 0) out_.Byte(',');
+                const std::string_view name = fields[i].name;
+                if (name.find_first_of("\",\r\n") == std::string_view::npos) {
+                    out_.Text(name);
+                } else {
+                    out_.Text(detail::CsvQuote(name));
+                }
+            }
+            out_.Text("\r\n");
+            header_written_ = true;
+        }
+        cells_.assign(fields.size(), std::string());
+        fields_ = fields;
+    }
+
+    void StructEnd() override {
+        for (std::size_t i = 0; i < cells_.size(); i += 1) {
+            if (i > 0) out_.Byte(',');
+            out_.Text(cells_[i]);
+        }
+        out_.Text("\r\n");
+        open_ = false;
+        out_.Flush();
+    }
+
+    void FieldBegin(std::int32_t id, std::string_view, DpType) override {
+        column_ = fields_.size();
+        for (std::size_t i = 0; i < fields_.size(); i += 1) {
+            if (fields_[i].id == id) {
+                column_ = i;
+                break;
+            }
+        }
+        if (column_ == fields_.size()) detail::Fail("field id " + std::to_string(id) + " has no csv column");
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override { Cell(value ? "true" : "false"); }
+    void I8(std::int8_t value) override { Cell(std::to_string(value)); }
+    void U8(std::uint8_t value) override { Cell(std::to_string(value)); }
+    void I16(std::int16_t value) override { Cell(std::to_string(value)); }
+    void U16(std::uint16_t value) override { Cell(std::to_string(value)); }
+    void I32(std::int32_t value) override { Cell(std::to_string(value)); }
+    void U32(std::uint32_t value) override { Cell(std::to_string(value)); }
+    void I64(std::int64_t value) override { Cell(std::to_string(value)); }
+    void U64(std::uint64_t value) override { Cell(std::to_string(value)); }
+    void F32(float value) override { Cell(detail::FloatText(static_cast<double>(value))); }
+    void F64(double value) override { Cell(detail::FloatText(value)); }
+    void String(std::string_view value) override { Cell(detail::CsvQuote(value)); }
+
+    void Binary(std::span<const std::uint8_t> value) override {
+        Cell(value.empty() ? std::string("\"\"") : detail::Base64Encode(value));
+    }
+
+    void ListBegin(DpType, std::size_t) override { detail::CsvFlatOnly(); }
+    void ListEnd() override {}
+    void SetBegin(DpType, std::size_t) override { detail::CsvFlatOnly(); }
+    void SetEnd() override {}
+    void MapBegin(DpType, DpType, std::size_t) override { detail::CsvFlatOnly(); }
+    void MapEnd() override {}
+
+private:
+    void Cell(std::string text) {
+        if (!open_ || column_ >= cells_.size()) detail::CsvFlatOnly();
+        cells_[column_] = std::move(text);
+    }
+
+    DpOutput& out_;
+    bool header_written_ = false;
+    bool open_ = false;
+    std::vector<std::string> cells_;
+    DpFieldTable fields_;
+    std::size_t column_ = 0;
+};
+
+class DpCsvReader final : public DpReader {
+public:
+    explicit DpCsvReader(DpInput& input) : input_(input) {}
+
+    bool AtEnd() override { return input_.AtEnd(); }
+
+    void StructBegin(DpFieldTable fields) override {
+        if (open_) detail::CsvFlatOnly();
+        if (!has_header_) {
+            std::vector<CsvCell> header;
+            header.reserve(fields.size());
+            if (!ReadRow(header)) detail::Fail("csv header row missing");
+            ids_.clear();
+            ids_.reserve(header.size());
+            for (std::size_t i = 0; i < header.size(); i += 1) {
+                // a header written from the same schema names the fields in table order
+                const std::string_view name = header[i].text;
+                ids_.push_back(i < fields.size() && fields[i].name == name ? fields[i].id
+                                                                           : detail::IdByName(fields, name));
+            }
+            has_header_ = true;
+        }
+        row_.clear();
+        row_.reserve(ids_.size());
+        if (!ReadRow(row_)) detail::Fail("csv row missing");
+        if (row_.size() != ids_.size()) {
+            detail::Fail("csv row has " + std::to_string(row_.size()) + " cell(s), header has " +
+                         std::to_string(ids_.size()));
+        }
+        column_ = 0;
+        started_ = false;
+        open_ = true;
+    }
+
+    void StructEnd() override { open_ = false; }
+
+    std::int32_t FieldBegin() override {
+        if (started_) column_ += 1;
+        started_ = true;
+        for (; column_ < row_.size(); column_ += 1) {
+            const std::int32_t id = ids_[column_];
+            if (id == 0) continue;
+            const CsvCell& cell = row_[column_];
+            if (cell.text.empty() && !cell.quoted) continue;
+            return id;
+        }
+        return 0;
+    }
+
+    void FieldEnd() override {}
+
+    void Expect(DpType) override {}
+
+    void Skip() override {}
+
+    bool Bool() override { return detail::ParseBoolText(Cell()); }
+    std::int8_t I8() override { return static_cast<std::int8_t>(detail::ParseSignedText(Cell(), -128, 127)); }
+    std::uint8_t U8() override { return static_cast<std::uint8_t>(detail::ParseUnsignedText(Cell(), 255)); }
+    std::int16_t I16() override { return static_cast<std::int16_t>(detail::ParseSignedText(Cell(), -32768, 32767)); }
+    std::uint16_t U16() override { return static_cast<std::uint16_t>(detail::ParseUnsignedText(Cell(), 65535)); }
+    std::int32_t I32() override {
+        return static_cast<std::int32_t>(detail::ParseSignedText(
+            Cell(), std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+    }
+    std::uint32_t U32() override {
+        return static_cast<std::uint32_t>(detail::ParseUnsignedText(Cell(), std::numeric_limits<std::uint32_t>::max()));
+    }
+    std::int64_t I64() override {
+        return detail::ParseSignedText(
+            Cell(), std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max());
+    }
+    std::uint64_t U64() override {
+        return detail::ParseUnsignedText(Cell(), std::numeric_limits<std::uint64_t>::max());
+    }
+    float F32() override { return detail::NarrowFloat(detail::ParseFloatText(Cell())); }
+    double F64() override { return detail::ParseFloatText(Cell()); }
+    std::string_view StringView() override { return Cell(); }
+    std::span<const std::uint8_t> BinaryView() override {
+        bytes_ = detail::Base64Decode(Cell());
+        return bytes_;
+    }
+
+    std::size_t ListBegin(DpType) override { detail::CsvFlatOnly(); }
+    void ListEnd() override {}
+    std::size_t SetBegin(DpType) override { detail::CsvFlatOnly(); }
+    void SetEnd() override {}
+    std::size_t MapBegin(DpType, DpType) override { detail::CsvFlatOnly(); }
+    void MapEnd() override {}
+
+private:
+    struct CsvCell {
+        std::string text;
+        bool quoted = false;
+    };
+
+    const std::string& Cell() const {
+        if (!open_ || column_ >= row_.size()) detail::CsvFlatOnly();
+        return row_[column_].text;
+    }
+
+    bool ReadRow(std::vector<CsvCell>& cells) {
+        if (input_.AtEnd()) return false;
+        std::string bytes;
+        bool quoted = false;
+        bool in_quotes = false;
+        std::size_t total = 0;
+        const auto push = [&]() {
+            detail::CheckUtf8(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+            CsvCell cell;
+            cell.text = std::move(bytes);
+            cell.quoted = quoted;
+            cells.push_back(std::move(cell));
+            bytes.clear();
+            quoted = false;
+        };
+        for (;;) {
+            const int b = input_.PeekAt(0);
+            if (b < 0) {
+                if (in_quotes) detail::Fail("unterminated csv quote");
+                push();
+                return true;
+            }
+            input_.Advance(1);
+            total += 1;
+            if (total > kDpMaxLength) detail::Fail("csv row exceeds limit " + std::to_string(kDpMaxLength));
+            if (in_quotes) {
+                if (b != '"') {
+                    bytes.push_back(static_cast<char>(b));
+                } else if (input_.PeekAt(0) == '"') {
+                    bytes.push_back('"');
+                    input_.Advance(1);
+                } else {
+                    in_quotes = false;
+                }
+            } else if (b == '"') {
+                if (!bytes.empty() || quoted) detail::Fail("csv quote inside an unquoted cell");
+                in_quotes = true;
+                quoted = true;
+            } else if (b == ',') {
+                push();
+            } else if (b == '\n') {
+                push();
+                return true;
+            } else if (b == '\r') {
+                if (input_.PeekAt(0) == '\n') input_.Advance(1);
+                push();
+                return true;
+            } else {
+                if (quoted) detail::Fail("csv text after a closing quote");
+                bytes.push_back(static_cast<char>(b));
+            }
+        }
+    }
+
+    DpInput& input_;
+    // What the last StringView / BinaryView handed out, for a value that is decoded rather than borrowed.
+    std::vector<std::uint8_t> bytes_;
+    bool has_header_ = false;
+    std::vector<std::int32_t> ids_;
+    std::vector<CsvCell> row_;
+    std::size_t column_ = 0;
+    bool started_ = false;
+    bool open_ = false;
+};
+
+// ── xpb (protobuf proto3 wire) ──────────────────────────────────────────
+
+namespace detail {
+
+inline constexpr unsigned kPbVarint = 0;
+inline constexpr unsigned kPbI64 = 1;
+inline constexpr unsigned kPbLen = 2;
+inline constexpr unsigned kPbI32 = 5;
+inline constexpr int kPbStruct = 0;
+inline constexpr int kPbList = 1;
+inline constexpr int kPbMap = 2;
+inline constexpr std::uint32_t kPbMaxFieldId = 536870911;
+inline constexpr std::size_t kPbOpen = std::numeric_limits<std::size_t>::max();
+
+inline unsigned PbWire(DpType type) {
+    switch (type) {
+        case DpType::Bool:
+        case DpType::Byte:
+        case DpType::SByte:
+        case DpType::Int16:
+        case DpType::UInt16:
+        case DpType::Int32:
+        case DpType::UInt32:
+        case DpType::Int64:
+        case DpType::UInt64:
+            return kPbVarint;
+        case DpType::Float:
+            return kPbI32;
+        case DpType::Double:
+            return kPbI64;
+        case DpType::String:
+        case DpType::Binary:
+        case DpType::Struct:
+            return kPbLen;
+        default:
+            Fail("xpb cannot carry a collection directly inside a collection");
+    }
+}
+
+[[noreturn]] inline void PbFieldIdOverRange(std::int32_t id) {
+    Fail("field id " + std::to_string(id) + " exceeds the protobuf range");
+}
+
+}  // namespace detail
+
+class DpXpbWriter final : public DpWriter {
+public:
+    explicit DpXpbWriter(DpOutput& out) : out_(out) {}
+
+    bool DropsZero() const override { return true; }
+
+    void StructBegin(DpFieldTable) override {
+        if (frames_.empty()) {
+            frames_.push(Frame{detail::kPbStruct, false, 0, 0, 0, detail::kPbOpen});
+        } else {
+            Begin(detail::kPbLen);
+            frames_.push(Frame{detail::kPbStruct, false, 0, 1, 0, OpenSlot(1)});
+        }
+        detail::CheckDepth(frames_.size());
+    }
+
+    void StructEnd() override {
+        const Frame frame = Pop();
+        if (frame.slot == detail::kPbOpen) {
+            out_.Flush();
+            return;
+        }
+        CloseSlot(frame.slot, frame.reserved);
+        End();
+    }
+
+    void FieldBegin(std::int32_t id, std::string_view, DpType) override {
+        if (id < 0 || static_cast<std::uint32_t>(id) > detail::kPbMaxFieldId) detail::PbFieldIdOverRange(id);
+        pending_id_ = static_cast<std::uint32_t>(id);
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override {
+        Begin(detail::kPbVarint);
+        out_.Byte(value ? 1 : 0);
+        End();
+    }
+
+    void I8(std::int8_t value) override { Signed(value); }
+    void U8(std::uint8_t value) override { Unsigned(value); }
+    void I16(std::int16_t value) override { Signed(value); }
+    void U16(std::uint16_t value) override { Unsigned(value); }
+    void I32(std::int32_t value) override { Signed(value); }
+    void U32(std::uint32_t value) override { Unsigned(value); }
+    void I64(std::int64_t value) override { Signed(value); }
+    void U64(std::uint64_t value) override { Unsigned(value); }
+
+    void F32(float value) override {
+        Begin(detail::kPbI32);
+        out_.F32(value, true);
+        End();
+    }
+
+    void F64(double value) override {
+        Begin(detail::kPbI64);
+        out_.F64(value, true);
+        End();
+    }
+
+    void String(std::string_view value) override { Payload(value.data(), value.size()); }
+
+    void Binary(std::span<const std::uint8_t> value) override { Payload(value.data(), value.size()); }
+
+    void Unpacked() override { unpacked_next_ = true; }
+
+    void ListBegin(DpType elementType, std::size_t count) override {
+        ParentIsStruct();
+        const unsigned wire = detail::PbWire(elementType);
+        Frame frame{detail::kPbList, !unpacked_next_ && wire != detail::kPbLen, 0, 0, pending_id_, detail::kPbOpen};
+        unpacked_next_ = false;
+        if (frame.packed && count > 0) {
+            // packed: one length-delimited frame. The slot is sized for the least the body can be, so a
+            // fixed-width body never moves and a varint body moves only when its length needs more bytes.
+            Tag(frame.id, detail::kPbLen);
+            const std::uint64_t least =
+                static_cast<std::uint64_t>(count) * (wire == detail::kPbI32 ? 4u : wire == detail::kPbI64 ? 8u : 1u);
+            frame.reserved = static_cast<std::uint8_t>(
+                least > std::numeric_limits<std::uint32_t>::max()
+                    ? detail::kVarint32Max
+                    : detail::VarintSize32(static_cast<std::uint32_t>(least)));
+            frame.slot = OpenSlot(frame.reserved);
+        }
+        frames_.push(frame);
+    }
+
+    void ListEnd() override {
+        const Frame frame = Pop();
+        if (frame.slot == detail::kPbOpen) return;
+        CloseSlot(frame.slot, frame.reserved);
+    }
+
+    void SetBegin(DpType elementType, std::size_t count) override { ListBegin(elementType, count); }
+
+    void SetEnd() override { ListEnd(); }
+
+    void MapBegin(DpType keyType, DpType valueType, std::size_t) override {
+        ParentIsStruct();
+        detail::PbWire(keyType);
+        detail::PbWire(valueType);
+        frames_.push(Frame{detail::kPbMap, false, 0, 1, pending_id_, detail::kPbOpen});
+    }
+
+    void MapEnd() override { Pop(); }
+
+private:
+    struct Frame {
+        int kind;
+        bool packed;
+        std::uint8_t stage;
+        // bytes set aside for the length of the frame's body
+        std::uint8_t reserved;
+        std::uint32_t id;
+        // offset of the length slot in the output; kPbOpen = the frame has no length of its own
+        std::size_t slot;
+    };
+
+    Frame Pop() {
+        if (frames_.empty()) detail::Fail("xpb writer closed a frame it never opened");
+        const Frame frame = frames_.back();
+        frames_.pop();
+        return frame;
+    }
+
+    void Tag(std::uint32_t id, unsigned wire) { out_.Varint(id * 8u + wire); }
+
+    // Sets aside the length bytes of a length-delimited body that is written in place right after them.
+    std::size_t OpenSlot(std::size_t reserved) {
+        const std::size_t slot = out_.Size();
+        out_.Commit(out_.Reserve(reserved) + reserved);
+        return slot;
+    }
+
+    // Writes the length of the body that follows the slot. The body moves only when its length needs a
+    // different number of bytes than were set aside.
+    void CloseSlot(std::size_t slot, std::size_t reserved) {
+        const std::size_t size = out_.Size() - slot - reserved;
+        if (size > std::numeric_limits<std::uint32_t>::max()) detail::Fail("xpb payload exceeds the 32-bit length range");
+        const std::size_t needed = detail::VarintSize32(static_cast<std::uint32_t>(size));
+        if (needed != reserved) {
+            if (needed > reserved) out_.Reserve(needed - reserved);
+            std::uint8_t* at = out_.At(slot);
+            std::memmove(at + needed, at + reserved, size);
+            out_.Commit(at + needed + size);
+        }
+        detail::PutVarint32(out_.At(slot), static_cast<std::uint32_t>(size));
+    }
+
+    // Emits whatever must precede a value in the current position: a field tag, an element tag, or a map
+    // entry's key / value tag.
+    void Begin(unsigned wire) {
+        if (frames_.empty() || frames_.back().kind == detail::kPbStruct) {
+            Tag(pending_id_, wire);
+            return;
+        }
+        Frame& frame = frames_.back();
+        if (frame.kind == detail::kPbList) {
+            if (!frame.packed) Tag(frame.id, wire);
+        } else if (frame.stage == 0) {
+            Tag(frame.id, detail::kPbLen);
+            frame.slot = OpenSlot(1);
+            Tag(1, wire);
+        } else {
+            Tag(2, wire);
+        }
+    }
+
+    void End() {
+        if (frames_.empty() || frames_.back().kind != detail::kPbMap) return;
+        Frame& frame = frames_.back();
+        if (frame.stage == 0) {
+            frame.stage = 2;
+            return;
+        }
+        CloseSlot(frame.slot, 1);
+        frame.slot = detail::kPbOpen;
+        frame.stage = 0;
+    }
+
+    void ParentIsStruct() {
+        if (!frames_.empty() && frames_.back().kind != detail::kPbStruct) {
+            detail::Fail("xpb cannot carry a collection directly inside a collection");
+        }
+    }
+
+    void Signed(std::int64_t value) {
+        Begin(detail::kPbVarint);
+        out_.Varint64(static_cast<std::uint64_t>(value));
+        End();
+    }
+
+    void Unsigned(std::uint64_t value) {
+        Begin(detail::kPbVarint);
+        out_.Varint64(value);
+        End();
+    }
+
+    void Payload(const void* data, std::size_t size) {
+        Begin(detail::kPbLen);
+        if (size > std::numeric_limits<std::uint32_t>::max()) detail::Fail("xpb payload exceeds the 32-bit length range");
+        out_.Counted(data, size);
+        End();
+    }
+
+    DpOutput& out_;
+    detail::FrameStack<Frame, kDpMaxDepth + 2> frames_;
+    std::uint32_t pending_id_ = 0;
+    bool unpacked_next_ = false;
+};
+
+class DpXpbReader final : public DpReader {
+public:
+    explicit DpXpbReader(DpInput& input) : in_(input) {}
+
+    bool AbsentIsZero() const override { return true; }
+
+    bool AtEnd() override { return in_.AtEnd(); }
+
+    void StructBegin(DpFieldTable) override {
+        Frame frame = NewFrame(detail::kPbStruct, 0);
+        if (!frames_.empty()) {
+            Enter();
+            frame.end = in_.Offset();
+            if (missing_) {
+                missing_ = false;
+            } else {
+                const std::size_t length = Length();
+                frame.end = in_.Offset() + length;
+            }
+        }
+        frames_.push(frame);
+        detail::CheckDepth(frames_.size());
+    }
+
+    void StructEnd() override {
+        const std::size_t end = Pop().end;
+        if (end != detail::kPbOpen) {
+            if (in_.Offset() != end) detail::Fail("message frame misaligned");
+            Leave();
+        }
+    }
+
+    std::int32_t FieldBegin() override {
+        if (frames_.empty()) detail::Fail("xpb field read outside a message");
+        const std::size_t end = frames_.back().end;
+        if (end == detail::kPbOpen ? in_.AtEnd() : in_.Offset() >= end) {
+            if (end != detail::kPbOpen && in_.Offset() > end) detail::Fail("message frame overrun");
+            return 0;
+        }
+        const std::uint32_t tag = in_.Varint();
+        last_wire_ = tag & 7u;
+        last_id_ = tag >> 3;
+        if (last_id_ == 0) detail::Fail("field id 0 is reserved");
+        return static_cast<std::int32_t>(last_id_);
+    }
+
+    void FieldEnd() override {
+        if (frames_.empty()) return;
+        const std::size_t end = frames_.back().end;
+        if (end != detail::kPbOpen && in_.Offset() > end) detail::Fail("field overruns its message frame");
+    }
+
+    void Expect(DpType type) override {
+        if (type == DpType::List || type == DpType::Set) return;
+        const unsigned wanted = type == DpType::Map ? detail::kPbLen : detail::PbWire(type);
+        if (last_wire_ != wanted) detail::TypeMismatch(wanted, last_wire_);
+    }
+
+    void Skip() override {
+        const std::size_t span = SpanAt(0, last_wire_);
+        if (span == detail::kPbOpen) detail::Fail("unexpected end of input while skipping a field");
+        in_.Advance(span);
+    }
+
+    bool Bool() override {
+        return Scalar(false, [this] { return in_.Varint64() != 0; });
+    }
+
+    std::int8_t I8() override { return static_cast<std::int8_t>(Signed()); }
+    std::uint8_t U8() override { return static_cast<std::uint8_t>(Unsigned()); }
+    std::int16_t I16() override { return static_cast<std::int16_t>(Signed()); }
+    std::uint16_t U16() override { return static_cast<std::uint16_t>(Unsigned()); }
+    std::int32_t I32() override { return Signed(); }
+    std::uint32_t U32() override { return Unsigned(); }
+
+    std::int64_t I64() override {
+        return Scalar(std::int64_t{0}, [this] { return static_cast<std::int64_t>(in_.Varint64()); });
+    }
+
+    std::uint64_t U64() override {
+        return Scalar(std::uint64_t{0}, [this] { return in_.Varint64(); });
+    }
+
+    float F32() override {
+        return Scalar(0.0f, [this] { return in_.F32(true); });
+    }
+
+    double F64() override {
+        return Scalar(0.0, [this] { return in_.F64(true); });
+    }
+
+    std::string_view StringView() override {
+        return Scalar(std::string_view(), [this] {
+            const std::size_t length = Length();
+            return detail::Utf8Text(in_.Borrow(length), length);
+        });
+    }
+
+    std::span<const std::uint8_t> BinaryView() override {
+        return Scalar(std::span<const std::uint8_t>(), [this] {
+            const std::size_t length = Length();
+            return std::span<const std::uint8_t>(in_.Borrow(length), length);
+        });
+    }
+
+    std::size_t ListBegin(DpType elementType) override {
+        ParentIsStruct();
+        const unsigned wire = detail::PbWire(elementType);
+        Frame frame = NewFrame(detail::kPbList, last_id_);
+        std::size_t count = 0;
+        if (wire != detail::kPbLen && last_wire_ == detail::kPbLen) {
+            // packed: one LEN frame holding the element values back to back
+            const std::size_t length = Length();
+            if (wire == detail::kPbVarint) {
+                if (!in_.Ensure(length)) detail::Fail("packed frame overruns the input");
+                const std::uint8_t* at = in_.Cursor();
+                for (std::size_t i = 0; i < length; i += 1) {
+                    if ((at[i] & 0x80) == 0) count += 1;
+                }
+            } else {
+                const std::size_t width = wire == detail::kPbI32 ? 4 : 8;
+                if (length % width != 0) detail::Fail("packed frame length is not a multiple of the element width");
+                count = length / width;
+            }
+            frame.end = in_.Offset() + length;
+            frame.packed = true;
+        } else {
+            if (last_wire_ != wire) detail::TypeMismatch(wire, last_wire_);
+            count = 1 + RepeatsAhead(last_id_ * 8u + wire, wire, Remaining());
+        }
+        frames_.push(frame);
+        return detail::CheckCount(count);
+    }
+
+    void ListEnd() override {
+        const Frame& frame = Pop();
+        if (frame.packed && in_.Offset() != frame.end) detail::Fail("packed frame misaligned");
+    }
+
+    std::size_t SetBegin(DpType elementType) override { return ListBegin(elementType); }
+
+    void SetEnd() override { ListEnd(); }
+
+    std::size_t MapBegin(DpType, DpType) override {
+        ParentIsStruct();
+        if (last_wire_ != detail::kPbLen) detail::TypeMismatch(detail::kPbLen, last_wire_);
+        const std::size_t count = 1 + RepeatsAhead(last_id_ * 8u + detail::kPbLen, detail::kPbLen, Remaining());
+        frames_.push(NewFrame(detail::kPbMap, last_id_));
+        return detail::CheckCount(count);
+    }
+
+    void MapEnd() override { Pop(); }
+
+private:
+    struct Frame {
+        int kind;
+        std::uint32_t id;
+        // Absolute end offset in the input; kPbOpen = runs to the end of input.
+        std::size_t end;
+        bool packed;
+        std::size_t index;
+        int stage;
+        // A map entry is read in place: the key and the value are ranges of the buffered entry, and the
+        // input is narrowed to one of them while the codec reads it.
+        DpInput::Window outer;
+        const std::uint8_t* key;
+        const std::uint8_t* key_end;
+        const std::uint8_t* value;
+        const std::uint8_t* value_end;
+        const std::uint8_t* entry_end;
+    };
+
+    static Frame NewFrame(int kind, std::uint32_t id) {
+        return Frame{kind, id, detail::kPbOpen, false, 0, 0, DpInput::Window{nullptr, nullptr, nullptr},
+                     nullptr, nullptr, nullptr, nullptr, nullptr};
+    }
+
+    // The popped frame stays readable until the next frame is opened.
+    const Frame& Pop() {
+        if (frames_.empty()) detail::Fail("xpb reader closed a frame it never opened");
+        const Frame& frame = frames_.back();
+        frames_.pop();
+        return frame;
+    }
+
+    void ParentIsStruct() {
+        if (!frames_.empty() && frames_.back().kind != detail::kPbStruct) {
+            detail::Fail("xpb cannot carry a collection directly inside a collection");
+        }
+    }
+
+    std::size_t Length() { return detail::CheckLength(in_.Varint()); }
+
+    // Bytes of one value of the given wire kind, starting at `offset` ahead of the cursor; kPbOpen at end of
+    // input.
+    std::size_t SpanAt(std::size_t offset, unsigned wire) {
+        if (wire == detail::kPbI64) return 8;
+        if (wire == detail::kPbI32) return 4;
+        if (wire != detail::kPbVarint && wire != detail::kPbLen) {
+            detail::Fail("unsupported proto wire code " + std::to_string(wire));
+        }
+        std::size_t size = 0;
+        std::uint64_t value = 0;
+        for (;;) {
+            const int b = in_.PeekAt(offset + size);
+            if (b < 0) return detail::kPbOpen;
+            if (size < 5) value |= static_cast<std::uint64_t>(b & 0x7f) << (7 * size);
+            size += 1;
+            if ((b & 0x80) == 0) break;
+            if (size > 10) detail::Fail("varint exceeds 10 bytes");
+        }
+        if (wire == detail::kPbVarint) return size;
+        return size + detail::CheckLength(value);
+    }
+
+    // How many more occurrences of the current field's tag follow back to back after the current value.
+    std::size_t RepeatsAhead(std::uint32_t tag, unsigned wire, std::size_t limit) {
+        std::size_t offset = SpanAt(0, wire);
+        std::size_t count = 0;
+        while (offset != detail::kPbOpen && offset < limit) {
+            const std::size_t tag_size = SpanAt(offset, detail::kPbVarint);
+            if (tag_size == detail::kPbOpen) break;
+            std::uint64_t next = 0;
+            for (std::size_t i = 0; i < tag_size && i < 5; i += 1) {
+                next |= static_cast<std::uint64_t>(in_.PeekAt(offset + i) & 0x7f) << (7 * i);
+            }
+            if (next != tag) break;
+            const std::size_t span = SpanAt(offset + tag_size, wire);
+            if (span == detail::kPbOpen) break;
+            count += 1;
+            offset += tag_size + span;
+            detail::CheckCount(count);
+        }
+        return count;
+    }
+
+    // Bytes left in the enclosing message frame; kPbOpen when it runs to the end of input.
+    std::size_t Remaining() {
+        if (frames_.empty() || frames_.back().end == detail::kPbOpen) return detail::kPbOpen;
+        const std::size_t at = in_.Offset();
+        return frames_.back().end > at ? frames_.back().end - at : 0;
+    }
+
+    // Positions the cursor on the next value of the current frame.
+    void Enter() {
+        if (frames_.empty() || frames_.back().kind == detail::kPbStruct) return;
+        Frame& frame = frames_.back();
+        if (frame.kind == detail::kPbList) {
+            if (!frame.packed && frame.index > 0 && (in_.Varint() >> 3) != frame.id) {
+                detail::Fail("repeated field tag mismatch");
+            }
+            frame.index += 1;
+            return;
+        }
+        if (frame.stage == 0) {
+            if (frame.index > 0 && (in_.Varint() >> 3) != frame.id) detail::Fail("map entry tag mismatch");
+            const std::size_t length = Length();
+            const std::uint8_t* entry = in_.Borrow(length);
+            frame.key = nullptr;
+            frame.value = nullptr;
+            frame.entry_end = entry + length;
+            DpInput scan(entry, length);
+            while (!scan.AtEnd()) {
+                const std::uint32_t tag = scan.Varint();
+                const std::uint8_t* first = scan.Cursor();
+                const unsigned wire = tag & 7u;
+                if (wire == detail::kPbVarint) {
+                    scan.Varint64();
+                } else if (wire == detail::kPbI64) {
+                    scan.Advance(8);
+                } else if (wire == detail::kPbI32) {
+                    scan.Advance(4);
+                } else if (wire == detail::kPbLen) {
+                    scan.Advance(scan.Varint());
+                } else {
+                    detail::Fail("unsupported proto wire code " + std::to_string(wire));
+                }
+                if ((tag >> 3) == 1) {
+                    frame.key = first;
+                    frame.key_end = scan.Cursor();
+                } else if ((tag >> 3) == 2) {
+                    frame.value = first;
+                    frame.value_end = scan.Cursor();
+                }
+            }
+        }
+        const std::uint8_t* first = frame.stage == 0 ? frame.key : frame.value;
+        missing_ = first == nullptr;
+        if (missing_) {
+            frame.outer = in_.Narrow(frame.entry_end, frame.entry_end);
+        } else {
+            frame.outer = in_.Narrow(first, frame.stage == 0 ? frame.key_end : frame.value_end);
+        }
+    }
+
+    void Leave() {
+        if (frames_.empty() || frames_.back().kind != detail::kPbMap) return;
+        Frame& frame = frames_.back();
+        in_.Restore(frame.outer);
+        if (frame.stage == 0) {
+            frame.stage = 2;
+        } else {
+            frame.stage = 0;
+            frame.index += 1;
+        }
+    }
+
+    template <typename T, typename Read>
+    T Scalar(T zero, Read read) {
+        Enter();
+        T value = std::move(zero);
+        if (missing_) {
+            missing_ = false;
+        } else {
+            value = read();
+        }
+        Leave();
+        return value;
+    }
+
+    std::int32_t Signed() {
+        return Scalar(std::int32_t{0}, [this] {
+            return static_cast<std::int32_t>(static_cast<std::uint32_t>(in_.Varint64() & 0xffffffffull));
+        });
+    }
+
+    std::uint32_t Unsigned() {
+        return Scalar(std::uint32_t{0}, [this] {
+            return static_cast<std::uint32_t>(in_.Varint64() & 0xffffffffull);
+        });
+    }
+
+    DpInput& in_;
+    detail::FrameStack<Frame, kDpMaxDepth + 2> frames_;
+    unsigned last_wire_ = 0;
+    std::uint32_t last_id_ = 0;
+    bool missing_ = false;
+};
+
+// ── run-time selection ──────────────────────────────────────────────────
+
+// The run-time path: a writer or reader behind the abstract interface.
+std::unique_ptr<DpWriter> DpCreateWriter(std::string_view format, DpOutput& out) {
+    switch (DpParseFormat(format)) {
+        case DpFormat::Pack:
+            return std::make_unique<DpPackWriter>(out);
+        case DpFormat::XtBinary:
+            return std::make_unique<XtBinaryWriter>(out);
+        case DpFormat::XtCompact:
+            return std::make_unique<XtCompactWriter>(out);
+        case DpFormat::Json:
+            return std::make_unique<DpJsonWriter>(out);
+        case DpFormat::Csv:
+            return std::make_unique<DpCsvWriter>(out);
+        case DpFormat::Xpb:
+            return std::make_unique<DpXpbWriter>(out);
+    }
+    detail::Fail("unknown format " + std::string(format));
+}
+
+std::unique_ptr<DpReader> DpCreateReader(std::string_view format, DpInput& input) {
+    switch (DpParseFormat(format)) {
+        case DpFormat::Pack:
+            return std::make_unique<DpPackReader>(input);
+        case DpFormat::XtBinary:
+            return std::make_unique<XtBinaryReader>(input);
+        case DpFormat::XtCompact:
+            return std::make_unique<XtCompactReader>(input);
+        case DpFormat::Json:
+            return std::make_unique<DpJsonReader>(input);
+        case DpFormat::Csv:
+            return std::make_unique<DpCsvReader>(input);
+        case DpFormat::Xpb:
+            return std::make_unique<DpXpbReader>(input);
+    }
+    detail::Fail("unknown format " + std::string(format));
+}
+
+}  // namespace deukpack

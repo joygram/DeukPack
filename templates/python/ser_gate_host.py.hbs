@@ -1,0 +1,183 @@
+import os
+import sys
+import time
+
+from {{packageName}}.{{runtimeModule}} import (
+    {{errorType}},
+    DpOutput,
+    DpInput,
+    DpFileSink,
+    DpFileSource,
+    create_writer,
+    create_reader,
+)
+{{#each modules}}
+from {{../packageName}}.{{module}}_codec import {{#each records}}{{recordName}}Codec{{#unless @last}}, {{/unless}}{{/each}}
+{{/each}}
+from {{packageName}}.dp_gate_diff import {{#each records}}{{recordName}}Equals{{#unless @last}}, {{/unless}}{{/each}}
+{{#each records}}
+from {{../packageName}}.{{outputModule}} import {{recordName}}
+{{/each}}
+
+# gate only: the comparison sits beside each codec here, not in the shipped codec
+{{#each records}}
+{{recordName}}Codec.equals = staticmethod({{recordName}}Equals)
+{{/each}}
+
+FORMATS = ({{#each formats}}'{{this}}', {{/each}})
+STREAM_COUNT = 3
+
+
+def cases_of(oracle, name):
+    # The record's cases: every <name>.<case>.seed the gate wrote (filled, sparse, and any data cases).
+    prefix = name + '.'
+    found = [entry[len(prefix):-len('.seed')] for entry in os.listdir(oracle)
+             if entry.startswith(prefix) and entry.endswith('.seed')]
+    return sorted(case for case in found if '.' not in case)
+
+
+def emit(line):
+    sys.stdout.buffer.write((line + '\n').encode('utf-8'))
+
+
+def read_file(path):
+    with open(path, 'rb') as handle:
+        return handle.read()
+
+
+def write_file(path, data):
+    with open(path, 'wb') as handle:
+        handle.write(data)
+
+
+def run_record(stage, name, codec, make):
+    oracle = os.path.join(stage, 'oracle')
+    out = os.path.join(stage, 'out')
+    steps = 0
+
+    # Control: the two seeded cases hold different values, so the comparison must name a field here.
+    control_a = codec.read(make(), create_reader('dppack', DpInput(read_file(os.path.join(oracle, name + '.filled.seed')))))
+    control_b = codec.read(make(), create_reader('dppack', DpInput(read_file(os.path.join(oracle, name + '.sparse.seed')))))
+    emit('control\t' + name + '\t' + (codec.equals(control_a, control_b) or 'ok'))
+
+    for case_name in cases_of(oracle, name):
+        # The record under test is read from the native format; nothing below goes back through a text form.
+        seed = read_file(os.path.join(oracle, name + '.' + case_name + '.seed'))
+        record = codec.read(make(), create_reader('dppack', DpInput(seed)))
+
+        for format_name in FORMATS:
+            if format_name == 'dpcsv' and not codec.flat:
+                continue
+            if format_name == 'xpb' and not codec.proto:
+                continue
+            stem = name + '.' + case_name + '.' + format_name
+            # a format that cannot carry the record (thrift field ids past i16): the gate wrote no oracle for it
+            if not os.path.exists(os.path.join(oracle, stem)):
+                continue
+
+            packed = DpOutput()
+            codec.write(record, create_writer(format_name, packed))
+            write_file(os.path.join(out, stem), packed.to_bytes())
+
+            foreign = read_file(os.path.join(oracle, stem))
+            back = codec.read(make(), create_reader(format_name, DpInput(foreign)))
+            # foreign bytes -> object, compared field by field in memory with the record under test
+            emit('read\t' + stem + '\t' + (codec.equals(record, back) or 'ok'))
+
+            steps += 2
+            # A protobuf message has no boundary of its own, so xpb carries one record per input.
+            if format_name == 'xpb':
+                continue
+
+            stream_path = os.path.join(out, stem + '.stream')
+            sink = DpFileSink(stream_path)
+            stream_writer = create_writer(format_name, DpOutput(sink))
+            for _ in range(STREAM_COUNT):
+                codec.write(record, stream_writer)
+            sink.close()
+
+            source = DpFileSource(stream_path)
+            stream_reader = create_reader(format_name, DpInput(source))
+            stream_count = 0
+            stream_diff = 'ok'
+            while not stream_reader.at_end():
+                difference = codec.equals(record, codec.read(make(), stream_reader))
+                if difference is not None and stream_diff == 'ok':
+                    stream_diff = difference
+                stream_count += 1
+            source.close()
+            emit('stream\t' + stem + '\t' + str(stream_count) + '\t' + stream_diff)
+            steps += 1
+
+    malformed_dir = os.path.join(oracle, 'malformed')
+    for entry in sorted(os.listdir(malformed_dir)):
+        if not entry.startswith(name + '.'):
+            continue
+        format_name = entry[entry.rfind('.') + 1:]
+        verdict = 'accepted'
+        try:
+            reader = create_reader(format_name, DpInput(read_file(os.path.join(malformed_dir, entry))))
+            codec.read(make(), reader)
+        except {{errorType}}:
+            verdict = 'protocol-error'
+        except Exception as error:
+            verdict = 'other-error ' + repr(error)
+        emit('malformed\t' + entry + '\t' + verdict)
+    return steps
+
+
+def rate(work, budget_ms):
+    """Operations per second: median of five timed rounds after one warm-up round."""
+    def one_round():
+        count = 0
+        start = time.perf_counter()
+        while True:
+            for _ in range(16):
+                work()
+            count += 16
+            elapsed = time.perf_counter() - start
+            if elapsed * 1000.0 >= budget_ms:
+                return count / elapsed
+    one_round()
+    return sorted(one_round() for _ in range(5))[2]
+
+
+def bench_record(stage, name, codec, make, budget_ms):
+    seed = read_file(os.path.join(stage, 'oracle', name + '.filled.seed'))
+    record = codec.read(make(), create_reader('dppack', DpInput(seed)))
+    for format_name in FORMATS:
+        if format_name == 'dpcsv' and not codec.flat:
+            continue
+        if format_name == 'xpb' and not codec.proto:
+            continue
+
+        def pack():
+            packed = DpOutput()
+            codec.write(record, create_writer(format_name, packed))
+            return packed.to_bytes()
+
+        data = pack()
+        pack_rate = rate(pack, budget_ms)
+        unpack_rate = rate(lambda: codec.read(make(), create_reader(format_name, DpInput(data))), budget_ms)
+        emit('bench\t%s\t%s\t%d\t%.0f\t%.0f' % (name, format_name, len(data), pack_rate, unpack_rate))
+
+
+def main():
+    stage = sys.argv[1]
+    bench_file = os.path.join(stage, 'bench.ms')
+    if os.path.exists(bench_file):
+        budget_ms = float(read_file(bench_file).decode('ascii').strip())
+{{#each records}}
+        bench_record(stage, '{{canonicalName}}', {{recordName}}Codec, {{recordName}}, budget_ms)
+{{/each}}
+        emit('done\t0')
+        return
+    os.makedirs(os.path.join(stage, 'out'), exist_ok=True)
+    total = 0
+{{#each records}}
+    total += run_record(stage, '{{canonicalName}}', {{recordName}}Codec, {{recordName}})
+{{/each}}
+    emit('done\t' + str(total))
+
+
+main()

@@ -1,0 +1,13 @@
+# Gate only: field-by-field comparison of two records in memory. Not part of the shipped codec.
+{{#each diffImports}}
+from {{module}} import {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+{{/each}}
+
+{{#each records}}
+
+def {{recordName}}Equals(a, b):
+    # the path of the first difference, or None
+{{{equalsBody}}}
+    return None
+
+{{/each}}

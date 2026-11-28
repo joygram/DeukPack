@@ -1,0 +1,73 @@
+{{#each attributes}}
+// {{this}}
+{{/each}}
+export const {{enumName}} = Object.freeze({
+{{#each members}}
+  {{memberName}}: {{wireValue}},
+{{/each}}
+});
+
+// the default value: the first member the definition declares
+export const {{enumName}}First = {{#each members}}{{#if @first}}{{../enumName}}.{{memberName}}{{/if}}{{/each}};
+
+// Named after the enum: several enums share one module file.
+const {{enumName}}_WIRE_TO_MEMBER = new Map([
+{{#each members}}
+  [{{wireValue}}, {{../enumName}}.{{memberName}}],
+{{/each}}
+]);
+
+const {{enumName}}_SCHEMA_TO_MEMBER = new Map([
+{{#each members}}
+  ["{{schemaName}}", {{../enumName}}.{{memberName}}],
+{{/each}}
+]);
+
+const {{enumName}}_MEMBER_TO_SCHEMA = new Map([
+{{#each members}}
+  [{{../enumName}}.{{memberName}}, "{{schemaName}}"],
+{{/each}}
+]);
+
+export class {{enumName}}ConversionError extends Error {
+  constructor(message) {
+    super(`[{{enumName}}] ${message}`);
+    this.name = '{{enumName}}ConversionError';
+  }
+}
+
+export function {{enumName}}ToWire(member) {
+  if (!{{enumName}}_MEMBER_TO_SCHEMA.has(member)) {
+    throw new {{enumName}}ConversionError(`unknown member ${String(member)}`);
+  }
+  return member;
+}
+
+export function {{enumName}}FromWire(wire) {
+  const member = {{enumName}}_WIRE_TO_MEMBER.get(wire);
+  if (member === undefined) {
+    throw new {{enumName}}ConversionError(`unknown wire value ${wire}`);
+  }
+  return member;
+}
+
+export function {{enumName}}ToSchemaName(member) {
+  const name = {{enumName}}_MEMBER_TO_SCHEMA.get(member);
+  if (name === undefined) {
+    throw new {{enumName}}ConversionError(`unknown member ${String(member)}`);
+  }
+  return name;
+}
+
+export function {{enumName}}FromSchemaName(name) {
+  const member = {{enumName}}_SCHEMA_TO_MEMBER.get(name);
+  if (member === undefined) {
+    throw new {{enumName}}ConversionError(`unknown schema name ${name}`);
+  }
+  return member;
+}
+
+export function {{enumName}}DumpName(wire) {
+  const name = {{enumName}}_MEMBER_TO_SCHEMA.get(wire);
+  return name === undefined ? `<unknown enum ${wire}>` : name;
+}

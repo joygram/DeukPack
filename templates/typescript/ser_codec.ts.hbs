@@ -1,0 +1,61 @@
+// DeukPack codecs of one IDL file: one helper call per field. Generated: edit the schema, not this file.
+import {
+  dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
+  dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead,
+  dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack,
+} from './{{runtimeModule}}';
+import type { DpWriter, DpReader, DpFieldTable, DpFormatName } from './{{runtimeModule}}';
+{{#each imports}}
+import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
+{{/each}}
+
+{{#each records}}
+const {{recordName}}Fields: DpFieldTable = [
+{{#each fields}}
+  [{{id}}, '{{schemaName}}'],
+{{/each}}
+];
+{{{codecConsts}}}
+
+export const {{recordName}}Codec = {
+  fields: {{recordName}}Fields,
+  flat: {{#if flat}}true{{else}}false{{/if}},
+  proto: {{#if proto}}true{{else}}false{{/if}},
+
+  // A record whose required fields hold their zero values.
+  zero(): {{recordName}} {
+    const record = new {{recordName}}();
+{{{zeroBody}}}
+    return record;
+  },
+
+  write(record: {{recordName}}, w: DpWriter): void {
+    w.structBegin({{recordName}}Fields);
+{{{writeBody}}}
+    w.structEnd();
+  },
+
+  read(record: {{recordName}}, r: DpReader): {{recordName}} {
+    r.structBegin({{recordName}}Fields);
+{{{seenDeclarations}}}
+    for (;;) {
+      const id = r.fieldBegin();
+      if (id === 0) break;
+      switch (id) {
+{{{readCases}}}
+        default:
+          r.skip();
+      }
+      r.fieldEnd();
+    }
+    r.structEnd();
+{{{requiredChecks}}}
+    return record;
+  },
+
+  pack: (record: {{recordName}}, format: DpFormatName): Uint8Array => dpPack({{recordName}}Codec, record, format),
+  unpack: (data: Uint8Array, format: DpFormatName): {{recordName}} =>
+    dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}'),
+};
+
+{{/each}}

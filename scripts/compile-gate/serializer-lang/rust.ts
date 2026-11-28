@@ -1,0 +1,74 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { agentPlatform, failed, hostPlatform, place, run, type LanguageSpec } from '../serializer-languages';
+
+const CRATE = 'ser_gate_host';
+
+// One cargo package per stage; every stage shares one target directory so dependencies of the build (the
+// standard library artifacts, incremental state) are reused from run to run.
+export const spec: LanguageSpec = {
+  buildAndRun(stage, sources, root, platform) {
+    const crate = path.join(stage, 'src');
+    place(path.join(crate, 'src'), sources);
+    const manifest = [
+      '[package]',
+      `name = "${CRATE}"`,
+      'version = "0.0.0"',
+      'edition = "2021"',
+      '',
+      '[[bin]]',
+      `name = "${CRATE}"`,
+      'path = "src/main.rs"',
+      '',
+      '[profile.release]',
+      'opt-level = 2',
+      'debug = false',
+      'incremental = true',
+      'codegen-units = 16',
+      '',
+    ].join('\n');
+    const manifestPath = path.join(crate, 'Cargo.toml');
+    if (!fs.existsSync(manifestPath) || fs.readFileSync(manifestPath, 'utf8') !== manifest) {
+      fs.writeFileSync(manifestPath, manifest, 'utf8');
+    }
+    // A build agent (linux): cargo there, the target dir inside the mirrored stage (buildagent/ travels up and
+    // stays; the agent passes no environment, so the dir goes on the command line).
+    if (platform.remote) {
+      // No dependencies, so no lock to keep: the host cargo writes a lock format an older agent cargo cannot read.
+      fs.rmSync(path.join(crate, 'Cargo.lock'), { force: true });
+      const out = path.join(crate, 'buildagent');
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, '.keep'), '', 'utf8');
+      const targetDir = platform.pathOf(path.join(out, 'target'));
+      const build = platform.remote(
+        stage,
+        ['cargo', 'build', '--release', '--quiet', '--manifest-path', platform.pathOf(manifestPath), '--target-dir', targetDir],
+        true,
+      );
+      if (build.status !== 0) return failed(`${platform.name}: cargo build`, build);
+      return platform.remote(stage, [`${targetDir}/release/${CRATE}`, platform.pathOf(stage)], false);
+    }
+    const target = path.join(root, 'test-output', 'generated', 'serializer-gate', 'rust-target');
+    const env = { ...process.env, CARGO_TARGET_DIR: target };
+    const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
+    const build = runWith(cargo, ['build', '--release', '--quiet', '--manifest-path', manifestPath], root, env);
+    if (build.status !== 0) return failed('cargo build', build);
+    const binary = path.join(target, 'release', process.platform === 'win32' ? `${CRATE}.exe` : CRATE);
+    return run(binary, [stage], root);
+  },
+  platforms(root) {
+    // linux on the build agent when one is configured (DEUKPACK_LINUX_AGENT)
+    const agent = agentPlatform('linux', root);
+    return agent ? [hostPlatform(), agent] : [hostPlatform()];
+  },
+};
+
+function runWith(command: string, argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const { spawnSync } = require('child_process') as typeof import('child_process');
+  const result = spawnSync(command, argv, { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  return {
+    status: result.error ? -1 : result.status,
+    stdout: result.stdout ?? '',
+    stderr: `${result.stderr ?? ''}${result.error ? String(result.error) : ''}`,
+  };
+}

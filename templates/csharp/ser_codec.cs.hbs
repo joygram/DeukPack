@@ -1,0 +1,81 @@
+using System;
+using System.Collections.Generic;
+
+{{#each records}}
+namespace {{namespaceName}}
+{
+using {{../namespaceName}};
+
+public static partial class {{recordName}}Codec
+{
+    // first: the field codecs below may name it (a record that holds itself)
+    public static readonly IDpCodec<{{recordName}}> Instance = new DpRecordCodec<{{recordName}}>(Write, Read, Zero);
+
+{{{codecFields}}}
+
+    public static readonly DpFieldTable DpFields = new(
+{{#each fields}}
+        ({{id}}, "{{schemaName}}"){{#unless @last}},{{/unless}}
+{{/each}}
+    );
+
+    public const bool DpIsFlat = {{#if flat}}true{{else}}false{{/if}};
+
+    public const bool DpIsProto = {{#if proto}}true{{else}}false{{/if}};
+
+    // A record whose required fields hold their zero values.
+    public static {{recordName}} Zero()
+    {
+        var record = new {{recordName}}();
+{{{zeroBody}}}
+        return record;
+    }
+
+    public static void Write({{recordName}} record, IDpWriter w)
+    {
+        if (record is null)
+        {
+            throw new {{../errorType}}("record {{canonicalName}} is null");
+        }
+
+        w.StructBegin(DpFields);
+{{{writeBody}}}
+        w.StructEnd();
+    }
+
+    public static {{recordName}} Read({{recordName}} record, IDpReader r)
+    {
+{{{readDeclarations}}}
+        r.StructBegin(DpFields);
+        for (;;)
+        {
+            int id = r.FieldBegin();
+            if (id == 0)
+            {
+                break;
+            }
+
+            switch (id)
+            {
+{{{readCases}}}
+                default:
+                    r.Skip();
+                    break;
+            }
+
+            r.FieldEnd();
+        }
+
+        r.StructEnd();
+{{{requiredChecks}}}
+        return record;
+    }
+
+    public static byte[] Pack({{recordName}} record, string format) => DpRecordIo.Pack(Instance, record, format);
+
+    public static {{recordName}} Unpack(byte[] data, string format) => DpRecordIo.Unpack(Instance, data, format, "{{canonicalName}}");
+}
+
+}
+
+{{/each}}

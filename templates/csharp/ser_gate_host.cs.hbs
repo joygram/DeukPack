@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace {{namespaceName}}
+{
+
+public static class Program
+{
+    private static readonly string[] Formats = { {{#each formats}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}} };
+    private const int StreamCount = 3;
+
+    // The record's cases: every <name>.<case>.seed the gate wrote (filled, sparse, and any data cases).
+    private static List<string> CasesOf(string oracle, string name)
+    {
+        string prefix = name + ".";
+        var cases = new List<string>();
+        foreach (string path in Directory.GetFiles(oracle, "*.seed"))
+        {
+            string file = Path.GetFileName(path);
+            if (!file.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            string caseName = file.Substring(prefix.Length, file.Length - prefix.Length - ".seed".Length);
+            if (caseName.IndexOf('.') < 0) cases.Add(caseName);
+        }
+        cases.Sort(StringComparer.Ordinal);
+        return cases;
+    }
+
+    private static int RunRecord<T>(
+        string stage,
+        string name,
+        bool flat,
+        bool proto,
+        Action<T, IDpWriter> write,
+        Func<T, IDpReader, T> read,
+        Func<T, T, string?> diff,
+        Func<T> make,
+        TextWriter log)
+    {
+        string oracle = Path.Combine(stage, "oracle");
+        string outDir = Path.Combine(stage, "out");
+        int steps = 0;
+
+        // Control: the two seeded cases hold different values, so the comparison must name a field here.
+        T controlA = read(make(), DpSerializer.CreateReader(DpFormat.DpPack, new DpInput(File.ReadAllBytes(Path.Combine(oracle, name + ".filled.seed")))));
+        T controlB = read(make(), DpSerializer.CreateReader(DpFormat.DpPack, new DpInput(File.ReadAllBytes(Path.Combine(oracle, name + ".sparse.seed")))));
+        log.Write("control\t" + name + "\t" + (diff(controlA, controlB) ?? "ok") + "\n");
+
+        foreach (string caseName in CasesOf(oracle, name))
+        {
+            // The record under test is read from the native format; nothing below goes back through a text form.
+            byte[] seed = File.ReadAllBytes(Path.Combine(oracle, name + "." + caseName + ".seed"));
+            T record = read(make(), DpSerializer.CreateReader(DpFormat.DpPack, new DpInput(seed)));
+
+            foreach (string format in Formats)
+            {
+                if (format == DpFormat.DpCsv && !flat)
+                {
+                    continue;
+                }
+
+                if (format == DpFormat.Xpb && !proto)
+                {
+                    continue;
+                }
+
+                string stem = name + "." + caseName + "." + format;
+                // a format that cannot carry the record (thrift field ids past i16): the gate wrote no oracle for it
+                if (!File.Exists(Path.Combine(oracle, stem))) continue;
+
+                var packed = new DpOutput();
+                write(record, DpSerializer.CreateWriter(format, packed));
+                File.WriteAllBytes(Path.Combine(outDir, stem), packed.ToBytes());
+
+                // foreign bytes -> object, compared field by field in memory with the record under test
+                byte[] foreign = File.ReadAllBytes(Path.Combine(oracle, stem));
+                T back = read(make(), DpSerializer.CreateReader(format, new DpInput(foreign)));
+                log.Write("read\t" + stem + "\t" + (diff(record, back) ?? "ok") + "\n");
+
+                steps += 2;
+                // A protobuf message has no boundary of its own, so xpb carries one record per input.
+                if (format == DpFormat.Xpb)
+                {
+                    continue;
+                }
+
+                string streamPath = Path.Combine(outDir, stem + ".stream");
+                using (var sink = new FileStream(streamPath, FileMode.Create, FileAccess.Write))
+                {
+                    IDpWriter streamWriter = DpSerializer.CreateWriter(format, new DpOutput(sink));
+                    for (int i = 0; i < StreamCount; i += 1)
+                    {
+                        write(record, streamWriter);
+                    }
+                }
+
+                int streamCount = 0;
+                string streamDiff = "ok";
+                using (var source = new FileStream(streamPath, FileMode.Open, FileAccess.Read))
+                {
+                    IDpReader streamReader = DpSerializer.CreateReader(format, new DpInput(source));
+                    while (!streamReader.AtEnd())
+                    {
+                        string? difference = diff(record, read(make(), streamReader));
+                        if (difference != null && streamDiff == "ok")
+                        {
+                            streamDiff = difference;
+                        }
+
+                        streamCount += 1;
+                    }
+                }
+
+                log.Write("stream\t" + stem + "\t" + streamCount.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + streamDiff + "\n");
+                steps += 1;
+            }
+        }
+
+        string malformedDir = Path.Combine(oracle, "malformed");
+        var entries = new List<string>();
+        foreach (string file in Directory.GetFiles(malformedDir))
+        {
+            entries.Add(Path.GetFileName(file));
+        }
+
+        entries.Sort(StringComparer.Ordinal);
+        foreach (string entry in entries)
+        {
+            if (!entry.StartsWith(name + ".", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string format = entry.Substring(entry.LastIndexOf('.') + 1);
+            string verdict = "accepted";
+            try
+            {
+                byte[] data = File.ReadAllBytes(Path.Combine(malformedDir, entry));
+                read(make(), DpSerializer.CreateReader(format, new DpInput(data)));
+            }
+            catch ({{errorType}})
+            {
+                verdict = "protocol-error";
+            }
+            catch (Exception error)
+            {
+                string detail = error.GetType().Name + ": " + error.Message;
+                verdict = "other-error " + detail.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+            }
+
+            log.Write("malformed\t" + entry + "\t" + verdict + "\n");
+        }
+
+        return steps;
+    }
+
+    // Operations per second: median of five timed rounds after one warm-up round.
+    private static double Rate(Action work, double budgetMs)
+    {
+        Func<double> round = () =>
+        {
+            long count = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                for (int i = 0; i < 64; i++)
+                {
+                    work();
+                }
+
+                count += 64;
+                double elapsed = watch.Elapsed.TotalSeconds;
+                if (elapsed * 1000.0 >= budgetMs)
+                {
+                    return count / elapsed;
+                }
+            }
+        };
+        round();
+        var rounds = new List<double>();
+        for (int i = 0; i < 5; i++)
+        {
+            rounds.Add(round());
+        }
+
+        rounds.Sort();
+        return rounds[2];
+    }
+
+    private static void BenchRecord<T>(
+        string stage,
+        string name,
+        bool flat,
+        bool proto,
+        Action<T, IDpWriter> write,
+        Func<T, IDpReader, T> read,
+        Func<T> make,
+        double budgetMs,
+        TextWriter log)
+    {
+        byte[] seed = File.ReadAllBytes(Path.Combine(stage, "oracle", name + ".filled.seed"));
+        T record = read(make(), DpSerializer.CreateReader(DpFormat.DpPack, new DpInput(seed)));
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        // Two passes, the first unrecorded: the JIT promotes the codec to optimized code while it runs, so no
+        // format is timed on the unoptimized first tier just for coming first in the list.
+        for (int pass = 0; pass < 2; pass += 1)
+        foreach (string format in Formats)
+        {
+            if (format == DpFormat.DpCsv && !flat)
+            {
+                continue;
+            }
+
+            if (format == DpFormat.Xpb && !proto)
+            {
+                continue;
+            }
+
+            var first = new DpOutput();
+            write(record, DpSerializer.CreateWriter(format, first));
+            byte[] data = first.ToBytes();
+            double packRate = Rate(() =>
+            {
+                var packed = new DpOutput();
+                write(record, DpSerializer.CreateWriter(format, packed));
+            }, budgetMs);
+            double unpackRate = Rate(() => read(make(), DpSerializer.CreateReader(format, new DpInput(data))), budgetMs);
+            // heap bytes one pack / one unpack allocates (exact: this thread's allocation counter over 256 runs)
+            long Allocated(Action work)
+            {
+                work();
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 256; i += 1) work();
+                return (GC.GetAllocatedBytesForCurrentThread() - before) / 256;
+            }
+            long packBytes = Allocated(() =>
+            {
+                var packed = new DpOutput();
+                write(record, DpSerializer.CreateWriter(format, packed));
+            });
+            long unpackBytes = Allocated(() => read(make(), DpSerializer.CreateReader(format, new DpInput(data))));
+            if (pass == 0) continue;
+            log.Write("bench\t" + name + "\t" + format + "\t" + data.Length.ToString(invariant) + "\t"
+                + packRate.ToString("F0", invariant) + "\t" + unpackRate.ToString("F0", invariant) + "\t"
+                + packBytes.ToString(invariant) + "\t" + unpackBytes.ToString(invariant) + "\n");
+        }
+    }
+
+    public static int Main(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("usage: ser_gate_host <stage dir>");
+            return 2;
+        }
+
+        string stage = args[0];
+        Directory.CreateDirectory(Path.Combine(stage, "out"));
+        using var log = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        string benchFile = Path.Combine(stage, "bench.ms");
+        if (File.Exists(benchFile))
+        {
+            double budgetMs = double.Parse(File.ReadAllText(benchFile).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+{{#each records}}
+            BenchRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Write, {{qualifiedType}}Codec.Read, () => new {{qualifiedType}}(), budgetMs, log);
+{{/each}}
+            log.Write("done\t0\n");
+            log.Flush();
+            return 0;
+        }
+
+        int total = 0;
+{{#each records}}
+        total += RunRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Write, {{qualifiedType}}Codec.Read, {{qualifiedType}}Codec.Diff, () => new {{qualifiedType}}(), log);
+{{/each}}
+        log.Write("done\t" + total.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n");
+        log.Flush();
+        return 0;
+    }
+}
+}

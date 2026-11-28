@@ -1,0 +1,235 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace {{namespaceName}}
+{
+
+public static class DpObserveMain
+{
+    private static readonly List<string> Details = new();
+
+    private static bool _schemaObserved = true;
+
+    private static bool _shapesObserved = true;
+
+    private static bool _failFirst = true;
+
+    private static string Canonical(object? value)
+    {
+        if (value is null)
+        {
+            return "absent";
+        }
+
+        if (value is bool boolValue)
+        {
+            return boolValue ? "bool:true" : "bool:false";
+        }
+
+        if (value is string text)
+        {
+            return $"str:{text}";
+        }
+
+        if (value is byte[] bytes)
+        {
+            return "bytes:" + string.Join(",", bytes.Select(b => b.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        if (value is Enum enumValue)
+        {
+            return $"int:{Convert.ToInt64(enumValue, CultureInfo.InvariantCulture)}";
+        }
+
+        if (value is sbyte or byte or short or ushort or int or uint or long)
+        {
+            return $"int:{Convert.ToInt64(value, CultureInfo.InvariantCulture)}";
+        }
+
+        if (value is ulong unsignedValue)
+        {
+            return $"int:{unsignedValue}";
+        }
+
+        if (value is float or double)
+        {
+            return $"float:{Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        if (value is IDpObservable observable)
+        {
+            return "record:" + Canonical(observable.DpDump());
+        }
+
+        if (value is IDictionary map)
+        {
+            var entries = new List<string>();
+            foreach (DictionaryEntry entry in map)
+            {
+                entries.Add($"{Canonical(entry.Key)}=>{Canonical(entry.Value)}");
+            }
+
+            entries.Sort(StringComparer.Ordinal);
+            return "map:[" + string.Join(",", entries) + "]";
+        }
+
+        if (value is IEnumerable sequence)
+        {
+            var items = new List<string>();
+            foreach (var item in sequence)
+            {
+                items.Add(Canonical(item));
+            }
+
+            items.Sort(StringComparer.Ordinal);
+            return "seq:[" + string.Join(",", items) + "]";
+        }
+
+        return $"other:{value}";
+    }
+
+    private static bool Throws(Action action)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+{{#each records}}
+    private static void Observe{{observeName}}()
+    {
+        var subject = new {{qualifiedType}}();
+        var schema = subject.DpSchema();
+        if (schema.RecordName != "{{recordName}}" || schema.Fields.Count != {{fieldCount}})
+        {
+            _schemaObserved = false;
+            Details.Add("schema {{recordName}}: descriptor head mismatch");
+        }
+{{#each fields}}
+        var field{{id}} = schema.Fields[{{@index}}];
+        if (field{{id}}.Id != {{id}}
+            || field{{id}}.SchemaName != "{{schemaName}}"
+            || field{{id}}.Cardinality != "{{cardinality}}"
+            || field{{id}}.Type.SchemaKind != "{{schemaKind}}"
+            || field{{id}}.HasDefault != {{#if hasDefault}}true{{else}}false{{/if}})
+        {
+            _schemaObserved = false;
+            Details.Add("schema {{../recordName}}.{{schemaName}}: descriptor mismatch");
+        }
+{{/each}}
+{{#each fields}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+        {{{../declaredType}}} declared{{../id}} = {{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}new() { {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} }{{/if}}{{#if isSet}}new() { {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}new() { {{#each entries}}{ {{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}} }, {{/each}} }{{/if}}{{#if isRecord}}{{{literal}}}{{/if}};
+        if (Canonical(subject.DpGet({{../id}})) != Canonical(declared{{../id}}))
+        {
+            _shapesObserved = false;
+            Details.Add("shapes {{../../recordName}}.{{../schemaName}}: declared default not observed");
+        }
+{{/with}}
+{{/if}}
+{{#if isOptional}}
+        if (subject.DpGet({{id}}) is not null)
+        {
+            _shapesObserved = false;
+            Details.Add("shapes {{../recordName}}.{{schemaName}}: optional field not absent initially");
+        }
+{{/if}}
+{{/each}}
+{{#each fields}}
+{{#with sample}}
+        {{#if isRecord}}var sample{{../id}} = new {{recordType}}();{{else}}{{#if isList}}{{{../declaredType}}} sample{{../id}} = new() { {{#each values}}{{#if isBool}}true{{/if}}{{#if isInteger}}({{castType}}){{decimal}}{{/if}}{{#if isBigint}}({{castType}}){{decimal}}{{/if}}{{#if isFloat}}({{castType}}){{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}new {{recordType}}(){{/if}}, {{/each}} };{{else}}{{#if isSet}}{{{../declaredType}}} sample{{../id}} = new() { {{#each values}}{{#if isBool}}true{{/if}}{{#if isInteger}}({{castType}}){{decimal}}{{/if}}{{#if isBigint}}({{castType}}){{decimal}}{{/if}}{{#if isFloat}}({{castType}}){{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} };{{else}}{{#if isMap}}{{{../declaredType}}} sample{{../id}} = new() { { {{#each entries}}{{#with key}}{{#if isBool}}true{{/if}}{{#if isInteger}}({{castType}}){{decimal}}{{/if}}{{#if isBigint}}({{castType}}){{decimal}}{{/if}}{{#if isFloat}}({{castType}}){{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}true{{/if}}{{#if isInteger}}({{castType}}){{decimal}}{{/if}}{{#if isBigint}}({{castType}}){{decimal}}{{/if}}{{#if isFloat}}({{castType}}){{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}new {{recordType}}(){{/if}}{{/with}}{{/each}} } };{{else}}var sample{{../id}} = {{#if isBool}}true{{/if}}{{#if isInteger}}({{castType}}){{decimal}}{{/if}}{{#if isBigint}}({{castType}}){{decimal}}{{/if}}{{#if isFloat}}({{castType}}){{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}};{{/if}}{{/if}}{{/if}}{{/if}}
+{{/with}}
+        subject.DpSet({{id}}, sample{{id}});
+        if (Canonical(subject.DpGet({{id}})) != Canonical(sample{{id}}))
+        {
+            _shapesObserved = false;
+            Details.Add("shapes {{../recordName}}.{{schemaName}}: DpSet/DpGet round trip mismatch");
+        }
+{{#with mismatch}}
+        if (!Throws(() => subject.DpSet({{../id}}, {{#if isBool}}true{{/if}}{{#if isString}}{{{quoted}}}{{/if}})))
+        {
+            _failFirst = false;
+            Details.Add("failFirst {{../../recordName}}.{{../schemaName}}: wrong-kind value was accepted");
+        }
+{{/with}}
+{{/each}}
+        if (!Throws(() => subject.DpGet(9999)))
+        {
+            _failFirst = false;
+            Details.Add("failFirst {{recordName}}: DpGet unknown field id was accepted");
+        }
+
+        if (!Throws(() => subject.DpSet(9999, "anything")))
+        {
+            _failFirst = false;
+            Details.Add("failFirst {{recordName}}: DpSet unknown field id was accepted");
+        }
+    }
+
+{{/each}}
+{{#each enums}}
+    private static void ObserveEnum{{observeName}}()
+    {
+        if ({{qualifiedEnum}}Conversion.FromWire({{firstWireValue}}) != {{qualifiedEnum}}.{{firstMemberName}})
+        {
+            _shapesObserved = false;
+            Details.Add("shapes {{enumName}}: wire to member conversion mismatch");
+        }
+
+        if ({{qualifiedEnum}}Conversion.ToSchemaName({{qualifiedEnum}}.{{firstMemberName}}) != "{{firstSchemaName}}")
+        {
+            _shapesObserved = false;
+            Details.Add("shapes {{enumName}}: member to schema name mismatch");
+        }
+
+        if ({{qualifiedEnum}}Conversion.FromSchemaName("{{firstSchemaName}}") != {{qualifiedEnum}}.{{firstMemberName}})
+        {
+            _shapesObserved = false;
+            Details.Add("shapes {{enumName}}: schema name to member mismatch");
+        }
+
+        if (!Throws(() => {{qualifiedEnum}}Conversion.FromWire({{unknownWireValue}})))
+        {
+            _failFirst = false;
+            Details.Add("failFirst {{enumName}}: unknown wire value was accepted");
+        }
+
+        if (!Throws(() => {{qualifiedEnum}}Conversion.FromSchemaName("{{unknownSchemaName}}")))
+        {
+            _failFirst = false;
+            Details.Add("failFirst {{enumName}}: unknown schema name was accepted");
+        }
+    }
+
+{{/each}}
+    public static int Main()
+    {
+{{#each records}}
+        Observe{{observeName}}();
+{{/each}}
+{{#each enums}}
+        ObserveEnum{{observeName}}();
+{{/each}}
+
+        foreach (var detail in Details)
+        {
+            Console.Error.WriteLine($"[dp-observe] detail {detail}");
+        }
+
+        Console.WriteLine($"[dp-observe] schemaObserved {(_schemaObserved ? "ok" : "fail")}");
+        Console.WriteLine($"[dp-observe] shapesObserved {(_shapesObserved ? "ok" : "fail")}");
+        Console.WriteLine($"[dp-observe] failFirst {(_failFirst ? "ok" : "fail")}");
+        return _schemaObserved && _shapesObserved && _failFirst ? 0 : 1;
+    }
+}
+}

@@ -1,0 +1,1139 @@
+#ifndef DEUKPACK_DP_SERIALIZER_HPP
+#define DEUKPACK_DP_SERIALIZER_HPP
+
+#include <array>
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <istream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace deukpack {
+
+enum class DpType : std::uint8_t {
+    Stop = 0,
+    Bool = 2,
+    Byte = 3,
+    SByte = 4,
+    Int16 = 5,
+    UInt16 = 6,
+    Int32 = 7,
+    UInt32 = 8,
+    Int64 = 9,
+    UInt64 = 10,
+    Float = 11,
+    Double = 12,
+    String = 13,
+    Binary = 14,
+    Struct = 15,
+    List = 16,
+    Set = 17,
+    Map = 18,
+};
+
+struct DpFieldEntry {
+    std::int32_t id;
+    std::string_view name;
+};
+
+using DpFieldTable = std::span<const DpFieldEntry>;
+
+inline constexpr std::size_t kDpMaxLength = 10 * 1024 * 1024;
+inline constexpr std::size_t kDpMaxCount = 1000000;
+inline constexpr std::size_t kDpMaxDepth = 64;
+
+inline constexpr std::array<std::string_view, {{formats.length}}> kDpFormats = {
+{{#each formats}}
+    std::string_view("{{this}}"),
+{{/each}}
+};
+
+class {{errorType}} : public std::runtime_error {
+public:
+    explicit {{errorType}}(const std::string& message)
+        : std::runtime_error("[deukpack] " + message) {}
+};
+
+namespace detail {
+
+inline constexpr std::uint8_t kMagic0 = 0x44;
+inline constexpr std::uint8_t kMagic1 = 0x50;
+inline constexpr std::uint8_t kVersion = 0x03;
+inline constexpr std::uint8_t kFormatPack = 2;
+inline constexpr std::size_t kRefillChunk = 65536;
+inline constexpr std::size_t kOutputInline = 1024;
+
+[[noreturn]] inline void Fail(const std::string& message) {
+    throw {{errorType}}(message);
+}
+
+inline std::uint8_t Raw(DpType type) {
+    return static_cast<std::uint8_t>(type);
+}
+
+[[noreturn]] inline void CountOverLimit(std::uint64_t count) {
+    Fail("element count " + std::to_string(count) + " exceeds limit " + std::to_string(kDpMaxCount));
+}
+
+[[noreturn]] inline void DepthOverLimit() {
+    Fail("nesting exceeds " + std::to_string(kDpMaxDepth));
+}
+
+[[noreturn]] inline void LengthOverLimit(std::uint64_t length) {
+    Fail("length " + std::to_string(length) + " exceeds limit " + std::to_string(kDpMaxLength));
+}
+
+inline std::size_t CheckCount(std::uint64_t count) {
+    if (count > kDpMaxCount) CountOverLimit(count);
+    return static_cast<std::size_t>(count);
+}
+
+inline void CheckDepth(std::size_t depth) {
+    if (depth > kDpMaxDepth) DepthOverLimit();
+}
+
+inline std::size_t CheckLength(std::uint64_t length) {
+    if (length > kDpMaxLength) LengthOverLimit(length);
+    return static_cast<std::size_t>(length);
+}
+
+// Room set aside ahead of a counted read. The count is checked, yet the bytes behind it are not there yet,
+// so the reservation stays small.
+inline constexpr std::size_t kReserveAhead = 4096;
+
+template <typename Container>
+inline void ReserveAhead(Container& out, std::size_t count) {
+    out.reserve(count < kReserveAhead ? count : kReserveAhead);
+}
+
+// Open frames of one writer or reader, held in place. The nesting limit bounds how many there can be.
+template <typename Frame, std::size_t Capacity>
+class FrameStack {
+public:
+    bool empty() const { return size_ == 0; }
+    std::size_t size() const { return size_; }
+    Frame& back() { return items_[size_ - 1]; }
+    const Frame& back() const { return items_[size_ - 1]; }
+
+    Frame& push(const Frame& frame) {
+        if (size_ == Capacity) DepthOverLimit();
+        items_[size_] = frame;
+        return items_[size_++];
+    }
+
+    void pop() { size_ -= 1; }
+
+private:
+    std::size_t size_ = 0;
+    Frame items_[Capacity];
+};
+
+[[noreturn]] inline void TypeMismatch(unsigned expected, unsigned actual) {
+    Fail("wire type " + std::to_string(actual) + " does not match schema type " + std::to_string(expected));
+}
+
+inline void CheckUtf8(const std::uint8_t* data, std::size_t size) {
+    std::size_t i = 0;
+    while (i < size) {
+        const std::uint8_t lead = data[i];
+        if (lead < 0x80) {
+            i += 1;
+            // a run of ascii: eight bytes per step while none has its high bit set
+            while (size - i >= 8) {
+                std::uint64_t block = 0;
+                std::memcpy(&block, data + i, 8);
+                if ((block & 0x8080808080808080ull) != 0) break;
+                i += 8;
+            }
+            continue;
+        }
+        std::size_t extra = 0;
+        std::uint8_t low = 0x80;
+        std::uint8_t high = 0xbf;
+        if (lead >= 0xc2 && lead <= 0xdf) {
+            extra = 1;
+        } else if (lead >= 0xe0 && lead <= 0xef) {
+            extra = 2;
+            if (lead == 0xe0) low = 0xa0;
+            if (lead == 0xed) high = 0x9f;
+        } else if (lead >= 0xf0 && lead <= 0xf4) {
+            extra = 3;
+            if (lead == 0xf0) low = 0x90;
+            if (lead == 0xf4) high = 0x8f;
+        } else {
+            Fail("invalid utf-8 payload");
+        }
+        if (size - i <= extra) Fail("invalid utf-8 payload");
+        for (std::size_t k = 1; k <= extra; k += 1) {
+            const std::uint8_t next = data[i + k];
+            if (next < low || next > high) Fail("invalid utf-8 payload");
+            low = 0x80;
+            high = 0xbf;
+        }
+        i += extra + 1;
+    }
+}
+
+// The checked bytes as text, still where they sit: nothing is copied.
+inline std::string_view Utf8Text(const std::uint8_t* data, std::size_t size) {
+    CheckUtf8(data, size);
+    return std::string_view(reinterpret_cast<const char*>(data), size);
+}
+
+inline constexpr std::string_view kBase64 =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+inline std::string Base64Encode(std::span<const std::uint8_t> data) {
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < data.size(); i += 3) {
+        const unsigned a = data[i];
+        const unsigned b = i + 1 < data.size() ? data[i + 1] : 0u;
+        const unsigned c = i + 2 < data.size() ? data[i + 2] : 0u;
+        out.push_back(kBase64[a >> 2]);
+        out.push_back(kBase64[((a & 3u) << 4) | (b >> 4)]);
+        out.push_back(i + 1 < data.size() ? kBase64[((b & 15u) << 2) | (c >> 6)] : '=');
+        out.push_back(i + 2 < data.size() ? kBase64[c & 63u] : '=');
+    }
+    return out;
+}
+
+inline std::vector<std::uint8_t> Base64Decode(std::string_view text) {
+    if (text.size() % 4 != 0) Fail("base64 length is not a multiple of 4");
+    std::size_t pad = 0;
+    if (text.size() >= 2 && text.substr(text.size() - 2) == "==") {
+        pad = 2;
+    } else if (!text.empty() && text.back() == '=') {
+        pad = 1;
+    }
+    std::vector<std::uint8_t> out;
+    const std::size_t total = text.size() / 4 * 3 - pad;
+    out.reserve(total);
+    for (std::size_t i = 0; i < text.size(); i += 4) {
+        const bool last = i + 4 >= text.size();
+        std::uint32_t chunk = 0;
+        for (std::size_t j = 0; j < 4; j += 1) {
+            const char ch = text[i + j];
+            std::uint32_t value = 0;
+            if (!(ch == '=' && last && j >= 4 - pad)) {
+                const std::size_t found = kBase64.find(ch);
+                if (found == std::string_view::npos) Fail("invalid base64 character");
+                value = static_cast<std::uint32_t>(found);
+            }
+            chunk = (chunk << 6) | value;
+        }
+        if (out.size() < total) out.push_back(static_cast<std::uint8_t>((chunk >> 16) & 255u));
+        if (out.size() < total) out.push_back(static_cast<std::uint8_t>((chunk >> 8) & 255u));
+        if (out.size() < total) out.push_back(static_cast<std::uint8_t>(chunk & 255u));
+    }
+    return out;
+}
+
+inline float NarrowFloat(double value) {
+    if (std::isnan(value)) return std::numeric_limits<float>::quiet_NaN();
+    const double magnitude = std::fabs(value);
+    if (magnitude > static_cast<double>(std::numeric_limits<float>::max())) {
+        const float rounded = magnitude >= 0x1.ffffffp127
+            ? std::numeric_limits<float>::infinity()
+            : std::numeric_limits<float>::max();
+        return value < 0 ? -rounded : rounded;
+    }
+    return static_cast<float>(value);
+}
+
+}  // namespace detail
+
+// ── output / input ──────────────────────────────────────────────────────
+
+namespace detail {
+
+inline constexpr bool kHostLittle = std::endian::native == std::endian::little;
+inline constexpr bool kHostBig = std::endian::native == std::endian::big;
+
+constexpr std::uint16_t Swap16(std::uint16_t value) {
+    return static_cast<std::uint16_t>(((value & 0xffu) << 8) | ((value >> 8) & 0xffu));
+}
+
+constexpr std::uint32_t Swap32(std::uint32_t value) {
+    return (value >> 24) | ((value >> 8) & 0x0000ff00u) | ((value << 8) & 0x00ff0000u) | (value << 24);
+}
+
+constexpr std::uint64_t Swap64(std::uint64_t value) {
+    return (static_cast<std::uint64_t>(Swap32(static_cast<std::uint32_t>(value & 0xffffffffull))) << 32) |
+           static_cast<std::uint64_t>(Swap32(static_cast<std::uint32_t>(value >> 32)));
+}
+
+constexpr std::uint16_t SwapBytes(std::uint16_t value) { return Swap16(value); }
+constexpr std::uint32_t SwapBytes(std::uint32_t value) { return Swap32(value); }
+constexpr std::uint64_t SwapBytes(std::uint64_t value) { return Swap64(value); }
+
+// Stores an unsigned integer in the wire byte order with one copy; byte by byte on a host that is neither
+// little- nor big-endian.
+template <typename T>
+inline void StoreFixed(std::uint8_t* at, T value, bool little) {
+    if constexpr (kHostLittle || kHostBig) {
+        if (little != kHostLittle) value = SwapBytes(value);
+        std::memcpy(at, &value, sizeof(T));
+    } else {
+        for (std::size_t i = 0; i < sizeof(T); i += 1) {
+            const std::size_t shift = 8 * (little ? i : sizeof(T) - 1 - i);
+            at[i] = static_cast<std::uint8_t>((value >> shift) & 0xffu);
+        }
+    }
+}
+
+template <typename T>
+inline T LoadFixed(const std::uint8_t* at, bool little) {
+    if constexpr (kHostLittle || kHostBig) {
+        T value = 0;
+        std::memcpy(&value, at, sizeof(T));
+        if (little != kHostLittle) value = SwapBytes(value);
+        return value;
+    } else {
+        T value = 0;
+        for (std::size_t i = 0; i < sizeof(T); i += 1) {
+            const std::size_t shift = 8 * (little ? i : sizeof(T) - 1 - i);
+            value = static_cast<T>(value | static_cast<T>(static_cast<T>(at[i]) << shift));
+        }
+        return value;
+    }
+}
+
+inline constexpr std::size_t kVarint32Max = 5;
+inline constexpr std::size_t kVarint64Max = 10;
+
+// Writes a varint at `at`, which must have room for its longest form. Returns the position after it.
+inline std::uint8_t* PutVarint32(std::uint8_t* at, std::uint32_t value) {
+    while (value >= 0x80u) {
+        *at++ = static_cast<std::uint8_t>(value | 0x80u);
+        value >>= 7;
+    }
+    *at++ = static_cast<std::uint8_t>(value);
+    return at;
+}
+
+inline std::uint8_t* PutVarint64(std::uint8_t* at, std::uint64_t value) {
+    while (value >= 0x80u) {
+        *at++ = static_cast<std::uint8_t>(value | 0x80u);
+        value >>= 7;
+    }
+    *at++ = static_cast<std::uint8_t>(value);
+    return at;
+}
+
+inline std::size_t VarintSize32(std::uint32_t value) {
+    std::size_t size = 1;
+    while (value >= 0x80u) {
+        value >>= 7;
+        size += 1;
+    }
+    return size;
+}
+
+[[noreturn]] inline void EndOfInput(std::size_t count) {
+    Fail("unexpected end of input, " + std::to_string(count) + " more byte(s) required");
+}
+
+}  // namespace detail
+
+// Bytes are written through a cursor into one buffer: one capacity check, then direct stores. Small output
+// stays in the inline block; larger output moves to the heap once and grows there.
+class DpOutput {
+public:
+    DpOutput() = default;
+    explicit DpOutput(std::ostream& sink) : sink_(&sink) {}
+    DpOutput(const DpOutput&) = delete;
+    DpOutput& operator=(const DpOutput&) = delete;
+
+    // A cursor with room for at least `size` bytes. Write through it, then hand the end position to Commit.
+    std::uint8_t* Reserve(std::size_t size) {
+        if (static_cast<std::size_t>(end_ - cur_) < size) Grow(size);
+        return cur_;
+    }
+
+    void Commit(std::uint8_t* cursor) { cur_ = cursor; }
+
+    void Byte(std::uint8_t value) {
+        if (cur_ == end_) Grow(1);
+        *cur_++ = value;
+    }
+
+    void Bytes(const std::uint8_t* data, std::size_t size) {
+        if (size == 0) return;
+        std::uint8_t* at = Reserve(size);
+        std::memcpy(at, data, size);
+        cur_ = at + size;
+    }
+
+    void Text(std::string_view value) {
+        Bytes(reinterpret_cast<const std::uint8_t*>(value.data()), value.size());
+    }
+
+    // A varint length followed by that many bytes.
+    void Counted(const void* data, std::size_t size) {
+        std::uint8_t* at = detail::PutVarint32(Reserve(detail::kVarint32Max + size), static_cast<std::uint32_t>(size));
+        if (size > 0) std::memcpy(at, data, size);
+        cur_ = at + size;
+    }
+
+    void U16(std::uint16_t value, bool little) {
+        detail::StoreFixed(Reserve(2), value, little);
+        cur_ += 2;
+    }
+
+    void U32(std::uint32_t value, bool little) {
+        detail::StoreFixed(Reserve(4), value, little);
+        cur_ += 4;
+    }
+
+    void U64(std::uint64_t value, bool little) {
+        detail::StoreFixed(Reserve(8), value, little);
+        cur_ += 8;
+    }
+
+    void F32(float value, bool little) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        U32(bits, little);
+    }
+
+    void F64(double value, bool little) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        U64(bits, little);
+    }
+
+    void Varint(std::uint32_t value) { cur_ = detail::PutVarint32(Reserve(detail::kVarint32Max), value); }
+
+    void Varint64(std::uint64_t value) { cur_ = detail::PutVarint64(Reserve(detail::kVarint64Max), value); }
+
+    void Flush() {
+        if (sink_ == nullptr) return;
+        if (cur_ != base_) {
+            sink_->write(reinterpret_cast<const char*>(base_), static_cast<std::streamsize>(cur_ - base_));
+            if (!*sink_) throw std::ios_base::failure("[deukpack] sink write failed");
+        }
+        cur_ = base_;
+    }
+
+    std::size_t Size() const { return static_cast<std::size_t>(cur_ - base_); }
+
+    // The byte at `offset` from the start of the buffered output. Valid until the next write.
+    std::uint8_t* At(std::size_t offset) { return base_ + offset; }
+
+    std::span<const std::uint8_t> Data() const { return std::span<const std::uint8_t>(base_, Size()); }
+
+    std::vector<std::uint8_t> ToBytes() const { return std::vector<std::uint8_t>(base_, cur_); }
+
+    // Hands the buffered bytes over and leaves the output empty. Heap-held output moves out without a copy.
+    std::vector<std::uint8_t> Release() {
+        if (base_ == inline_) {
+            std::vector<std::uint8_t> bytes(base_, cur_);
+            cur_ = base_;
+            return bytes;
+        }
+        heap_.resize(Size());
+        std::vector<std::uint8_t> bytes = std::move(heap_);
+        heap_ = std::vector<std::uint8_t>();
+        base_ = inline_;
+        cur_ = inline_;
+        end_ = inline_ + sizeof(inline_);
+        return bytes;
+    }
+
+private:
+    void Grow(std::size_t extra) {
+        const std::size_t used = Size();
+        const std::size_t capacity = static_cast<std::size_t>(end_ - base_);
+        std::size_t wanted = capacity * 2;
+        if (wanted < used + extra) wanted = used + extra;
+        if (base_ == inline_) {
+            heap_.resize(wanted);
+            if (used > 0) std::memcpy(heap_.data(), inline_, used);
+        } else {
+            heap_.resize(wanted);
+        }
+        base_ = heap_.data();
+        cur_ = base_ + used;
+        end_ = base_ + wanted;
+    }
+
+    std::uint8_t* base_ = inline_;
+    std::uint8_t* cur_ = inline_;
+    std::uint8_t* end_ = inline_ + sizeof(inline_);
+    std::ostream* sink_ = nullptr;
+    std::vector<std::uint8_t> heap_;
+    std::uint8_t inline_[detail::kOutputInline];
+};
+
+class DpInput {
+public:
+    // The readable range and source saved by Narrow.
+    struct Window {
+        const std::uint8_t* cur;
+        const std::uint8_t* end;
+        std::istream* source;
+    };
+
+    explicit DpInput(std::vector<std::uint8_t> data)
+        : buf_(std::move(data)), start_(buf_.data()), cur_(start_), end_(start_ + buf_.size()) {}
+    // A view: the bytes are read in place and must outlive this input.
+    DpInput(const std::uint8_t* data, std::size_t size) : start_(data), cur_(data), end_(data + size) {}
+    explicit DpInput(std::istream& source) : source_(&source) {}
+    DpInput(const DpInput&) = delete;
+    DpInput& operator=(const DpInput&) = delete;
+    DpInput(DpInput&&) = default;
+    DpInput& operator=(DpInput&&) = default;
+
+    bool Ensure(std::size_t count) {
+        if (static_cast<std::size_t>(end_ - cur_) >= count) return true;
+        return Refill(count);
+    }
+
+    // Bytes consumed since the start of the input.
+    std::size_t Offset() const { return base_ + static_cast<std::size_t>(cur_ - start_); }
+
+    void Need(std::size_t count) {
+        if (!Ensure(count)) detail::EndOfInput(count);
+    }
+
+    bool AtEnd() { return !Ensure(1); }
+
+    std::uint8_t Byte() {
+        if (cur_ == end_) Need(1);
+        return *cur_++;
+    }
+
+    int PeekAt(std::size_t offset) {
+        if (static_cast<std::size_t>(end_ - cur_) <= offset && !Refill(offset + 1)) return -1;
+        return cur_[offset];
+    }
+
+    void Advance(std::size_t count) {
+        Need(count);
+        cur_ += count;
+    }
+
+    // The read position. Valid until the next read that has to refill from the source.
+    const std::uint8_t* Cursor() const { return cur_; }
+
+    // Consumes `count` bytes and returns where they sit in the buffer; nothing is copied. Valid until the
+    // next read.
+    const std::uint8_t* Borrow(std::size_t count) {
+        detail::CheckLength(count);
+        Need(count);
+        const std::uint8_t* at = cur_;
+        cur_ += count;
+        return at;
+    }
+
+    std::vector<std::uint8_t> Take(std::size_t count) {
+        const std::uint8_t* at = Borrow(count);
+        return std::vector<std::uint8_t>(at, at + count);
+    }
+
+    // Limits reading to [first, last), bytes already buffered. Nothing is refilled until Restore.
+    Window Narrow(const std::uint8_t* first, const std::uint8_t* last) {
+        const Window saved{cur_, end_, source_};
+        cur_ = first;
+        end_ = last;
+        source_ = nullptr;
+        return saved;
+    }
+
+    void Restore(const Window& saved) {
+        cur_ = saved.cur;
+        end_ = saved.end;
+        source_ = saved.source;
+    }
+
+    std::uint16_t U16(bool little) {
+        if (static_cast<std::size_t>(end_ - cur_) < 2) Need(2);
+        const std::uint16_t value = detail::LoadFixed<std::uint16_t>(cur_, little);
+        cur_ += 2;
+        return value;
+    }
+
+    std::uint32_t U32(bool little) {
+        if (static_cast<std::size_t>(end_ - cur_) < 4) Need(4);
+        const std::uint32_t value = detail::LoadFixed<std::uint32_t>(cur_, little);
+        cur_ += 4;
+        return value;
+    }
+
+    std::uint64_t U64(bool little) {
+        if (static_cast<std::size_t>(end_ - cur_) < 8) Need(8);
+        const std::uint64_t value = detail::LoadFixed<std::uint64_t>(cur_, little);
+        cur_ += 8;
+        return value;
+    }
+
+    float F32(bool little) {
+        const std::uint32_t bits = U32(little);
+        float value = 0;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    double F64(bool little) {
+        const std::uint64_t bits = U64(little);
+        double value = 0;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    std::uint32_t Varint() {
+        if (cur_ != end_ && *cur_ < 0x80u) return *cur_++;
+        return VarintLong();
+    }
+
+    std::uint64_t Varint64() {
+        if (cur_ != end_ && *cur_ < 0x80u) return *cur_++;
+        return Varint64Long();
+    }
+
+private:
+    std::uint32_t VarintLong() {
+        std::uint64_t result = 0;
+        if (static_cast<std::size_t>(end_ - cur_) >= detail::kVarint32Max) {
+            // the longest form is buffered: no end check per byte
+            const std::uint8_t* at = cur_;
+            for (int shift = 0; shift < 35; shift += 7) {
+                const std::uint8_t b = *at++;
+                result |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+                if ((b & 0x80) == 0) {
+                    if (result > 0xffffffffull) detail::Fail("varint exceeds 32 bits");
+                    cur_ = at;
+                    return static_cast<std::uint32_t>(result);
+                }
+            }
+            detail::Fail("varint exceeds 5 bytes");
+        }
+        for (int shift = 0; shift < 35; shift += 7) {
+            const std::uint8_t b = Byte();
+            result |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+            if ((b & 0x80) == 0) {
+                if (result > 0xffffffffull) detail::Fail("varint exceeds 32 bits");
+                return static_cast<std::uint32_t>(result);
+            }
+        }
+        detail::Fail("varint exceeds 5 bytes");
+    }
+
+    std::uint64_t Varint64Long() {
+        std::uint64_t result = 0;
+        if (static_cast<std::size_t>(end_ - cur_) >= detail::kVarint64Max) {
+            const std::uint8_t* at = cur_;
+            for (int shift = 0; shift < 70; shift += 7) {
+                const std::uint8_t b = *at++;
+                if (shift < 64) result |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+                if ((b & 0x80) == 0) {
+                    cur_ = at;
+                    return result;
+                }
+            }
+            detail::Fail("varint exceeds 10 bytes");
+        }
+        for (int shift = 0; shift < 70; shift += 7) {
+            const std::uint8_t b = Byte();
+            if (shift < 64) result |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+            if ((b & 0x80) == 0) return result;
+        }
+        detail::Fail("varint exceeds 10 bytes");
+    }
+
+    bool Refill(std::size_t count) {
+        if (source_ == nullptr) return false;
+        std::size_t pos = static_cast<std::size_t>(cur_ - start_);
+        std::size_t end = static_cast<std::size_t>(end_ - start_);
+        bool enough = true;
+        while (end - pos < count) {
+            const std::size_t kept = end - pos;
+            const std::size_t want = count > detail::kRefillChunk ? count : detail::kRefillChunk;
+            if (pos > 0) {
+                if (kept > 0) std::memmove(buf_.data(), buf_.data() + pos, kept);
+                base_ += pos;
+                pos = 0;
+                end = kept;
+            }
+            if (buf_.size() < kept + want) buf_.resize(kept + want);
+            source_->read(reinterpret_cast<char*>(buf_.data() + kept), static_cast<std::streamsize>(want));
+            const std::size_t got = static_cast<std::size_t>(source_->gcount());
+            if (got == 0) {
+                enough = false;
+                break;
+            }
+            end = kept + got;
+        }
+        start_ = buf_.data();
+        cur_ = start_ + pos;
+        end_ = start_ + end;
+        return enough;
+    }
+
+    std::vector<std::uint8_t> buf_;
+    const std::uint8_t* start_ = nullptr;
+    const std::uint8_t* cur_ = nullptr;
+    const std::uint8_t* end_ = nullptr;
+    std::size_t base_ = 0;
+    std::istream* source_ = nullptr;
+};
+
+inline std::ofstream DpOpenFileSink(const std::filesystem::path& path, bool append = false) {
+    std::ofstream sink(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+    if (!sink) throw std::ios_base::failure("[deukpack] cannot open file sink " + path.string());
+    return sink;
+}
+
+inline std::ifstream DpOpenFileSource(const std::filesystem::path& path) {
+    std::ifstream source(path, std::ios::binary);
+    if (!source) throw std::ios_base::failure("[deukpack] cannot open file source " + path.string());
+    return source;
+}
+
+// ── codec operation set ─────────────────────────────────────────────────
+
+class DpWriter {
+public:
+    virtual ~DpWriter() = default;
+    // true when the format leaves zero values of fields without presence or declared default off the wire (proto3)
+    virtual bool DropsZero() const { return false; }
+    // The next list or set of scalars writes each element under its own tag (xpb unpacked: proto2's default,
+    // [packed = false]). Formats without packing ignore it.
+    virtual void Unpacked() {}
+    virtual void StructBegin(DpFieldTable fields) = 0;
+    virtual void StructEnd() = 0;
+    virtual void FieldBegin(std::int32_t id, std::string_view name, DpType type) = 0;
+    virtual void FieldEnd() = 0;
+    virtual void Bool(bool value) = 0;
+    virtual void I8(std::int8_t value) = 0;
+    virtual void U8(std::uint8_t value) = 0;
+    virtual void I16(std::int16_t value) = 0;
+    virtual void U16(std::uint16_t value) = 0;
+    virtual void I32(std::int32_t value) = 0;
+    virtual void U32(std::uint32_t value) = 0;
+    virtual void I64(std::int64_t value) = 0;
+    virtual void U64(std::uint64_t value) = 0;
+    virtual void F32(float value) = 0;
+    virtual void F64(double value) = 0;
+    // Views, so a member of any string or byte-vector type (std or std::pmr) is written without a copy.
+    virtual void String(std::string_view value) = 0;
+    virtual void Binary(std::span<const std::uint8_t> value) = 0;
+    virtual void ListBegin(DpType elementType, std::size_t count) = 0;
+    virtual void ListEnd() = 0;
+    virtual void SetBegin(DpType elementType, std::size_t count) = 0;
+    virtual void SetEnd() = 0;
+    virtual void MapBegin(DpType keyType, DpType valueType, std::size_t count) = 0;
+    virtual void MapEnd() = 0;
+};
+
+class DpReader {
+public:
+    virtual ~DpReader() = default;
+    // true when the format drops zero values from the wire, so an absent required field reads as zero.
+    virtual bool AbsentIsZero() const { return false; }
+    // A required field `field` (Record.Field) was not on the wire: throws unless the format reads it as zero.
+    void Missing(const char* field) const;
+    virtual bool AtEnd() = 0;
+    virtual void StructBegin(DpFieldTable fields) = 0;
+    virtual void StructEnd() = 0;
+    virtual std::int32_t FieldBegin() = 0;
+    virtual void FieldEnd() = 0;
+    virtual void Expect(DpType type) = 0;
+    virtual void Skip() = 0;
+    virtual bool Bool() = 0;
+    virtual std::int8_t I8() = 0;
+    virtual std::uint8_t U8() = 0;
+    virtual std::int16_t I16() = 0;
+    virtual std::uint16_t U16() = 0;
+    virtual std::int32_t I32() = 0;
+    virtual std::uint32_t U32() = 0;
+    virtual std::int64_t I64() = 0;
+    virtual std::uint64_t U64() = 0;
+    virtual float F32() = 0;
+    virtual double F64() = 0;
+    // The text or bytes of the value, borrowed: valid until the next read on this reader. The codec copies
+    // them straight into the member that holds them, so no temporary string or vector is built in between.
+    virtual std::string_view StringView() = 0;
+    virtual std::span<const std::uint8_t> BinaryView() = 0;
+    std::string String() { return std::string(StringView()); }
+    std::vector<std::uint8_t> Binary() {
+        const std::span<const std::uint8_t> bytes = BinaryView();
+        return std::vector<std::uint8_t>(bytes.begin(), bytes.end());
+    }
+    virtual std::size_t ListBegin(DpType elementType) = 0;
+    virtual void ListEnd() = 0;
+    virtual std::size_t SetBegin(DpType elementType) = 0;
+    virtual void SetEnd() = 0;
+    virtual std::size_t MapBegin(DpType keyType, DpType valueType) = 0;
+    virtual void MapEnd() = 0;
+};
+
+
+// The format writers and readers (dppack, xtbinary, xtcompact, dpjson, dpcsv, xpb) live in ser_runtime.cpp,
+// compiled once. A codec sees only the abstract DpWriter / DpReader.
+
+// ── format selection ────────────────────────────────────────────────────
+
+enum class DpFormat : std::uint8_t { Pack, XtBinary, XtCompact, Json, Csv, Xpb };
+
+inline DpFormat DpParseFormat(std::string_view format) {
+    switch (format.size()) {
+        case 3:
+            if (format == "xpb") return DpFormat::Xpb;
+            break;
+        case 5:
+            if (format == "dpcsv") return DpFormat::Csv;
+            break;
+        case 6:
+            if (format == "dppack") return DpFormat::Pack;
+            if (format == "dpjson") return DpFormat::Json;
+            break;
+        case 8:
+            if (format == "xtbinary") return DpFormat::XtBinary;
+            break;
+        case 9:
+            if (format == "xtcompact") return DpFormat::XtCompact;
+            break;
+        default:
+            break;
+    }
+    detail::Fail("unknown format " + std::string(format));
+}
+
+// A writer or reader of the named format behind the abstract interface.
+std::unique_ptr<DpWriter> DpCreateWriter(std::string_view format, DpOutput& out);
+std::unique_ptr<DpReader> DpCreateReader(std::string_view format, DpInput& input);
+
+// ── codec helpers ───────────────────────────────────────────────────────
+// A generated codec is one helper call per field. What a field does (presence, required, zero, expect, the
+// loops of a collection) lives here once per type, not unrolled per field. The type is a compile-time tag
+// (tag::List<tag::I32>, ...): std::vector<std::uint8_t> is both binary and list<byte>, so the C++ type alone
+// cannot say which wire shape a member has.
+
+// A record's codec, specialized in the record's codec header.
+template <typename Record>
+struct DpCodec;
+
+namespace detail {
+
+template <typename T>
+struct IsOptional : std::false_type {};
+template <typename T>
+struct IsOptional<std::optional<T>> : std::true_type {};
+
+// The zero value in place: text, bytes and collections are emptied, never replaced by a temporary (a temporary
+// would be built over the default resource, not the member's allocator).
+template <typename M>
+void Clear(M& member) {
+    if constexpr (requires { member.clear(); }) {
+        member.clear();
+    } else {
+        member = M{};
+    }
+}
+
+template <typename M>
+bool IsZero(const M& member) {
+    if constexpr (requires { member.empty(); }) {
+        return member.empty();
+    } else {
+        return member == M{};
+    }
+}
+
+// A fresh value to read into, built with the container's allocator when its elements take one.
+template <typename Container, typename Value>
+Value MakeIn(Container& container) {
+    if constexpr (std::uses_allocator_v<Value, typename Container::allocator_type>) {
+        return Value(container.get_allocator());
+    } else {
+        return Value{};
+    }
+}
+
+}  // namespace detail
+
+namespace tag {
+
+#define DEUKPACK_SCALAR_TAG(Name, Type, Method)                                                     \
+    struct Name {                                                                                    \
+        static constexpr DpType kWire = DpType::Type;                                                \
+        static constexpr bool kCollection = false;                                                   \
+        static constexpr bool kRecord = false;                                                       \
+        template <typename V>                                                                        \
+        static void Write(DpWriter& w, const V& v) { w.Method(v); }                                  \
+        template <typename V>                                                                        \
+        static void Read(DpReader& r, V& v) { v = r.Method(); }                                      \
+        template <typename V>                                                                        \
+        static void ReadFresh(DpReader& r, V& v) { v = r.Method(); }                                 \
+        static auto Take(DpReader& r) { return r.Method(); }                                         \
+    };
+DEUKPACK_SCALAR_TAG(Bool, Bool, Bool)
+DEUKPACK_SCALAR_TAG(I8, SByte, I8)
+DEUKPACK_SCALAR_TAG(U8, Byte, U8)
+DEUKPACK_SCALAR_TAG(I16, Int16, I16)
+DEUKPACK_SCALAR_TAG(U16, UInt16, U16)
+DEUKPACK_SCALAR_TAG(I32, Int32, I32)
+DEUKPACK_SCALAR_TAG(U32, UInt32, U32)
+DEUKPACK_SCALAR_TAG(I64, Int64, I64)
+DEUKPACK_SCALAR_TAG(U64, UInt64, U64)
+DEUKPACK_SCALAR_TAG(F32, Float, F32)
+DEUKPACK_SCALAR_TAG(F64, Double, F64)
+#undef DEUKPACK_SCALAR_TAG
+
+struct String {
+    static constexpr DpType kWire = DpType::String;
+    static constexpr bool kCollection = false;
+    static constexpr bool kRecord = false;
+    template <typename V>
+    static void Write(DpWriter& w, const V& v) { w.String(std::string_view(v)); }
+    template <typename V>
+    static void Read(DpReader& r, V& v) { v.assign(r.StringView()); }
+    template <typename V>
+    static void ReadFresh(DpReader& r, V& v) { v.assign(r.StringView()); }
+};
+
+struct Binary {
+    static constexpr DpType kWire = DpType::Binary;
+    static constexpr bool kCollection = false;
+    static constexpr bool kRecord = false;
+    template <typename V>
+    static void Write(DpWriter& w, const V& v) { w.Binary(std::span<const std::uint8_t>(v.data(), v.size())); }
+    template <typename V>
+    static void Read(DpReader& r, V& v) {
+        const auto bytes = r.BinaryView();
+        v.assign(bytes.begin(), bytes.end());
+    }
+    template <typename V>
+    static void ReadFresh(DpReader& r, V& v) { Read(r, v); }
+};
+
+// An enum rides as i32; FromWire is the enum's own checked conversion.
+template <typename E, auto FromWire>
+struct Enum {
+    static constexpr DpType kWire = DpType::Int32;
+    static constexpr bool kCollection = false;
+    static constexpr bool kRecord = false;
+    static void Write(DpWriter& w, E v) { w.I32(static_cast<std::int32_t>(v)); }
+    static void Read(DpReader& r, E& v) { v = FromWire(r.I32()); }
+    static void ReadFresh(DpReader& r, E& v) { v = FromWire(r.I32()); }
+    static E Take(DpReader& r) { return FromWire(r.I32()); }
+};
+
+template <typename T>
+struct Record {
+    static constexpr DpType kWire = DpType::Struct;
+    static constexpr bool kCollection = false;
+    static constexpr bool kRecord = true;
+    static void Write(DpWriter& w, const T& v) { DpCodec<T>::Write(v, w); }
+    // The place ends up holding exactly what was on the wire: whatever it held is dropped first.
+    static void Read(DpReader& r, T& v) {
+        if constexpr (requires { v.get_allocator(); }) {
+            v = T(v.get_allocator());
+        } else {
+            v = T{};
+        }
+        DpCodec<T>::Read(v, r);
+    }
+    static void ReadFresh(DpReader& r, T& v) { DpCodec<T>::Read(v, r); }
+};
+
+template <typename E>
+struct List {
+    static constexpr DpType kWire = DpType::List;
+    static constexpr bool kCollection = true;
+    static constexpr bool kRecord = false;
+    template <typename V>
+    static void Write(DpWriter& w, const V& v) {
+        w.ListBegin(E::kWire, v.size());
+        for (const auto& item : v) E::Write(w, item);
+        w.ListEnd();
+    }
+    template <typename V>
+    static void ReadFresh(DpReader& r, V& v) {
+        const std::size_t count = r.ListBegin(E::kWire);
+        detail::ReserveAhead(v, count);
+        for (std::size_t i = 0; i < count; ++i) {
+            // a number or an enum is read as a value: std::vector<bool> hands out no element references
+            if constexpr (requires { E::Take(r); }) {
+                v.push_back(E::Take(r));
+            } else {
+                E::ReadFresh(r, v.emplace_back());
+            }
+        }
+        r.ListEnd();
+    }
+    template <typename V>
+    static void Read(DpReader& r, V& v) {
+        v.clear();
+        ReadFresh(r, v);
+    }
+};
+
+template <typename E>
+struct Set {
+    static constexpr DpType kWire = DpType::Set;
+    static constexpr bool kCollection = true;
+    static constexpr bool kRecord = false;
+    template <typename V>
+    static void Write(DpWriter& w, const V& v) {
+        w.SetBegin(E::kWire, v.size());
+        for (const auto& item : v) E::Write(w, item);
+        w.SetEnd();
+    }
+    template <typename V>
+    static void ReadFresh(DpReader& r, V& v) {
+        const std::size_t count = r.SetBegin(E::kWire);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto item = detail::MakeIn<V, typename V::value_type>(v);
+            E::ReadFresh(r, item);
+            // elements arrive in order from a sorted set, so the end is the hint; any other order still lands
+            v.emplace_hint(v.end(), std::move(item));
+        }
+        r.SetEnd();
+    }
+    template <typename V>
+    static void Read(DpReader& r, V& v) {
+        v.clear();
+        ReadFresh(r, v);
+    }
+};
+
+template <typename K, typename E>
+struct Map {
+    static constexpr DpType kWire = DpType::Map;
+    static constexpr bool kCollection = true;
+    static constexpr bool kRecord = false;
+    template <typename V>
+    static void Write(DpWriter& w, const V& v) {
+        w.MapBegin(K::kWire, E::kWire, v.size());
+        for (const auto& [key, value] : v) {
+            K::Write(w, key);
+            E::Write(w, value);
+        }
+        w.MapEnd();
+    }
+    template <typename V>
+    static void ReadFresh(DpReader& r, V& v) {
+        const std::size_t count = r.MapBegin(K::kWire, E::kWire);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto key = detail::MakeIn<V, typename V::key_type>(v);
+            K::ReadFresh(r, key);
+            const std::size_t before = v.size();
+            // keys arrive in order from a sorted map, so the end is the hint; a key that repeats finds its entry
+            // already there, its earlier value is dropped and the later one wins
+            const auto slot = v.try_emplace(v.end(), std::move(key));
+            if (v.size() == before) {
+                E::Read(r, slot->second);
+            } else {
+                E::ReadFresh(r, slot->second);
+            }
+        }
+        r.MapEnd();
+    }
+    template <typename V>
+    static void Read(DpReader& r, V& v) {
+        v.clear();
+        ReadFresh(r, v);
+    }
+};
+
+}  // namespace tag
+
+enum class DpCard : std::uint8_t { Required, Optional, Implicit };
+
+// Writes one field. Presence: an unset optional is not written, nor an empty optional collection; a field without
+// presence or declared default (implicit) is left off a format that drops zero values when it holds zero.
+template <typename Tag, DpCard Card, bool HasDefault, bool Unpacked, typename M>
+void DpWriteField(DpWriter& w, std::int32_t id, std::string_view name, const M& member) {
+    const auto put = [&](const auto& value) {
+        w.FieldBegin(id, name, Tag::kWire);
+        if constexpr (Unpacked) w.Unpacked();
+        Tag::Write(w, value);
+        w.FieldEnd();
+    };
+    if constexpr (detail::IsOptional<M>::value) {
+        if (!member.has_value()) return;
+        if constexpr (Tag::kCollection) {
+            if (member->empty()) return;
+        }
+        put(*member);
+    } else {
+        if constexpr (Card == DpCard::Optional && Tag::kCollection) {
+            if (member.empty()) return;
+        } else if constexpr (Card == DpCard::Implicit && !HasDefault && !Tag::kRecord) {
+            if (w.DropsZero() && detail::IsZero(member)) return;
+        }
+        put(member);
+    }
+}
+
+// Reads one field into its member. An optional is engaged (with the owning record's allocator when its value
+// takes one) and read in place.
+template <typename Tag, typename Owner, typename M>
+void DpReadField(DpReader& r, Owner& owner, M& member) {
+    r.Expect(Tag::kWire);
+    if constexpr (detail::IsOptional<M>::value) {
+        using V = typename M::value_type;
+        if constexpr (requires { owner.get_allocator(); }) {
+            if constexpr (std::uses_allocator_v<V, decltype(owner.get_allocator())>) {
+                Tag::ReadFresh(r, member.emplace(owner.get_allocator()));
+                return;
+            }
+        }
+        Tag::ReadFresh(r, member.emplace());
+    } else {
+        Tag::Read(r, member);
+    }
+}
+
+// The zero value of a member: a record's declared zero, anything else its empty value.
+template <typename Tag, typename M>
+void DpZeroField(M& member) {
+    if constexpr (Tag::kRecord) {
+        DpCodec<M>::Zero(member);
+    } else {
+        detail::Clear(member);
+    }
+}
+
+// A required field that was not on the wire: an error unless the format reads it as zero.
+template <typename Tag, typename M>
+void DpRequiredField(DpReader& r, bool seen, M& member, const char* field) {
+    if (seen) return;
+    r.Missing(field);
+    DpZeroField<Tag>(member);
+}
+
+// A required record that requires itself has no finite zero value: absent is always an error.
+void DpRequiredSelf(bool seen, const char* field);
+
+// An implicit field that was not on the wire reads as zero in a format that drops zero values.
+template <typename M>
+void DpImplicitField(const DpReader& r, bool seen, M& member) {
+    if (!seen && r.AbsentIsZero()) detail::Clear(member);
+}
+
+}  // namespace deukpack
+
+#endif  // DEUKPACK_DP_SERIALIZER_HPP
+

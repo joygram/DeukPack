@@ -1,0 +1,50 @@
+namespace catalog
+
+enum Grade {
+  Bronze = 0
+  Silver = 1
+  Gold = 2
+}
+
+struct Point {
+  1> required int32 x
+  2> required int32 y
+}
+
+struct Scalars {
+  1> required bool flag
+  2> required sbyte i8
+  3> required i16 i16v
+  4> required int32 i32v
+  5> required int64 i64v
+  6> required double f64
+  7> required string text
+  8> required binary blob
+}
+
+struct Bundles {
+  1> required list<int32> numbers
+  2> required set<string> tags
+  3> required map<string, int32> counters
+  4> required list<Point> path
+}
+
+struct Nested {
+  1> required Point origin
+  2> required Grade grade
+}
+
+struct Presence {
+  1> required int32 always
+  2> optional int32 maybe
+  3> int32 defaulted = 7
+}
+
+struct InheritBase {
+  1> required int32 id
+  2> required string label
+}
+
+struct InheritChild extends InheritBase {
+  3> required Grade grade
+}

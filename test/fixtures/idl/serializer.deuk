@@ -1,0 +1,58 @@
+namespace sercat
+
+enum Grade {
+  Bronze = 0
+  Silver = 1
+  Gold = 2
+}
+
+struct Point {
+  1> required int32 x
+  2> required int32 y
+}
+
+struct Flat {
+  1> required bool flag
+  2> required sbyte i8v
+  3> required byte u8v
+  4> required int16 i16v
+  5> required uint16 u16v
+  6> required int32 i32v
+  7> required uint32 u32v
+  8> required int64 i64v
+  9> required uint64 u64v
+  10> required float f32v
+  11> required double f64v
+  12> required string text
+  13> required binary blob
+  14> required Grade grade
+  15> optional int32 maybeInt
+  16> optional string maybeText
+  40> optional bool maybeFlag
+  41> int32 defaulted = 7
+  42> required int32 requiredDefault = 5
+  43> string defaultedText = "seven"
+}
+
+struct Bundles {
+  1> required list<int32> numbers
+  2> required set<string> tags
+  3> required map<string, int32> counters
+  4> required list<Point> path
+  5> required map<int32, Point> byId
+  6> required list<list<int64>> grid
+  7> required map<string, list<bool>> flagsByName
+  8> required list<bool> bits
+  9> optional Point origin
+  10> required list<double> reals
+  11> required set<int32> ids
+  12> required list<binary> blobs
+  13> required map<int64, string> names
+  14> required list<Grade> grades
+}
+
+struct Tree {
+  1> required string label
+  2> required list<Tree> children
+  3> optional Point at
+}

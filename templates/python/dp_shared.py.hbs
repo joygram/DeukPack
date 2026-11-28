@@ -1,0 +1,108 @@
+# DeukPack object surface shared by every generated record: integer width types, descriptor builders, dp_set guard,
+# dump. Generated: edit the schema, not this file.
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from pydantic import Field, ValidationError
+
+DpI8 = Annotated[int, Field(ge=-128, le=127)]
+DpU8 = Annotated[int, Field(ge=0, le=255)]
+DpI16 = Annotated[int, Field(ge=-32768, le=32767)]
+DpU16 = Annotated[int, Field(ge=0, le=65535)]
+DpI32 = Annotated[int, Field(ge=-2147483648, le=2147483647)]
+DpU32 = Annotated[int, Field(ge=0, le=4294967295)]
+DpI64 = Annotated[int, Field(ge=-9223372036854775808, le=9223372036854775807)]
+DpU64 = Annotated[int, Field(ge=0, le=18446744073709551615)]
+
+
+class DpTypeError(TypeError):
+    """Raised when a value does not match the schema kind of the target field."""
+
+    def __init__(self, record: str, message: str) -> None:
+        super().__init__(f"[{record}] {message}")
+
+
+def dp_f(field_id: int, schema_name: str, member_name: str, cardinality: str, has_default: bool, type_: dict) -> dict:
+    # a descriptor field in one line
+    return {
+        "id": field_id,
+        "schema_name": schema_name,
+        "member_name": member_name,
+        "cardinality": cardinality,
+        "has_default": has_default,
+        "type": type_,
+    }
+
+
+class dp_t:
+    @staticmethod
+    def of(schema_kind: str) -> dict:
+        return {"schema_kind": schema_kind}
+
+    @staticmethod
+    def record(record_type: str) -> dict:
+        return {"schema_kind": "record", "record_type": record_type}
+
+    @staticmethod
+    def enum(enum_type: str) -> dict:
+        return {"schema_kind": "enum", "enum_type": enum_type}
+
+    @staticmethod
+    def list(element: dict) -> dict:
+        return {"schema_kind": "list", "element": element}
+
+    @staticmethod
+    def set(element: dict) -> dict:
+        return {"schema_kind": "set", "element": element}
+
+    @staticmethod
+    def map(key: dict, value: dict) -> dict:
+        return {"schema_kind": "map", "key": key, "value": value}
+
+
+class dp_guard:
+    """dp_set: `with dp_guard(record, field_id, schema_name, value): self.member = value` turns pydantic's rejection
+    into the generated-object error."""
+
+    __slots__ = ("record", "field_id", "schema_name", "value")
+
+    def __init__(self, record: str, field_id: int, schema_name: str, value: Any) -> None:
+        self.record = record
+        self.field_id = field_id
+        self.schema_name = schema_name
+        self.value = value
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind, error, trace) -> bool:
+        if isinstance(error, ValidationError):
+            raise DpTypeError(
+                self.record,
+                f"field {self.field_id} ({self.schema_name}) rejected {type(self.value).__name__}: {error.errors()[0]['msg']}",
+            ) from None
+        return False
+
+
+def dp_dump_any(value: Any, seen: set) -> Any:
+    if value is None:
+        return "<absent>"
+    dump = getattr(value, "dp_dump", None)
+    if callable(dump):
+        return dump(seen)
+    if isinstance(value, bytes):
+        return f"<binary {len(value)}B>"
+    if isinstance(value, (list, tuple)):
+        return [dp_dump_any(entry, seen) for entry in value]
+    if isinstance(value, (set, frozenset)):
+        return [dp_dump_any(entry, seen) for entry in value]
+    if isinstance(value, dict):
+        return {str(key): dp_dump_any(entry, seen) for key, entry in value.items()}
+    if isinstance(value, (bool, int, float, str)):
+        return value
+    return f"<unsupported {type(value).__name__}>"
+
+
+def dp_dump_enum(value: Any, dump_name) -> Any:
+    return "<absent>" if value is None else dump_name(int(value))

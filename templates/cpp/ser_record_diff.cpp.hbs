@@ -1,0 +1,21 @@
+// Gate only: the field-by-field comparison of {{record.recordName}}.
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "dp_gate_diff.hpp"
+
+namespace {{namespaceName}} {
+
+std::string DpDiff(const {{record.qualifiedType}}& a, const {{record.qualifiedType}}& b) {
+    (void)a;
+    (void)b;
+{{{record.diffBody}}}
+    return std::string();
+}
+
+}  // namespace {{namespaceName}}

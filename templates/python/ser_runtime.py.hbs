@@ -1,0 +1,3012 @@
+import enum
+import math
+import re
+import struct
+
+
+class DpType:
+    Stop = 0
+    Bool = 2
+    Byte = 3
+    SByte = 4
+    Int16 = 5
+    UInt16 = 6
+    Int32 = 7
+    UInt32 = 8
+    Int64 = 9
+    UInt64 = 10
+    Float = 11
+    Double = 12
+    String = 13
+    Binary = 14
+    Struct = 15
+    List = 16
+    Set = 17
+    Map = 18
+
+
+DP_FORMATS = ({{#each formats}}'{{this}}', {{/each}})
+
+DP_MAX_LENGTH = 10 * 1024 * 1024
+DP_MAX_COUNT = 1000000
+DP_MAX_DEPTH = 64
+
+_DP_MAGIC_0 = 0x44
+_DP_MAGIC_1 = 0x50
+_DP_VERSION = 0x03
+_DP_FORMAT_PACK = 2
+
+_MASK32 = 0xFFFFFFFF
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+
+
+class {{errorType}}(Exception):
+    """The one error type of the serializer: truncated input, type mismatch, limit, invalid utf-8."""
+
+    def __init__(self, message):
+        super().__init__("[deukpack] " + message)
+
+
+def _fail(message):
+    raise {{errorType}}(message)
+
+
+class DpFieldTable:
+    """(id, name) constants of one record. Text formats use it for name <-> id only."""
+
+    __slots__ = ("entries", "names", "ids_by_name", "columns_by_id")
+
+    def __init__(self, entries):
+        self.entries = tuple(entries)
+        self.names = tuple(name for _, name in self.entries)
+        self.ids_by_name = dict((name, field_id) for field_id, name in self.entries)
+        self.columns_by_id = dict((entry[0], column) for column, entry in enumerate(self.entries))
+
+
+def _utf8_encode(text):
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        _fail("string is not encodable as utf-8")
+
+
+def _utf8_decode(data):
+    try:
+        return bytes(data).decode("utf-8")
+    except UnicodeDecodeError:
+        _fail("invalid utf-8 payload")
+
+
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_B64_INDEX = dict((ch, index) for index, ch in enumerate(_B64))
+
+
+def _base64_encode(data):
+    out = []
+    size = len(data)
+    for i in range(0, size, 3):
+        a = data[i]
+        b = data[i + 1] if i + 1 < size else 0
+        c = data[i + 2] if i + 2 < size else 0
+        out.append(_B64[a >> 2])
+        out.append(_B64[((a & 3) << 4) | (b >> 4)])
+        out.append(_B64[((b & 15) << 2) | (c >> 6)] if i + 1 < size else "=")
+        out.append(_B64[c & 63] if i + 2 < size else "=")
+    return "".join(out)
+
+
+def _base64_decode(text):
+    size = len(text)
+    if size % 4 != 0:
+        _fail("base64 length is not a multiple of 4")
+    pad = 2 if text.endswith("==") else 1 if text.endswith("=") else 0
+    total = (size // 4) * 3 - pad
+    out = bytearray()
+    for i in range(0, size, 4):
+        chunk = 0
+        last = i + 4 >= size
+        for j in range(4):
+            ch = text[i + j]
+            if ch == "=" and last and j >= 4 - pad:
+                value = 0
+            else:
+                value = _B64_INDEX.get(ch, -1)
+            if value < 0:
+                _fail("invalid base64 character")
+            chunk = (chunk << 6) | value
+        out.append((chunk >> 16) & 255)
+        out.append((chunk >> 8) & 255)
+        out.append(chunk & 255)
+    return bytes(out[:total])
+
+
+def _fround(value):
+    value = float(value)
+    try:
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
+def _int_in(value, low, high, label):
+    if not isinstance(value, int):
+        _fail(label + " value expected, got " + type(value).__name__)
+    if value < low or value > high:
+        _fail("integer " + str(value) + " is out of the " + label + " range")
+    return int(value)
+
+
+def _as_i8(value):
+    return _int_in(value, -128, 127, "int8")
+
+
+def _as_u8(value):
+    return _int_in(value, 0, 255, "uint8")
+
+
+def _as_i16(value):
+    return _int_in(value, -32768, 32767, "int16")
+
+
+def _as_u16(value):
+    return _int_in(value, 0, 65535, "uint16")
+
+
+def _as_i32(value):
+    return _int_in(value, -2147483648, 2147483647, "int32")
+
+
+def _as_u32(value):
+    return _int_in(value, 0, 4294967295, "uint32")
+
+
+def _as_i64(value):
+    return _int_in(value, -9223372036854775808, 9223372036854775807, "int64")
+
+
+def _as_u64(value):
+    return _int_in(value, 0, 18446744073709551615, "uint64")
+
+
+def _signed(value, bits):
+    sign = 1 << (bits - 1)
+    return (value & (sign - 1)) - (value & sign)
+
+
+# -- sink / source -------------------------------------------------------
+#
+# sink   = any binary file-like object with write(data)
+# source = any binary file-like object with read(max_bytes)
+# The two classes below are the file binding of that stream contract.
+
+
+class DpFileSink:
+    def __init__(self, path, append=False):
+        self._file = open(path, "ab" if append else "wb")
+
+    def write(self, chunk):
+        self._file.write(chunk)
+
+    def close(self):
+        self._file.close()
+
+
+class DpFileSource:
+    def __init__(self, path):
+        self._file = open(path, "rb")
+
+    def read(self, max_bytes):
+        return self._file.read(max_bytes)
+
+    def close(self):
+        self._file.close()
+
+
+class DpOutput:
+    """Byte buffer with an optional sink. A finished top-level record is flushed to the sink."""
+
+    def __init__(self, sink=None):
+        self._buf = bytearray()
+        self._sink = sink
+
+    def byte(self, value):
+        self._buf.append(value & 255)
+
+    def raw(self, data):
+        self._buf += data
+
+    def text(self, value):
+        self._buf += _utf8_encode(value)
+
+    def u16(self, value, little):
+        self._buf += struct.pack("<H" if little else ">H", value & 0xFFFF)
+
+    def u32(self, value, little):
+        self._buf += struct.pack("<I" if little else ">I", value & _MASK32)
+
+    def u64(self, value, little):
+        self._buf += struct.pack("<Q" if little else ">Q", value & _MASK64)
+
+    def f32(self, value, little):
+        self._buf += struct.pack("<f" if little else ">f", _fround(value))
+
+    def f64(self, value, little):
+        self._buf += struct.pack("<d" if little else ">d", float(value))
+
+    def varint(self, value):
+        if 0 <= value < 0x80:
+            self._buf.append(value)
+            return
+        rest = value & _MASK32
+        while rest >= 0x80:
+            self._buf.append((rest & 0x7F) | 0x80)
+            rest >>= 7
+        self._buf.append(rest)
+
+    def varint64(self, value):
+        rest = value & _MASK64
+        while rest >= 0x80:
+            self._buf.append((rest & 0x7F) | 0x80)
+            rest >>= 7
+        self._buf.append(rest)
+
+    def flush(self):
+        if self._sink is None:
+            return
+        if len(self._buf) > 0:
+            self._sink.write(bytes(self._buf))
+        self._buf = bytearray()
+
+    def to_bytes(self):
+        return bytes(self._buf)
+
+
+_REFILL_CHUNK = 65536
+
+
+class DpInput:
+    """Byte buffer with an optional source. Only the missing part is pulled from the source."""
+
+    def __init__(self, data):
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            self._buf = bytes(data)
+            self._source = None
+        else:
+            self._buf = b""
+            self._source = data
+        self._pos = 0
+        self._base = 0
+
+    def ensure(self, count):
+        while len(self._buf) - self._pos < count:
+            if self._source is None:
+                return False
+            chunk = self._source.read(max(_REFILL_CHUNK, count))
+            if not chunk:
+                return False
+            self._buf = self._buf[self._pos:] + bytes(chunk)
+            self._base += self._pos
+            self._pos = 0
+        return True
+
+    def offset(self):
+        # bytes consumed since the start of the input
+        return self._base + self._pos
+
+    def need(self, count):
+        if not self.ensure(count):
+            _fail("unexpected end of input, " + str(count) + " more byte(s) required")
+
+    def at_end(self):
+        return not self.ensure(1)
+
+    def byte(self):
+        pos = self._pos
+        if pos >= len(self._buf):
+            self.need(1)
+            pos = self._pos
+        self._pos = pos + 1
+        return self._buf[pos]
+
+    def peek_at(self, offset):
+        if not self.ensure(offset + 1):
+            return -1
+        return self._buf[self._pos + offset]
+
+    def advance(self, count):
+        self.need(count)
+        self._pos += count
+
+    def take(self, count):
+        if count < 0 or count > DP_MAX_LENGTH:
+            _fail("length " + str(count) + " exceeds limit " + str(DP_MAX_LENGTH))
+        if len(self._buf) - self._pos < count:
+            self.need(count)
+        piece = self._buf[self._pos:self._pos + count]
+        self._pos += count
+        return piece
+
+    def _fixed(self, code, size):
+        if len(self._buf) - self._pos < size:
+            self.need(size)
+        value = struct.unpack_from(code, self._buf, self._pos)[0]
+        self._pos += size
+        return value
+
+    def u16(self, little):
+        return self._fixed("<H" if little else ">H", 2)
+
+    def u32(self, little):
+        return self._fixed("<I" if little else ">I", 4)
+
+    def u64(self, little):
+        return self._fixed("<Q" if little else ">Q", 8)
+
+    def f32(self, little):
+        return self._fixed("<f" if little else ">f", 4)
+
+    def f64(self, little):
+        return self._fixed("<d" if little else ">d", 8)
+
+    def varint(self):
+        # one byte is the common case: field ids, short lengths, small counts
+        buf = self._buf
+        pos = self._pos
+        if pos < len(buf) and buf[pos] < 0x80:
+            self._pos = pos + 1
+            return buf[pos]
+        result = 0
+        for shift in range(0, 35, 7):
+            b = self.byte()
+            result |= (b & 0x7F) << shift
+            if (b & 0x80) == 0:
+                if result > _MASK32:
+                    _fail("varint exceeds 32 bits")
+                return result
+        _fail("varint exceeds 5 bytes")
+
+    def varint64(self):
+        result = 0
+        for shift in range(0, 70, 7):
+            b = self.byte()
+            result |= (b & 0x7F) << shift
+            if (b & 0x80) == 0:
+                return result & _MASK64
+        _fail("varint exceeds 10 bytes")
+
+
+# Writer operation set (every format implements all of it):
+#   struct_begin(fields) / struct_end()
+#   field_begin(field_id, name, wire_type) / field_end()
+#   bool i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 string binary
+#   list_begin(element_type, count) / list_end()
+#   set_begin(element_type, count) / set_end()
+#   map_begin(key_type, value_type, count) / map_end()
+#
+# Reader operation set:
+#   at_end()
+#   struct_begin(fields) / struct_end()
+#   field_begin() -> field id, 0 = end / field_end()
+#   expect(wire_type) / skip()
+#   absent_is_zero: True when the format drops zero values from the wire, so an absent required field
+#   reads as zero
+#   scalars and collections mirror the writer; *_begin returns the count
+
+
+def _check_count(count):
+    if count < 0 or count > DP_MAX_COUNT:
+        _fail("element count " + str(count) + " exceeds limit " + str(DP_MAX_COUNT))
+    return count
+
+
+def _check_depth(depth):
+    if depth > DP_MAX_DEPTH:
+        _fail("nesting exceeds " + str(DP_MAX_DEPTH))
+
+
+def _type_mismatch(expected, actual):
+    _fail("wire type " + str(actual) + " does not match schema type " + str(expected))
+
+
+def _check_length(length):
+    if length > DP_MAX_LENGTH:
+        _fail("length " + str(length) + " exceeds limit " + str(DP_MAX_LENGTH))
+    return length
+
+
+# -- dppack --------------------------------------------------------------
+
+
+class DpPackWriter:
+    drops_zero = False
+
+    def unpacked(self):
+        pass
+
+    def __init__(self, out):
+        self._out = out
+        self._depth = 0
+
+    def struct_begin(self, fields):
+        if self._depth == 0:
+            self._out.byte(_DP_MAGIC_0)
+            self._out.byte(_DP_MAGIC_1)
+            self._out.byte(_DP_VERSION)
+            self._out.byte(_DP_FORMAT_PACK)
+        self._depth += 1
+        _check_depth(self._depth)
+
+    def struct_end(self):
+        self._out.byte(DpType.Stop)
+        self._depth -= 1
+        if self._depth == 0:
+            self._out.flush()
+
+    def field_begin(self, field_id, name, wire_type):
+        self._out.byte(wire_type)
+        self._out.varint(field_id)
+
+    def field_end(self):
+        pass
+
+    def bool(self, value):
+        self._out.byte(1 if value else 0)
+
+    def i8(self, value):
+        self._out.byte(_as_i8(value))
+
+    def u8(self, value):
+        self._out.byte(_as_u8(value))
+
+    def i16(self, value):
+        self._out.u16(_as_i16(value), True)
+
+    def u16(self, value):
+        self._out.u16(_as_u16(value), True)
+
+    def i32(self, value):
+        self._out.u32(_as_i32(value), True)
+
+    def u32(self, value):
+        self._out.u32(_as_u32(value), True)
+
+    def i64(self, value):
+        self._out.u64(_as_i64(value), True)
+
+    def u64(self, value):
+        self._out.u64(_as_u64(value), True)
+
+    def f32(self, value):
+        self._out.f32(value, True)
+
+    def f64(self, value):
+        self._out.f64(value, True)
+
+    def string(self, value):
+        self.binary(_utf8_encode(value))
+
+    def binary(self, value):
+        self._out.varint(len(value))
+        self._out.raw(value)
+
+    def list_begin(self, element_type, count):
+        self._out.byte(element_type)
+        self._out.varint(count)
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type, count):
+        self.list_begin(element_type, count)
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type, count):
+        self._out.byte(key_type)
+        self._out.byte(value_type)
+        self._out.varint(count)
+
+    def map_end(self):
+        pass
+
+
+class DpPackReader:
+    absent_is_zero = False
+
+    def __init__(self, source):
+        self._in = source
+        self._depth = 0
+        self._last_type = 0
+
+    def at_end(self):
+        return self._in.at_end()
+
+    def struct_begin(self, fields):
+        if self._depth == 0:
+            if self._in.byte() != _DP_MAGIC_0 or self._in.byte() != _DP_MAGIC_1:
+                _fail("dppack magic missing")
+            version = self._in.byte()
+            if version != _DP_VERSION:
+                _fail("unsupported dppack version " + str(version))
+            envelope = self._in.byte()
+            if envelope != _DP_FORMAT_PACK:
+                _fail("envelope format " + str(envelope) + " is not dppack")
+        self._depth += 1
+        _check_depth(self._depth)
+
+    def struct_end(self):
+        self._depth -= 1
+
+    def field_begin(self):
+        wire_type = self._in.byte()
+        if wire_type == DpType.Stop:
+            return 0
+        self._last_type = wire_type
+        field_id = self._in.varint()
+        if field_id == 0:
+            _fail("field id 0 is reserved")
+        return field_id
+
+    def field_end(self):
+        pass
+
+    def expect(self, wire_type):
+        if self._last_type != wire_type:
+            _type_mismatch(wire_type, self._last_type)
+
+    def skip(self):
+        self._skip_value(self._last_type, self._depth)
+
+    def _skip_value(self, wire_type, depth):
+        _check_depth(depth)
+        if wire_type in (DpType.Bool, DpType.Byte, DpType.SByte):
+            self._in.advance(1)
+        elif wire_type in (DpType.Int16, DpType.UInt16):
+            self._in.advance(2)
+        elif wire_type in (DpType.Int32, DpType.UInt32, DpType.Float):
+            self._in.advance(4)
+        elif wire_type in (DpType.Int64, DpType.UInt64, DpType.Double):
+            self._in.advance(8)
+        elif wire_type in (DpType.String, DpType.Binary):
+            self._in.advance(_check_length(self._in.varint()))
+        elif wire_type == DpType.Struct:
+            while True:
+                inner = self._in.byte()
+                if inner == DpType.Stop:
+                    return
+                self._in.varint()
+                self._skip_value(inner, depth + 1)
+        elif wire_type in (DpType.List, DpType.Set):
+            element = self._in.byte()
+            count = _check_count(self._in.varint())
+            for _ in range(count):
+                self._skip_value(element, depth + 1)
+        elif wire_type == DpType.Map:
+            key = self._in.byte()
+            value = self._in.byte()
+            count = _check_count(self._in.varint())
+            for _ in range(count):
+                self._skip_value(key, depth + 1)
+                self._skip_value(value, depth + 1)
+        else:
+            _fail("unknown dppack wire type " + str(wire_type))
+
+    def bool(self):
+        value = self._in.byte()
+        if value > 1:
+            _fail("bool byte " + str(value) + " is neither 0 nor 1")
+        return value == 1
+
+    def i8(self):
+        return _signed(self._in.byte(), 8)
+
+    def u8(self):
+        return self._in.byte()
+
+    def i16(self):
+        return _signed(self._in.u16(True), 16)
+
+    def u16(self):
+        return self._in.u16(True)
+
+    def i32(self):
+        return _signed(self._in.u32(True), 32)
+
+    def u32(self):
+        return self._in.u32(True)
+
+    def i64(self):
+        return _signed(self._in.u64(True), 64)
+
+    def u64(self):
+        return self._in.u64(True)
+
+    def f32(self):
+        return self._in.f32(True)
+
+    def f64(self):
+        return self._in.f64(True)
+
+    def string(self):
+        return _utf8_decode(self.binary())
+
+    def binary(self):
+        return self._in.take(_check_length(self._in.varint()))
+
+    def list_begin(self, element_type):
+        actual = self._in.byte()
+        if actual != element_type:
+            _type_mismatch(element_type, actual)
+        return _check_count(self._in.varint())
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type):
+        return self.list_begin(element_type)
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type):
+        key = self._in.byte()
+        value = self._in.byte()
+        if key != key_type:
+            _type_mismatch(key_type, key)
+        if value != value_type:
+            _type_mismatch(value_type, value)
+        return _check_count(self._in.varint())
+
+    def map_end(self):
+        pass
+
+
+# -- xtbinary (Apache Thrift TBinaryProtocol, struct serialization) -------
+
+_TT_BOOL = 2
+_TT_BYTE = 3
+_TT_DOUBLE = 4
+_TT_I16 = 6
+_TT_I32 = 8
+_TT_I64 = 10
+_TT_STRING = 11
+_TT_STRUCT = 12
+_TT_MAP = 13
+_TT_SET = 14
+_TT_LIST = 15
+
+_THRIFT_TYPES = {
+    DpType.Bool: _TT_BOOL,
+    DpType.Byte: _TT_BYTE,
+    DpType.SByte: _TT_BYTE,
+    DpType.Int16: _TT_I16,
+    DpType.UInt16: _TT_I16,
+    DpType.Int32: _TT_I32,
+    DpType.UInt32: _TT_I32,
+    DpType.Int64: _TT_I64,
+    DpType.UInt64: _TT_I64,
+    DpType.Float: _TT_DOUBLE,
+    DpType.Double: _TT_DOUBLE,
+    DpType.String: _TT_STRING,
+    DpType.Binary: _TT_STRING,
+    DpType.Struct: _TT_STRUCT,
+    DpType.Map: _TT_MAP,
+    DpType.Set: _TT_SET,
+    DpType.List: _TT_LIST,
+}
+
+
+def _thrift_type(wire_type):
+    mapped = _THRIFT_TYPES.get(wire_type)
+    if mapped is None:
+        _fail("schema type " + str(wire_type) + " has no thrift type")
+    return mapped
+
+
+class XtBinaryWriter:
+    drops_zero = False
+
+    def unpacked(self):
+        pass
+
+    def __init__(self, out):
+        self._out = out
+        self._depth = 0
+
+    def struct_begin(self, fields):
+        self._depth += 1
+        _check_depth(self._depth)
+
+    def struct_end(self):
+        self._out.byte(0)
+        self._depth -= 1
+        if self._depth == 0:
+            self._out.flush()
+
+    def field_begin(self, field_id, name, wire_type):
+        if field_id > 32767:
+            _fail("field id " + str(field_id) + " exceeds the thrift i16 range")
+        self._out.byte(_thrift_type(wire_type))
+        self._out.u16(field_id, False)
+
+    def field_end(self):
+        pass
+
+    def bool(self, value):
+        self._out.byte(1 if value else 0)
+
+    def i8(self, value):
+        self._out.byte(_as_i8(value))
+
+    def u8(self, value):
+        self._out.byte(_as_u8(value))
+
+    def i16(self, value):
+        self._out.u16(_as_i16(value), False)
+
+    def u16(self, value):
+        self._out.u16(_as_u16(value), False)
+
+    def i32(self, value):
+        self._out.u32(_as_i32(value), False)
+
+    def u32(self, value):
+        self._out.u32(_as_u32(value), False)
+
+    def i64(self, value):
+        self._out.u64(_as_i64(value), False)
+
+    def u64(self, value):
+        self._out.u64(_as_u64(value), False)
+
+    def f32(self, value):
+        self._out.f64(value, False)
+
+    def f64(self, value):
+        self._out.f64(value, False)
+
+    def string(self, value):
+        self.binary(_utf8_encode(value))
+
+    def binary(self, value):
+        self._out.u32(len(value), False)
+        self._out.raw(value)
+
+    def list_begin(self, element_type, count):
+        self._out.byte(_thrift_type(element_type))
+        self._out.u32(count, False)
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type, count):
+        self.list_begin(element_type, count)
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type, count):
+        self._out.byte(_thrift_type(key_type))
+        self._out.byte(_thrift_type(value_type))
+        self._out.u32(count, False)
+
+    def map_end(self):
+        pass
+
+
+class XtBinaryReader:
+    absent_is_zero = False
+
+    def __init__(self, source):
+        self._in = source
+        self._depth = 0
+        self._last_type = 0
+
+    def at_end(self):
+        return self._in.at_end()
+
+    def struct_begin(self, fields):
+        self._depth += 1
+        _check_depth(self._depth)
+
+    def struct_end(self):
+        self._depth -= 1
+
+    def field_begin(self):
+        wire_type = self._in.byte()
+        if wire_type == 0:
+            return 0
+        self._last_type = wire_type
+        field_id = _signed(self._in.u16(False), 16)
+        if field_id <= 0:
+            _fail("field id " + str(field_id) + " is not positive")
+        return field_id
+
+    def field_end(self):
+        pass
+
+    def expect(self, wire_type):
+        wanted = _thrift_type(wire_type)
+        if self._last_type != wanted:
+            _type_mismatch(wanted, self._last_type)
+
+    def skip(self):
+        self._skip_value(self._last_type, self._depth)
+
+    def _count(self):
+        raw = self._in.u32(False)
+        return _check_count(-1 if raw > 0x7FFFFFFF else raw)
+
+    def _length(self):
+        return _check_length(self._in.u32(False))
+
+    def _skip_value(self, thrift_type, depth):
+        _check_depth(depth)
+        if thrift_type in (_TT_BOOL, _TT_BYTE):
+            self._in.advance(1)
+        elif thrift_type == _TT_I16:
+            self._in.advance(2)
+        elif thrift_type == _TT_I32:
+            self._in.advance(4)
+        elif thrift_type in (_TT_I64, _TT_DOUBLE):
+            self._in.advance(8)
+        elif thrift_type == _TT_STRING:
+            self._in.advance(self._length())
+        elif thrift_type == _TT_STRUCT:
+            while True:
+                inner = self._in.byte()
+                if inner == 0:
+                    return
+                self._in.advance(2)
+                self._skip_value(inner, depth + 1)
+        elif thrift_type in (_TT_LIST, _TT_SET):
+            element = self._in.byte()
+            count = self._count()
+            for _ in range(count):
+                self._skip_value(element, depth + 1)
+        elif thrift_type == _TT_MAP:
+            key = self._in.byte()
+            value = self._in.byte()
+            count = self._count()
+            for _ in range(count):
+                self._skip_value(key, depth + 1)
+                self._skip_value(value, depth + 1)
+        else:
+            _fail("unknown thrift type " + str(thrift_type))
+
+    def bool(self):
+        return self._in.byte() != 0
+
+    def i8(self):
+        return _signed(self._in.byte(), 8)
+
+    def u8(self):
+        return self._in.byte()
+
+    def i16(self):
+        return _signed(self._in.u16(False), 16)
+
+    def u16(self):
+        return self._in.u16(False)
+
+    def i32(self):
+        return _signed(self._in.u32(False), 32)
+
+    def u32(self):
+        return self._in.u32(False)
+
+    def i64(self):
+        return _signed(self._in.u64(False), 64)
+
+    def u64(self):
+        return self._in.u64(False)
+
+    def f32(self):
+        return _fround(self._in.f64(False))
+
+    def f64(self):
+        return self._in.f64(False)
+
+    def string(self):
+        return _utf8_decode(self.binary())
+
+    def binary(self):
+        return self._in.take(self._length())
+
+    def list_begin(self, element_type):
+        actual = self._in.byte()
+        wanted = _thrift_type(element_type)
+        if actual != wanted:
+            _type_mismatch(wanted, actual)
+        return self._count()
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type):
+        return self.list_begin(element_type)
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type):
+        key = self._in.byte()
+        value = self._in.byte()
+        count = self._count()
+        if count > 0:
+            if key != _thrift_type(key_type):
+                _type_mismatch(_thrift_type(key_type), key)
+            if value != _thrift_type(value_type):
+                _type_mismatch(_thrift_type(value_type), value)
+        return count
+
+    def map_end(self):
+        pass
+
+
+# -- xtcompact (Apache Thrift TCompactProtocol, struct serialization) -----
+
+_CT_TRUE = 1
+_CT_FALSE = 2
+_CT_BYTE = 3
+_CT_I16 = 4
+_CT_I32 = 5
+_CT_I64 = 6
+_CT_DOUBLE = 7
+_CT_BINARY = 8
+_CT_LIST = 9
+_CT_SET = 10
+_CT_MAP = 11
+_CT_STRUCT = 12
+
+_COMPACT_TYPES = {
+    DpType.Bool: _CT_TRUE,
+    DpType.Byte: _CT_BYTE,
+    DpType.SByte: _CT_BYTE,
+    DpType.Int16: _CT_I16,
+    DpType.UInt16: _CT_I16,
+    DpType.Int32: _CT_I32,
+    DpType.UInt32: _CT_I32,
+    DpType.Int64: _CT_I64,
+    DpType.UInt64: _CT_I64,
+    DpType.Float: _CT_DOUBLE,
+    DpType.Double: _CT_DOUBLE,
+    DpType.String: _CT_BINARY,
+    DpType.Binary: _CT_BINARY,
+    DpType.Struct: _CT_STRUCT,
+    DpType.Map: _CT_MAP,
+    DpType.Set: _CT_SET,
+    DpType.List: _CT_LIST,
+}
+
+
+def _compact_type(wire_type):
+    mapped = _COMPACT_TYPES.get(wire_type)
+    if mapped is None:
+        _fail("schema type " + str(wire_type) + " has no thrift compact type")
+    return mapped
+
+
+def _zigzag32(value):
+    signed = _signed(value, 32)
+    return ((signed << 1) ^ (signed >> 31)) & _MASK32
+
+
+def _unzigzag32(value):
+    return (value >> 1) ^ -(value & 1)
+
+
+def _zigzag64(value):
+    signed = _signed(value, 64)
+    return ((signed << 1) ^ (signed >> 63)) & _MASK64
+
+
+def _unzigzag64(value):
+    return (value >> 1) ^ -(value & 1)
+
+
+def _bool_as_true(compact_type):
+    return _CT_TRUE if compact_type == _CT_FALSE else compact_type
+
+
+class XtCompactWriter:
+    drops_zero = False
+
+    def unpacked(self):
+        pass
+
+    def __init__(self, out):
+        self._out = out
+        self._depth = 0
+        self._last_id = 0
+        self._last_ids = []
+        self._pending_bool_id = -1
+
+    def struct_begin(self, fields):
+        self._depth += 1
+        _check_depth(self._depth)
+        self._last_ids.append(self._last_id)
+        self._last_id = 0
+
+    def struct_end(self):
+        self._out.byte(0)
+        self._last_id = self._last_ids.pop()
+        self._depth -= 1
+        if self._depth == 0:
+            self._out.flush()
+
+    def _header(self, field_id, compact_type):
+        delta = field_id - self._last_id
+        if 0 < delta <= 15:
+            self._out.byte((delta << 4) | compact_type)
+        else:
+            self._out.byte(compact_type)
+            self._out.varint(_zigzag32(field_id))
+        self._last_id = field_id
+
+    def field_begin(self, field_id, name, wire_type):
+        if field_id > 32767:
+            _fail("field id " + str(field_id) + " exceeds the thrift i16 range")
+        if wire_type == DpType.Bool:
+            self._pending_bool_id = field_id
+            return
+        self._header(field_id, _compact_type(wire_type))
+
+    def field_end(self):
+        pass
+
+    def bool(self, value):
+        if self._pending_bool_id >= 0:
+            self._header(self._pending_bool_id, _CT_TRUE if value else _CT_FALSE)
+            self._pending_bool_id = -1
+            return
+        self._out.byte(_CT_TRUE if value else _CT_FALSE)
+
+    def i8(self, value):
+        self._out.byte(_as_i8(value))
+
+    def u8(self, value):
+        self._out.byte(_as_u8(value))
+
+    def i16(self, value):
+        self._out.varint(_zigzag32(_as_i16(value)))
+
+    def u16(self, value):
+        self._out.varint(_zigzag32(_signed(_as_u16(value), 16)))
+
+    def i32(self, value):
+        self._out.varint(_zigzag32(_as_i32(value)))
+
+    def u32(self, value):
+        self._out.varint(_zigzag32(_as_u32(value)))
+
+    def i64(self, value):
+        self._out.varint64(_zigzag64(_as_i64(value)))
+
+    def u64(self, value):
+        self._out.varint64(_zigzag64(_as_u64(value)))
+
+    def f32(self, value):
+        self._out.f64(value, True)
+
+    def f64(self, value):
+        self._out.f64(value, True)
+
+    def string(self, value):
+        self.binary(_utf8_encode(value))
+
+    def binary(self, value):
+        self._out.varint(len(value))
+        self._out.raw(value)
+
+    def list_begin(self, element_type, count):
+        compact_type = _compact_type(element_type)
+        if count < 15:
+            self._out.byte((count << 4) | compact_type)
+        else:
+            self._out.byte(0xF0 | compact_type)
+            self._out.varint(count)
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type, count):
+        self.list_begin(element_type, count)
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type, count):
+        if count == 0:
+            self._out.byte(0)
+            return
+        self._out.varint(count)
+        self._out.byte((_compact_type(key_type) << 4) | _compact_type(value_type))
+
+    def map_end(self):
+        pass
+
+
+class XtCompactReader:
+    absent_is_zero = False
+
+    def __init__(self, source):
+        self._in = source
+        self._depth = 0
+        self._last_id = 0
+        self._last_ids = []
+        self._last_type = 0
+        self._pending_bool = -1
+
+    def at_end(self):
+        return self._in.at_end()
+
+    def struct_begin(self, fields):
+        self._depth += 1
+        _check_depth(self._depth)
+        self._last_ids.append(self._last_id)
+        self._last_id = 0
+
+    def struct_end(self):
+        self._last_id = self._last_ids.pop()
+        self._depth -= 1
+
+    def field_begin(self):
+        head = self._in.byte()
+        if head == 0:
+            return 0
+        compact_type = head & 15
+        delta = head >> 4
+        field_id = _unzigzag32(self._in.varint()) if delta == 0 else self._last_id + delta
+        if field_id <= 0:
+            _fail("field id " + str(field_id) + " is not positive")
+        self._last_id = field_id
+        self._last_type = compact_type
+        self._pending_bool = 1 if compact_type == _CT_TRUE else 0 if compact_type == _CT_FALSE else -1
+        return field_id
+
+    def field_end(self):
+        self._pending_bool = -1
+
+    def expect(self, wire_type):
+        wanted = _compact_type(wire_type)
+        if _bool_as_true(self._last_type) != wanted:
+            _type_mismatch(wanted, self._last_type)
+
+    def skip(self):
+        if self._last_type == _CT_TRUE or self._last_type == _CT_FALSE:
+            return
+        self._skip_value(self._last_type, self._depth)
+
+    def _length(self):
+        return _check_length(self._in.varint())
+
+    def _skip_value(self, compact_type, depth):
+        _check_depth(depth)
+        if compact_type in (_CT_TRUE, _CT_FALSE, _CT_BYTE):
+            self._in.advance(1)
+        elif compact_type in (_CT_I16, _CT_I32, _CT_I64):
+            self._in.varint64()
+        elif compact_type == _CT_DOUBLE:
+            self._in.advance(8)
+        elif compact_type == _CT_BINARY:
+            self._in.advance(self._length())
+        elif compact_type == _CT_STRUCT:
+            while True:
+                head = self._in.byte()
+                if head == 0:
+                    return
+                inner = head & 15
+                if (head >> 4) == 0:
+                    self._in.varint()
+                if inner != _CT_TRUE and inner != _CT_FALSE:
+                    self._skip_value(inner, depth + 1)
+        elif compact_type in (_CT_LIST, _CT_SET):
+            head = self._in.byte()
+            count = head >> 4
+            if count == 15:
+                count = self._in.varint()
+            _check_count(count)
+            for _ in range(count):
+                self._skip_value(head & 15, depth + 1)
+        elif compact_type == _CT_MAP:
+            count = _check_count(self._in.varint())
+            if count == 0:
+                return
+            types = self._in.byte()
+            for _ in range(count):
+                self._skip_value(types >> 4, depth + 1)
+                self._skip_value(types & 15, depth + 1)
+        else:
+            _fail("unknown thrift compact type " + str(compact_type))
+
+    def bool(self):
+        if self._pending_bool >= 0:
+            value = self._pending_bool == 1
+            self._pending_bool = -1
+            return value
+        return self._in.byte() == _CT_TRUE
+
+    def i8(self):
+        return _signed(self._in.byte(), 8)
+
+    def u8(self):
+        return self._in.byte()
+
+    def i16(self):
+        return _unzigzag32(self._in.varint())
+
+    def u16(self):
+        return _unzigzag32(self._in.varint()) & 0xFFFF
+
+    def i32(self):
+        return _unzigzag32(self._in.varint())
+
+    def u32(self):
+        return _unzigzag32(self._in.varint()) & _MASK32
+
+    def i64(self):
+        return _unzigzag64(self._in.varint64())
+
+    def u64(self):
+        return _unzigzag64(self._in.varint64()) & _MASK64
+
+    def f32(self):
+        return _fround(self._in.f64(True))
+
+    def f64(self):
+        return self._in.f64(True)
+
+    def string(self):
+        return _utf8_decode(self.binary())
+
+    def binary(self):
+        return self._in.take(self._length())
+
+    def list_begin(self, element_type):
+        head = self._in.byte()
+        count = head >> 4
+        if count == 15:
+            count = self._in.varint()
+        wanted = _compact_type(element_type)
+        if _bool_as_true(head & 15) != wanted:
+            _type_mismatch(wanted, head & 15)
+        return _check_count(count)
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type):
+        return self.list_begin(element_type)
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type):
+        count = _check_count(self._in.varint())
+        if count == 0:
+            return 0
+        types = self._in.byte()
+        if _bool_as_true(types >> 4) != _compact_type(key_type):
+            _type_mismatch(_compact_type(key_type), types >> 4)
+        if _bool_as_true(types & 15) != _compact_type(value_type):
+            _type_mismatch(_compact_type(value_type), types & 15)
+        return count
+
+    def map_end(self):
+        pass
+
+
+# -- text helpers --------------------------------------------------------
+
+_FLOAT_TEXT = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+_INT_TEXT = re.compile(r"-?(0|[1-9][0-9]*)")
+_MAX_INT_TEXT = 32
+
+
+def _float_text(value):
+    value = float(value)
+    if value != value:
+        return "NaN"
+    if value == math.inf:
+        return "Infinity"
+    if value == -math.inf:
+        return "-Infinity"
+    return repr(value)
+
+
+def _parse_float_text(text):
+    if text == "NaN":
+        return math.nan
+    if text == "Infinity":
+        return math.inf
+    if text == "-Infinity":
+        return -math.inf
+    if _FLOAT_TEXT.fullmatch(text) is None:
+        _fail('"' + text + '" is not a number')
+    return float(text)
+
+
+def _parse_int_text(text, low, high):
+    if len(text) > _MAX_INT_TEXT or _INT_TEXT.fullmatch(text) is None:
+        _fail('"' + text + '" is not an integer')
+    value = int(text)
+    if value < low or value > high:
+        _fail("integer " + text + " is out of range [" + str(low) + ", " + str(high) + "]")
+    return value
+
+
+def _parse_bool_text(text):
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    _fail('"' + text + '" is not a bool')
+
+
+_I8_MIN = -128
+_I8_MAX = 127
+_U8_MAX = 255
+_I16_MIN = -32768
+_I16_MAX = 32767
+_U16_MAX = 65535
+_I32_MIN = -2147483648
+_I32_MAX = 2147483647
+_U32_MAX = 4294967295
+_I64_MIN = -9223372036854775808
+_I64_MAX = 9223372036854775807
+_U64_MAX = 18446744073709551615
+
+# -- dpjson (RFC 8259) ---------------------------------------------------
+
+_JSON_TOP = 0
+_JSON_OBJECT = 1
+_JSON_ARRAY = 2
+_JSON_MAP = 3
+
+_HEX = "0123456789abcdef"
+
+
+def _json_quote(value):
+    out = ['"']
+    for ch in value:
+        code = ord(ch)
+        if code == 34:
+            out.append('\\"')
+        elif code == 92:
+            out.append("\\\\")
+        elif code == 10:
+            out.append("\\n")
+        elif code == 13:
+            out.append("\\r")
+        elif code == 9:
+            out.append("\\t")
+        elif code < 32:
+            out.append("\\u00" + _HEX[code >> 4] + _HEX[code & 15])
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _is_space(b):
+    return b == 32 or b == 9 or b == 10 or b == 13
+
+
+class DpJsonWriter:
+    drops_zero = False
+
+    def unpacked(self):
+        pass
+
+    def __init__(self, out):
+        self._out = out
+        self._frames = [[_JSON_TOP, 0]]
+
+    def _before(self):
+        frame = self._frames[-1]
+        if frame[0] == _JSON_ARRAY:
+            if frame[1] > 0:
+                self._out.byte(44)
+            frame[1] += 1
+            return False
+        if frame[0] == _JSON_MAP:
+            is_key = frame[1] % 2 == 0
+            if is_key and frame[1] > 0:
+                self._out.byte(44)
+            if not is_key:
+                self._out.byte(58)
+            frame[1] += 1
+            return is_key
+        return False
+
+    def _open(self, kind, bracket):
+        if self._before():
+            _fail("a json map key must be a scalar")
+        self._out.byte(bracket)
+        self._frames.append([kind, 0])
+        _check_depth(len(self._frames) - 1)
+
+    def _close(self, bracket):
+        self._out.byte(bracket)
+        self._frames.pop()
+        if len(self._frames) == 1:
+            self._out.byte(10)
+            self._out.flush()
+
+    def _bare(self, text):
+        if self._before():
+            self._out.text('"' + text + '"')
+        else:
+            self._out.text(text)
+
+    def _quoted(self, text):
+        self._before()
+        self._out.text(text)
+
+    def struct_begin(self, fields):
+        self._open(_JSON_OBJECT, 123)
+
+    def struct_end(self):
+        self._close(125)
+
+    def field_begin(self, field_id, name, wire_type):
+        frame = self._frames[-1]
+        if frame[1] > 0:
+            self._out.byte(44)
+        frame[1] += 1
+        self._out.text(_json_quote(name))
+        self._out.byte(58)
+
+    def field_end(self):
+        pass
+
+    def bool(self, value):
+        self._bare("true" if value else "false")
+
+    def i8(self, value):
+        self._bare(str(_as_i8(value)))
+
+    def u8(self, value):
+        self._bare(str(_as_u8(value)))
+
+    def i16(self, value):
+        self._bare(str(_as_i16(value)))
+
+    def u16(self, value):
+        self._bare(str(_as_u16(value)))
+
+    def i32(self, value):
+        self._bare(str(_as_i32(value)))
+
+    def u32(self, value):
+        self._bare(str(_as_u32(value)))
+
+    def i64(self, value):
+        self._quoted('"' + str(_as_i64(value)) + '"')
+
+    def u64(self, value):
+        self._quoted('"' + str(_as_u64(value)) + '"')
+
+    def f32(self, value):
+        self.f64(_fround(value))
+
+    def f64(self, value):
+        value = float(value)
+        if math.isfinite(value):
+            self._bare(_float_text(value))
+        else:
+            self._quoted('"' + _float_text(value) + '"')
+
+    def string(self, value):
+        self._quoted(_json_quote(value))
+
+    def binary(self, value):
+        self._quoted('"' + _base64_encode(value) + '"')
+
+    def list_begin(self, element_type, count):
+        self._open(_JSON_ARRAY, 91)
+
+    def list_end(self):
+        self._close(93)
+
+    def set_begin(self, element_type, count):
+        self._open(_JSON_ARRAY, 91)
+
+    def set_end(self):
+        self._close(93)
+
+    def map_begin(self, key_type, value_type, count):
+        self._open(_JSON_MAP, 123)
+
+    def map_end(self):
+        self._close(125)
+
+
+class DpJsonReader:
+    absent_is_zero = False
+
+    def __init__(self, source):
+        self._in = source
+        self._frames = [[_JSON_TOP, 0, None]]
+
+    def _ws(self):
+        while _is_space(self._in.peek_at(0)):
+            self._in.advance(1)
+
+    def _want(self, byte):
+        self._ws()
+        actual = self._in.byte()
+        if actual != byte:
+            _fail("json expected '" + chr(byte) + "' but found '" + chr(actual) + "'")
+
+    def at_end(self):
+        self._ws()
+        return self._in.at_end()
+
+    def _before(self):
+        frame = self._frames[-1]
+        if frame[0] == _JSON_ARRAY:
+            if frame[1] > 0:
+                self._want(44)
+            frame[1] += 1
+            return False
+        if frame[0] == _JSON_MAP:
+            is_key = frame[1] % 2 == 0
+            if is_key and frame[1] > 0:
+                self._want(44)
+            if not is_key:
+                self._want(58)
+            frame[1] += 1
+            return is_key
+        return False
+
+    def _hex4(self):
+        code = 0
+        for _ in range(4):
+            b = self._in.byte()
+            if 48 <= b <= 57:
+                digit = b - 48
+            elif 97 <= b <= 102:
+                digit = b - 87
+            elif 65 <= b <= 70:
+                digit = b - 55
+            else:
+                _fail("invalid json unicode escape")
+            code = code * 16 + digit
+        return code
+
+    def _string_token(self):
+        self._want(34)
+        data = bytearray()
+        while True:
+            b = self._in.byte()
+            if b == 34:
+                break
+            if b < 32:
+                _fail("unescaped control character in json string")
+            if b != 92:
+                data.append(b)
+            else:
+                escape = self._in.byte()
+                if escape == 34 or escape == 92 or escape == 47:
+                    data.append(escape)
+                elif escape == 98:
+                    data.append(8)
+                elif escape == 102:
+                    data.append(12)
+                elif escape == 110:
+                    data.append(10)
+                elif escape == 114:
+                    data.append(13)
+                elif escape == 116:
+                    data.append(9)
+                elif escape == 117:
+                    code = self._hex4()
+                    if 0xD800 <= code <= 0xDBFF:
+                        if self._in.byte() != 92 or self._in.byte() != 117:
+                            _fail("lone json surrogate")
+                        low = self._hex4()
+                        if low < 0xDC00 or low > 0xDFFF:
+                            _fail("invalid json surrogate pair")
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                    elif 0xDC00 <= code <= 0xDFFF:
+                        _fail("lone json surrogate")
+                    data += chr(code).encode("utf-8")
+                else:
+                    _fail("invalid json escape")
+            if len(data) > DP_MAX_LENGTH:
+                _fail("length exceeds limit " + str(DP_MAX_LENGTH))
+        return _utf8_decode(data)
+
+    def _bare_token(self):
+        self._ws()
+        chars = []
+        while True:
+            b = self._in.peek_at(0)
+            is_token_byte = (
+                (48 <= b <= 57) or (97 <= b <= 122) or (65 <= b <= 90) or b == 43 or b == 45 or b == 46
+            )
+            if not is_token_byte:
+                break
+            chars.append(chr(b))
+            self._in.advance(1)
+            if len(chars) > 64:
+                _fail("json token too long")
+        if len(chars) == 0:
+            _fail("json value expected")
+        return "".join(chars)
+
+    def _scalar_text(self):
+        is_key = self._before()
+        self._ws()
+        if is_key or self._in.peek_at(0) == 34:
+            return self._string_token()
+        return self._bare_token()
+
+    def _skip_value(self, depth):
+        _check_depth(depth)
+        self._ws()
+        b = self._in.peek_at(0)
+        if b == 34:
+            self._string_token()
+            return
+        if b == 123 or b == 91:
+            close = 125 if b == 123 else 93
+            self._in.advance(1)
+            self._ws()
+            if self._in.peek_at(0) == close:
+                self._in.advance(1)
+                return
+            while True:
+                if b == 123:
+                    self._string_token()
+                    self._want(58)
+                self._skip_value(depth + 1)
+                self._ws()
+                following = self._in.byte()
+                if following == close:
+                    return
+                if following != 44:
+                    _fail("json expected , or a closing bracket")
+        self._bare_token()
+
+    def _count_ahead(self, close):
+        offset = 0
+        while _is_space(self._in.peek_at(offset)):
+            offset += 1
+        if self._in.peek_at(offset) == close:
+            return 0
+        count = 1
+        depth = 0
+        while True:
+            b = self._in.peek_at(offset)
+            if b < 0:
+                _fail("unterminated json container")
+            offset += 1
+            if b == 34:
+                while True:
+                    c = self._in.peek_at(offset)
+                    if c < 0:
+                        _fail("unterminated json string")
+                    offset += 1
+                    if c == 92:
+                        offset += 1
+                    elif c == 34:
+                        break
+            elif b == 123 or b == 91:
+                depth += 1
+            elif b == 125 or b == 93:
+                if depth == 0:
+                    return _check_count(count)
+                depth -= 1
+            elif b == 44 and depth == 0:
+                count += 1
+
+    def _open(self, kind, bracket, ids):
+        if self._before():
+            _fail("a json map key must be a scalar")
+        self._want(bracket)
+        self._frames.append([kind, 0, ids])
+        _check_depth(len(self._frames) - 1)
+
+    def struct_begin(self, fields):
+        self._open(_JSON_OBJECT, 123, fields.ids_by_name)
+
+    def struct_end(self):
+        self._want(125)
+        self._frames.pop()
+
+    def field_begin(self):
+        frame = self._frames[-1]
+        while True:
+            self._ws()
+            if self._in.peek_at(0) == 125:
+                return 0
+            if frame[1] > 0:
+                self._want(44)
+            frame[1] += 1
+            name = self._string_token()
+            self._want(58)
+            field_id = frame[2].get(name)
+            self._ws()
+            if field_id is None:
+                self._skip_value(len(self._frames))
+            elif self._in.peek_at(0) == 110:
+                if self._bare_token() != "null":
+                    _fail("json value expected")
+            else:
+                return field_id
+
+    def field_end(self):
+        pass
+
+    def expect(self, wire_type):
+        pass
+
+    def skip(self):
+        self._skip_value(len(self._frames))
+
+    def bool(self):
+        return _parse_bool_text(self._scalar_text())
+
+    def i8(self):
+        return _parse_int_text(self._scalar_text(), _I8_MIN, _I8_MAX)
+
+    def u8(self):
+        return _parse_int_text(self._scalar_text(), 0, _U8_MAX)
+
+    def i16(self):
+        return _parse_int_text(self._scalar_text(), _I16_MIN, _I16_MAX)
+
+    def u16(self):
+        return _parse_int_text(self._scalar_text(), 0, _U16_MAX)
+
+    def i32(self):
+        return _parse_int_text(self._scalar_text(), _I32_MIN, _I32_MAX)
+
+    def u32(self):
+        return _parse_int_text(self._scalar_text(), 0, _U32_MAX)
+
+    def i64(self):
+        return _parse_int_text(self._scalar_text(), _I64_MIN, _I64_MAX)
+
+    def u64(self):
+        return _parse_int_text(self._scalar_text(), 0, _U64_MAX)
+
+    def f32(self):
+        return _fround(_parse_float_text(self._scalar_text()))
+
+    def f64(self):
+        return _parse_float_text(self._scalar_text())
+
+    def string(self):
+        self._before()
+        return self._string_token()
+
+    def binary(self):
+        self._before()
+        return _base64_decode(self._string_token())
+
+    def list_begin(self, element_type):
+        self._open(_JSON_ARRAY, 91, None)
+        return self._count_ahead(93)
+
+    def list_end(self):
+        self._want(93)
+        self._frames.pop()
+
+    def set_begin(self, element_type):
+        return self.list_begin(element_type)
+
+    def set_end(self):
+        self.list_end()
+
+    def map_begin(self, key_type, value_type):
+        self._open(_JSON_MAP, 123, None)
+        return self._count_ahead(125)
+
+    def map_end(self):
+        self._want(125)
+        self._frames.pop()
+
+
+# -- dpcsv (RFC 4180) ----------------------------------------------------
+
+
+def _csv_quote(value):
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _csv_header_cell(name):
+    if '"' in name or "," in name or "\r" in name or "\n" in name:
+        return _csv_quote(name)
+    return name
+
+
+def _csv_flat_only():
+    _fail("dpcsv carries flat records only: scalar and enum fields")
+
+
+class DpCsvWriter:
+    drops_zero = False
+
+    def unpacked(self):
+        pass
+
+    def __init__(self, out):
+        self._out = out
+        self._header_written = False
+        self._open = False
+        self._cells = []
+        self._columns = None
+        self._column = -1
+
+    def struct_begin(self, fields):
+        if self._open:
+            _csv_flat_only()
+        self._open = True
+        if not self._header_written:
+            self._out.text(",".join(_csv_header_cell(name) for name in fields.names) + "\r\n")
+            self._header_written = True
+        self._cells = ["" for _ in fields.names]
+        self._columns = fields.columns_by_id
+
+    def struct_end(self):
+        self._out.text(",".join(self._cells) + "\r\n")
+        self._open = False
+        self._out.flush()
+
+    def field_begin(self, field_id, name, wire_type):
+        self._column = self._columns[field_id]
+
+    def field_end(self):
+        pass
+
+    def _cell(self, text):
+        self._cells[self._column] = text
+
+    def bool(self, value):
+        self._cell("true" if value else "false")
+
+    def i8(self, value):
+        self._cell(str(_as_i8(value)))
+
+    def u8(self, value):
+        self._cell(str(_as_u8(value)))
+
+    def i16(self, value):
+        self._cell(str(_as_i16(value)))
+
+    def u16(self, value):
+        self._cell(str(_as_u16(value)))
+
+    def i32(self, value):
+        self._cell(str(_as_i32(value)))
+
+    def u32(self, value):
+        self._cell(str(_as_u32(value)))
+
+    def i64(self, value):
+        self._cell(str(_as_i64(value)))
+
+    def u64(self, value):
+        self._cell(str(_as_u64(value)))
+
+    def f32(self, value):
+        self._cell(_float_text(_fround(value)))
+
+    def f64(self, value):
+        self._cell(_float_text(value))
+
+    def string(self, value):
+        self._cell(_csv_quote(value))
+
+    def binary(self, value):
+        self._cell('""' if len(value) == 0 else _base64_encode(value))
+
+    def list_begin(self, element_type, count):
+        _csv_flat_only()
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type, count):
+        _csv_flat_only()
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type, count):
+        _csv_flat_only()
+
+    def map_end(self):
+        pass
+
+
+class DpCsvReader:
+    absent_is_zero = False
+
+    def __init__(self, source):
+        self._in = source
+        self._header = None
+        self._ids = []
+        self._row = []
+        self._column = -1
+        self._open = False
+
+    def at_end(self):
+        return self._in.at_end()
+
+    def _read_row(self):
+        # one row as a list of (text, quoted) cells, or None at end of input
+        if self._in.at_end():
+            return None
+        cells = []
+        data = bytearray()
+        quoted = False
+        in_quotes = False
+        total = 0
+        while True:
+            b = self._in.peek_at(0)
+            if b < 0:
+                if in_quotes:
+                    _fail("unterminated csv quote")
+                cells.append((_utf8_decode(data), quoted))
+                return cells
+            self._in.advance(1)
+            total += 1
+            if total > DP_MAX_LENGTH:
+                _fail("csv row exceeds limit " + str(DP_MAX_LENGTH))
+            if in_quotes:
+                if b != 34:
+                    data.append(b)
+                elif self._in.peek_at(0) == 34:
+                    data.append(34)
+                    self._in.advance(1)
+                else:
+                    in_quotes = False
+            elif b == 34:
+                if len(data) > 0 or quoted:
+                    _fail("csv quote inside an unquoted cell")
+                in_quotes = True
+                quoted = True
+            elif b == 44:
+                cells.append((_utf8_decode(data), quoted))
+                data = bytearray()
+                quoted = False
+            elif b == 10:
+                cells.append((_utf8_decode(data), quoted))
+                return cells
+            elif b == 13:
+                if self._in.peek_at(0) == 10:
+                    self._in.advance(1)
+                cells.append((_utf8_decode(data), quoted))
+                return cells
+            else:
+                if quoted:
+                    _fail("csv text after a closing quote")
+                data.append(b)
+
+    def struct_begin(self, fields):
+        if self._open:
+            _csv_flat_only()
+        if self._header is None:
+            header = self._read_row()
+            if header is None:
+                _fail("csv header row missing")
+            self._header = [cell[0] for cell in header]
+            self._ids = [fields.ids_by_name.get(name, 0) for name in self._header]
+        row = self._read_row()
+        if row is None:
+            _fail("csv row missing")
+        if len(row) != len(self._header):
+            _fail("csv row has " + str(len(row)) + " cell(s), header has " + str(len(self._header)))
+        self._row = row
+        self._column = -1
+        self._open = True
+
+    def struct_end(self):
+        self._open = False
+
+    def field_begin(self):
+        self._column += 1
+        while self._column < len(self._row):
+            field_id = self._ids[self._column]
+            if field_id != 0:
+                text, quoted = self._row[self._column]
+                if len(text) > 0 or quoted:
+                    return field_id
+            self._column += 1
+        return 0
+
+    def field_end(self):
+        pass
+
+    def expect(self, wire_type):
+        pass
+
+    def skip(self):
+        pass
+
+    def _cell(self):
+        return self._row[self._column][0]
+
+    def bool(self):
+        return _parse_bool_text(self._cell())
+
+    def i8(self):
+        return _parse_int_text(self._cell(), _I8_MIN, _I8_MAX)
+
+    def u8(self):
+        return _parse_int_text(self._cell(), 0, _U8_MAX)
+
+    def i16(self):
+        return _parse_int_text(self._cell(), _I16_MIN, _I16_MAX)
+
+    def u16(self):
+        return _parse_int_text(self._cell(), 0, _U16_MAX)
+
+    def i32(self):
+        return _parse_int_text(self._cell(), _I32_MIN, _I32_MAX)
+
+    def u32(self):
+        return _parse_int_text(self._cell(), 0, _U32_MAX)
+
+    def i64(self):
+        return _parse_int_text(self._cell(), _I64_MIN, _I64_MAX)
+
+    def u64(self):
+        return _parse_int_text(self._cell(), 0, _U64_MAX)
+
+    def f32(self):
+        return _fround(_parse_float_text(self._cell()))
+
+    def f64(self):
+        return _parse_float_text(self._cell())
+
+    def string(self):
+        return self._cell()
+
+    def binary(self):
+        return _base64_decode(self._cell())
+
+    def list_begin(self, element_type):
+        _csv_flat_only()
+
+    def list_end(self):
+        pass
+
+    def set_begin(self, element_type):
+        _csv_flat_only()
+
+    def set_end(self):
+        pass
+
+    def map_begin(self, key_type, value_type):
+        _csv_flat_only()
+
+    def map_end(self):
+        pass
+
+
+# -- xpb (protobuf proto3 wire) ------------------------------------------
+
+_PB_VARINT = 0
+_PB_I64 = 1
+_PB_LEN = 2
+_PB_I32 = 5
+_PB_STRUCT = 0
+_PB_LIST = 1
+_PB_MAP = 2
+_PB_MAX_FIELD_ID = 536870911
+
+_PB_WIRES = {
+    DpType.Bool: _PB_VARINT,
+    DpType.Byte: _PB_VARINT,
+    DpType.SByte: _PB_VARINT,
+    DpType.Int16: _PB_VARINT,
+    DpType.UInt16: _PB_VARINT,
+    DpType.Int32: _PB_VARINT,
+    DpType.UInt32: _PB_VARINT,
+    DpType.Int64: _PB_VARINT,
+    DpType.UInt64: _PB_VARINT,
+    DpType.Float: _PB_I32,
+    DpType.Double: _PB_I64,
+    DpType.String: _PB_LEN,
+    DpType.Binary: _PB_LEN,
+    DpType.Struct: _PB_LEN,
+}
+
+
+def _pb_wire(wire_type):
+    mapped = _PB_WIRES.get(wire_type)
+    if mapped is None:
+        _pb_nested_collection()
+    return mapped
+
+
+def _pb_nested_collection():
+    _fail("xpb cannot carry a collection directly inside a collection")
+
+
+class _PbWriteFrame:
+    __slots__ = ("kind", "id", "packed", "stage", "saved")
+
+    def __init__(self, kind, field_id, packed, saved):
+        self.kind = kind
+        self.id = field_id
+        self.packed = packed
+        self.stage = 0
+        self.saved = saved
+
+
+class DpXpbWriter:
+    # proto3: zero values of fields without presence or declared default stay off the wire
+    drops_zero = True
+
+    def __init__(self, out):
+        self._sink = out
+        self._cur = out
+        self._frames = []
+        self._pending_id = 0
+
+    def _top(self):
+        return self._frames[-1] if self._frames else None
+
+    def _tag(self, field_id, wire):
+        self._cur.varint(field_id * 8 + wire)
+
+    def _begin(self, wire):
+        # whatever must precede a value in the current position: a field tag, an element tag, or a map
+        # entry's key / value tag
+        frame = self._top()
+        if frame is None or frame.kind == _PB_STRUCT:
+            self._tag(self._pending_id, wire)
+        elif frame.kind == _PB_LIST:
+            if not frame.packed:
+                self._tag(frame.id, wire)
+        elif frame.stage == 0:
+            frame.saved = self._cur
+            self._cur = DpOutput()
+            self._tag(1, wire)
+        else:
+            self._tag(2, wire)
+
+    def _end(self):
+        frame = self._top()
+        if frame is None or frame.kind != _PB_MAP:
+            return
+        if frame.stage == 0:
+            frame.stage = 2
+            return
+        payload = self._cur.to_bytes()
+        self._cur = frame.saved
+        self._tag(frame.id, _PB_LEN)
+        self._cur.varint(len(payload))
+        self._cur.raw(payload)
+        frame.stage = 0
+
+    def _parent_is_struct(self):
+        frame = self._top()
+        if frame is not None and frame.kind != _PB_STRUCT:
+            _pb_nested_collection()
+
+    def struct_begin(self, fields):
+        if not self._frames:
+            self._frames.append(_PbWriteFrame(_PB_STRUCT, 0, False, None))
+        else:
+            self._begin(_PB_LEN)
+            self._frames.append(_PbWriteFrame(_PB_STRUCT, 0, False, self._cur))
+            self._cur = DpOutput()
+        _check_depth(len(self._frames))
+
+    def struct_end(self):
+        frame = self._frames.pop()
+        if frame.saved is None:
+            self._sink.flush()
+            return
+        payload = self._cur.to_bytes()
+        self._cur = frame.saved
+        self._cur.varint(len(payload))
+        self._cur.raw(payload)
+        self._end()
+
+    def field_begin(self, field_id, name, wire_type):
+        if field_id > _PB_MAX_FIELD_ID:
+            _fail("field id " + str(field_id) + " exceeds the protobuf range")
+        self._pending_id = field_id
+
+    def field_end(self):
+        pass
+
+    def _varint(self, value):
+        self._begin(_PB_VARINT)
+        self._cur.varint64(value)
+        self._end()
+
+    def bool(self, value):
+        self._varint(1 if value else 0)
+
+    def i8(self, value):
+        self._varint(_as_i8(value))
+
+    def u8(self, value):
+        self._varint(_as_u8(value))
+
+    def i16(self, value):
+        self._varint(_as_i16(value))
+
+    def u16(self, value):
+        self._varint(_as_u16(value))
+
+    def i32(self, value):
+        self._varint(_as_i32(value))
+
+    def u32(self, value):
+        self._varint(_as_u32(value))
+
+    def i64(self, value):
+        self._varint(_as_i64(value))
+
+    def u64(self, value):
+        self._varint(_as_u64(value))
+
+    def f32(self, value):
+        self._begin(_PB_I32)
+        self._cur.f32(value, True)
+        self._end()
+
+    def f64(self, value):
+        self._begin(_PB_I64)
+        self._cur.f64(value, True)
+        self._end()
+
+    def string(self, value):
+        self.binary(_utf8_encode(value))
+
+    def binary(self, value):
+        self._begin(_PB_LEN)
+        self._cur.varint(len(value))
+        self._cur.raw(value)
+        self._end()
+
+    def unpacked(self):
+        # the next list or set of scalars writes each element under its own tag (xpb unpacked)
+        self._unpacked_next = True
+
+    def list_begin(self, element_type, count):
+        self._parent_is_struct()
+        packed = not getattr(self, '_unpacked_next', False) and _pb_wire(element_type) != _PB_LEN
+        self._unpacked_next = False
+        frame = _PbWriteFrame(_PB_LIST, self._pending_id, packed, None)
+        if packed and count > 0:
+            frame.saved = self._cur
+            self._cur = DpOutput()
+        self._frames.append(frame)
+
+    def list_end(self):
+        frame = self._frames.pop()
+        if frame.saved is None:
+            return
+        payload = self._cur.to_bytes()
+        self._cur = frame.saved
+        self._tag(frame.id, _PB_LEN)
+        self._cur.varint(len(payload))
+        self._cur.raw(payload)
+
+    def set_begin(self, element_type, count):
+        self.list_begin(element_type, count)
+
+    def set_end(self):
+        self.list_end()
+
+    def map_begin(self, key_type, value_type, count):
+        self._parent_is_struct()
+        _pb_wire(key_type)
+        _pb_wire(value_type)
+        self._frames.append(_PbWriteFrame(_PB_MAP, self._pending_id, False, None))
+
+    def map_end(self):
+        self._frames.pop()
+
+
+class _PbReadFrame:
+    # end: absolute end offset in the frame's input; -1 = runs to the end of input.
+    # key / value: (wire, payload bytes) of the current map entry, None when the entry omits it.
+    __slots__ = ("kind", "id", "end", "packed", "index", "stage", "outer", "key", "value")
+
+    def __init__(self, kind, field_id, end, packed):
+        self.kind = kind
+        self.id = field_id
+        self.end = end
+        self.packed = packed
+        self.index = 0
+        self.stage = 0
+        self.outer = None
+        self.key = None
+        self.value = None
+
+
+class DpXpbReader:
+    absent_is_zero = True
+
+    def __init__(self, source):
+        self._cur = source
+        self._frames = []
+        self._last_wire = 0
+        self._last_id = 0
+
+    def at_end(self):
+        return self._cur.at_end()
+
+    def _top(self):
+        return self._frames[-1] if self._frames else None
+
+    def _length(self):
+        return _check_length(self._cur.varint())
+
+    def _span_at(self, offset, wire):
+        # bytes of one value of the given wire kind, starting `offset` ahead of the cursor; -1 at end of input
+        if wire == _PB_I64:
+            return 8
+        if wire == _PB_I32:
+            return 4
+        if wire != _PB_VARINT and wire != _PB_LEN:
+            _fail("unsupported proto wire code " + str(wire))
+        size = 0
+        value = 0
+        while True:
+            b = self._cur.peek_at(offset + size)
+            if b < 0:
+                return -1
+            if size < 5:
+                value |= (b & 0x7F) << (7 * size)
+            size += 1
+            if (b & 0x80) == 0:
+                break
+            if size >= 10:
+                _fail("varint exceeds 10 bytes")
+        if wire == _PB_VARINT:
+            return size
+        return size + _check_length(value)
+
+    def _repeats_ahead(self, tag, wire, limit):
+        # how many more occurrences of the current field's tag follow back to back after the current value
+        offset = self._span_at(0, wire)
+        count = 0
+        while offset >= 0 and (limit < 0 or offset < limit):
+            tag_size = self._span_at(offset, _PB_VARINT)
+            if tag_size < 0:
+                break
+            following = 0
+            for i in range(min(tag_size, 5)):
+                following |= (self._cur.peek_at(offset + i) & 0x7F) << (7 * i)
+            if tag_size > 5 or following != tag:
+                break
+            span = self._span_at(offset + tag_size, wire)
+            if span < 0:
+                break
+            count += 1
+            offset += tag_size + span
+            _check_count(count)
+        return count
+
+    def _remaining(self):
+        frame = self._top()
+        if frame is None or frame.end < 0:
+            return -1
+        return frame.end - self._cur.offset()
+
+    def _scan_entry(self, frame, entry):
+        frame.key = None
+        frame.value = None
+        scan = DpInput(entry)
+        while not scan.at_end():
+            tag = scan.varint()
+            start = scan.offset()
+            wire = tag & 7
+            if wire == _PB_VARINT:
+                scan.varint64()
+            elif wire == _PB_I64:
+                scan.advance(8)
+            elif wire == _PB_I32:
+                scan.advance(4)
+            elif wire == _PB_LEN:
+                scan.advance(_check_length(scan.varint()))
+            else:
+                _fail("unsupported proto wire code " + str(wire))
+            if (tag >> 3) == 1:
+                frame.key = (wire, entry[start:scan.offset()])
+            elif (tag >> 3) == 2:
+                frame.value = (wire, entry[start:scan.offset()])
+
+    def _enter(self, wire):
+        # positions the cursor on the next value of the current frame; False when a map entry omits it
+        frame = self._top()
+        if frame is None or frame.kind == _PB_STRUCT:
+            return True
+        if frame.kind == _PB_LIST:
+            if not frame.packed and frame.index > 0 and self._cur.varint() != frame.id * 8 + wire:
+                _fail("repeated field tag mismatch")
+            frame.index += 1
+            return True
+        if frame.stage == 0:
+            if frame.index > 0 and self._cur.varint() != frame.id * 8 + _PB_LEN:
+                _fail("map entry tag mismatch")
+            self._scan_entry(frame, self._cur.take(self._length()))
+            frame.outer = self._cur
+        part = frame.key if frame.stage == 0 else frame.value
+        if part is None:
+            self._cur = DpInput(b"")
+            return False
+        if part[0] != wire:
+            _type_mismatch(wire, part[0])
+        self._cur = DpInput(part[1])
+        return True
+
+    def _leave(self):
+        frame = self._top()
+        if frame is None or frame.kind != _PB_MAP:
+            return
+        if not self._cur.at_end():
+            _fail("map entry value misaligned")
+        self._cur = frame.outer
+        if frame.stage == 0:
+            frame.stage = 2
+        else:
+            frame.stage = 0
+            frame.index += 1
+
+    def struct_begin(self, fields):
+        if not self._frames:
+            self._frames.append(_PbReadFrame(_PB_STRUCT, 0, -1, False))
+        else:
+            present = self._enter(_PB_LEN)
+            end = self._cur.offset()
+            if present:
+                end = self._length() + self._cur.offset()
+            self._frames.append(_PbReadFrame(_PB_STRUCT, 0, end, False))
+        _check_depth(len(self._frames))
+
+    def struct_end(self):
+        frame = self._frames.pop()
+        if frame.end >= 0:
+            if self._cur.offset() != frame.end:
+                _fail("message frame misaligned")
+            self._leave()
+
+    def field_begin(self):
+        frame = self._top()
+        if frame.end < 0:
+            if self._cur.at_end():
+                return 0
+        elif self._cur.offset() >= frame.end:
+            if self._cur.offset() > frame.end:
+                _fail("message frame overrun")
+            return 0
+        tag = self._cur.varint()
+        self._last_wire = tag & 7
+        self._last_id = tag >> 3
+        if self._last_id == 0:
+            _fail("field id 0 is reserved")
+        return self._last_id
+
+    def field_end(self):
+        frame = self._top()
+        if frame is not None and frame.end >= 0 and self._cur.offset() > frame.end:
+            _fail("field overruns its message frame")
+
+    def expect(self, wire_type):
+        if wire_type == DpType.List or wire_type == DpType.Set:
+            return
+        wanted = _PB_LEN if wire_type == DpType.Map else _pb_wire(wire_type)
+        if self._last_wire != wanted:
+            _type_mismatch(wanted, self._last_wire)
+
+    def skip(self):
+        span = self._span_at(0, self._last_wire)
+        if span < 0:
+            _fail("unexpected end of input while skipping a field")
+        self._cur.advance(span)
+
+    def _varint(self):
+        # one varint value in the current position, as the unsigned 64-bit pattern; 0 when absent
+        value = self._cur.varint64() if self._enter(_PB_VARINT) else 0
+        self._leave()
+        return value
+
+    def bool(self):
+        return self._varint() != 0
+
+    def _signed32(self):
+        return _signed(self._varint() & _MASK32, 32)
+
+    def _unsigned32(self):
+        return self._varint() & _MASK32
+
+    def i8(self):
+        return _as_i8(self._signed32())
+
+    def u8(self):
+        return _as_u8(self._unsigned32())
+
+    def i16(self):
+        return _as_i16(self._signed32())
+
+    def u16(self):
+        return _as_u16(self._unsigned32())
+
+    def i32(self):
+        return self._signed32()
+
+    def u32(self):
+        return self._unsigned32()
+
+    def i64(self):
+        return _signed(self._varint(), 64)
+
+    def u64(self):
+        return self._varint()
+
+    def f32(self):
+        value = self._cur.f32(True) if self._enter(_PB_I32) else 0.0
+        self._leave()
+        return value
+
+    def f64(self):
+        value = self._cur.f64(True) if self._enter(_PB_I64) else 0.0
+        self._leave()
+        return value
+
+    def string(self):
+        return _utf8_decode(self.binary())
+
+    def binary(self):
+        value = self._cur.take(self._length()) if self._enter(_PB_LEN) else b""
+        self._leave()
+        return value
+
+    def list_begin(self, element_type):
+        frame = self._top()
+        if frame is not None and frame.kind != _PB_STRUCT:
+            _pb_nested_collection()
+        wire = _pb_wire(element_type)
+        if wire != _PB_LEN and self._last_wire == _PB_LEN:
+            # packed: one LEN frame holding the element values back to back
+            length = self._length()
+            count = 0
+            if wire == _PB_VARINT:
+                for i in range(length):
+                    b = self._cur.peek_at(i)
+                    if b < 0:
+                        _fail("packed frame overruns the input")
+                    if (b & 0x80) == 0:
+                        count += 1
+            else:
+                width = 4 if wire == _PB_I32 else 8
+                if length % width != 0:
+                    _fail("packed frame length is not a multiple of the element width")
+                count = length // width
+            opened = _PbReadFrame(_PB_LIST, self._last_id, self._cur.offset() + length, True)
+            self._frames.append(opened)
+            return _check_count(count)
+        if self._last_wire != wire:
+            _type_mismatch(wire, self._last_wire)
+        count = 1 + self._repeats_ahead(self._last_id * 8 + wire, wire, self._remaining())
+        self._frames.append(_PbReadFrame(_PB_LIST, self._last_id, -1, False))
+        return _check_count(count)
+
+    def list_end(self):
+        frame = self._frames.pop()
+        if frame.packed and self._cur.offset() != frame.end:
+            _fail("packed frame misaligned")
+
+    def set_begin(self, element_type):
+        return self.list_begin(element_type)
+
+    def set_end(self):
+        self.list_end()
+
+    def map_begin(self, key_type, value_type):
+        frame = self._top()
+        if frame is not None and frame.kind != _PB_STRUCT:
+            _pb_nested_collection()
+        if self._last_wire != _PB_LEN:
+            _type_mismatch(_PB_LEN, self._last_wire)
+        count = 1 + self._repeats_ahead(self._last_id * 8 + _PB_LEN, _PB_LEN, self._remaining())
+        self._frames.append(_PbReadFrame(_PB_MAP, self._last_id, -1, False))
+        return _check_count(count)
+
+    def map_end(self):
+        self._frames.pop()
+
+
+# -- format selection ----------------------------------------------------
+
+
+def create_writer(format_name, out):
+    if format_name == "dppack":
+        return DpPackWriter(out)
+    if format_name == "xtbinary":
+        return XtBinaryWriter(out)
+    if format_name == "xtcompact":
+        return XtCompactWriter(out)
+    if format_name == "dpjson":
+        return DpJsonWriter(out)
+    if format_name == "dpcsv":
+        return DpCsvWriter(out)
+    if format_name == "xpb":
+        return DpXpbWriter(out)
+    _fail("unknown format " + str(format_name))
+
+
+def create_reader(format_name, source):
+    if format_name == "dppack":
+        return DpPackReader(source)
+    if format_name == "xtbinary":
+        return XtBinaryReader(source)
+    if format_name == "xtcompact":
+        return XtCompactReader(source)
+    if format_name == "dpjson":
+        return DpJsonReader(source)
+    if format_name == "dpcsv":
+        return DpCsvReader(source)
+    if format_name == "xpb":
+        return DpXpbReader(source)
+    _fail("unknown format " + str(format_name))
+
+
+# ── codec helpers ─────────────────────────────────────────────────────────
+# A generated codec is one helper call per field. What a field does (presence, required, zero, expect, the loops
+# of a collection) lives here once per type shape; the codec names the shape with a value codec it builds once at
+# import from generated code (dp_list_of(dp_i32), ...), never from a schema read at run time.
+
+
+class DpValueCodec:
+    # `zero` is None where the type has no zero value (a scalar choice); an enum's is its first member
+    # `parts`: a collection's shape and element codecs, for reshaping to a bound model's containers
+    __slots__ = ("wire", "collection", "record", "put", "take", "is_zero", "zero", "parts")
+
+    def __init__(self, wire, put, take, is_zero, zero, collection=False, record=False):
+        self.wire = wire
+        self.put = put
+        self.take = take
+        self.is_zero = is_zero
+        self.zero = zero
+        self.collection = collection
+        self.record = record
+        self.parts = None
+
+
+dp_bool = DpValueCodec(DpType.Bool, lambda w, v: w.bool(v), lambda r: r.bool(), lambda v: not v, lambda: False)
+dp_i8 = DpValueCodec(DpType.SByte, lambda w, v: w.i8(v), lambda r: r.i8(), lambda v: not v, lambda: 0)
+dp_u8 = DpValueCodec(DpType.Byte, lambda w, v: w.u8(v), lambda r: r.u8(), lambda v: not v, lambda: 0)
+dp_i16 = DpValueCodec(DpType.Int16, lambda w, v: w.i16(v), lambda r: r.i16(), lambda v: not v, lambda: 0)
+dp_u16 = DpValueCodec(DpType.UInt16, lambda w, v: w.u16(v), lambda r: r.u16(), lambda v: not v, lambda: 0)
+dp_i32 = DpValueCodec(DpType.Int32, lambda w, v: w.i32(v), lambda r: r.i32(), lambda v: not v, lambda: 0)
+dp_u32 = DpValueCodec(DpType.UInt32, lambda w, v: w.u32(v), lambda r: r.u32(), lambda v: not v, lambda: 0)
+dp_i64 = DpValueCodec(DpType.Int64, lambda w, v: w.i64(v), lambda r: r.i64(), lambda v: not v, lambda: 0)
+dp_u64 = DpValueCodec(DpType.UInt64, lambda w, v: w.u64(v), lambda r: r.u64(), lambda v: not v, lambda: 0)
+dp_f32 = DpValueCodec(DpType.Float, lambda w, v: w.f32(v), lambda r: r.f32(), lambda v: not v, lambda: 0.0)
+dp_f64 = DpValueCodec(DpType.Double, lambda w, v: w.f64(v), lambda r: r.f64(), lambda v: not v, lambda: 0.0)
+dp_string = DpValueCodec(DpType.String, lambda w, v: w.string(v), lambda r: r.string(), lambda v: not v, lambda: "")
+dp_binary = DpValueCodec(DpType.Binary, lambda w, v: w.binary(v), lambda r: r.binary(), lambda v: not v, lambda: b"")
+
+
+def dp_enum(from_wire, first, to_wire=None):
+    # rides as i32 through the enum's checked conversion both ways: a value naming no member fails.
+    # `first`: the wire value of the first member the definition declares, the enum's default
+    put = (lambda w, v: w.i32(to_wire(v))) if to_wire is not None else (lambda w, v: w.i32(int(from_wire(int(v)))))
+    default = from_wire(first)
+    return DpValueCodec(
+        DpType.Int32,
+        put,
+        lambda r: from_wire(r.i32()),
+        lambda v: v == default,
+        lambda: default,
+    )
+
+
+def dp_record(codec, make):
+    # `codec` is looked up when used: two modules may each hold a record of the other
+    return DpValueCodec(
+        DpType.Struct,
+        lambda w, v: codec().write(v, w),
+        lambda r: codec().read(dp_blank(make), r),
+        lambda v: False,
+        lambda: codec().zero(),
+        record=True,
+    )
+
+
+def dp_choice(codec):
+    # a record of optional scalars bound to the one value it holds (python "bind.scalarChoice")
+    return DpValueCodec(
+        DpType.Struct,
+        lambda w, v: codec().write(v, w),
+        lambda r: codec().read(r),
+        lambda v: False,
+        None,
+        record=True,
+    )
+
+
+# -- models bound from the caller's own modules (deukpack.json python.models) --------------------------------------
+
+
+def dp_bound(modules, name):
+    # a record or enum the schema names, taken from the first bound module that defines it
+    for module in modules:
+        found = getattr(module, name, None)
+        if found is not None:
+            return found
+    raise ImportError("bound model " + name + " is in none of " + ", ".join(module.__name__ for module in modules))
+
+
+def dp_bound_enum(enum_type, pairs):
+    # the bound enum's members by schema name, each riding as its declared wire value
+    to_wire = {}
+    from_wire = {}
+    for name, wire in pairs:
+        member = enum_type.__members__.get(name)
+        if member is None:
+            raise ImportError("bound enum " + enum_type.__name__ + " has no member " + name)
+        to_wire[member] = wire
+        from_wire[wire] = member
+
+    def read(wire):
+        member = from_wire.get(wire)
+        if member is None:
+            raise {{errorType}}("[" + enum_type.__name__ + "] unknown wire value " + str(wire))
+        return member
+
+    def write(member):
+        wire = to_wire.get(member)
+        if wire is None:
+            raise {{errorType}}("[" + enum_type.__name__ + "] unknown member " + repr(member))
+        return wire
+
+    return read, write
+
+
+class _DpUnset:
+    __slots__ = ()
+
+    def __repr__(self):
+        return "DP_UNSET"
+
+
+# a bound model's member that has no default and was not read yet
+DP_UNSET = _DpUnset()
+_DP_IMMUTABLE = (str, int, float, bool, bytes, type(None), tuple, frozenset, enum.Enum)
+_DP_BLANK = {}
+
+
+def _dp_blank_plan(model):
+    import copy
+    from pydantic_core import PydanticUndefined
+    fields = []
+    for name, info in model.model_fields.items():
+        if info.default_factory is not None:
+            if getattr(info, "default_factory_takes_data", False):
+                raise {{errorType}}(model.__name__ + "." + name + ": a default factory that reads other fields is not supported")
+            fields.append((name, info.default_factory, False))
+        elif info.default is not PydanticUndefined:
+            value = info.default
+            fields.append((name, (lambda value=value: copy.deepcopy(value)), False) if not isinstance(value, _DP_IMMUTABLE)
+                          else (name, value, True))
+        else:
+            # no default: held in declaration order until read sets it (a model dumps members in dict order)
+            fields.append((name, DP_UNSET, True))
+    private = {}
+    for name, attribute in (getattr(model, "__private_attributes__", None) or {}).items():
+        default = attribute.get_default()
+        if default is not PydanticUndefined:
+            private[name] = default
+    extra = model.model_config.get("extra") == "allow"
+    return tuple(fields), private or None, extra
+
+
+def dp_blank(model):
+    # a pydantic model holding its declared defaults, built without validation: read sets every member the wire
+    # carries (the codec checked each value), as an assignment would mark it set
+    plan = _DP_BLANK.get(model)
+    if plan is None:
+        plan = _DP_BLANK[model] = _dp_blank_plan(model)
+    fields, private, extra = plan
+    held = {}
+    for name, value, constant in fields:
+        held[name] = value if constant else value()
+    record = model.__new__(model)
+    object.__setattr__(record, "__dict__", held)
+    object.__setattr__(record, "__pydantic_fields_set__", set())
+    object.__setattr__(record, "__pydantic_extra__", {} if extra else None)
+    object.__setattr__(record, "__pydantic_private__", dict(private) if private else None)
+    return record
+
+
+def _dp_put_list(element, w, v, kind):
+    begin = w.list_begin if kind == "list" else w.set_begin
+    end = w.list_end if kind == "list" else w.set_end
+    begin(element.wire, len(v))
+    for item in v:
+        element.put(w, item)
+    end()
+
+
+def _dp_take_list(element, r, into):
+    count = r.list_begin(element.wire)
+    out = [element.take(r) for _ in range(count)]
+    r.list_end()
+    return out if into is list else into(out)
+
+
+def _dp_take_set(element, r, into):
+    count = r.set_begin(element.wire)
+    out = set()
+    for _ in range(count):
+        out.add(element.take(r))
+    r.set_end()
+    return out if into is set else into(out)
+
+
+def dp_list_of(element, into=list):
+    # `into`: the python sequence read builds (a bound model's field may hold a tuple)
+    codec = DpValueCodec(
+        DpType.List,
+        lambda w, v: _dp_put_list(element, w, v, "list"),
+        lambda r: _dp_take_list(element, r, into),
+        lambda v: len(v) == 0,
+        into,
+        collection=True,
+    )
+    codec.parts = ("list", element)
+    return codec
+
+
+def dp_set_of(element, into=set):
+    codec = DpValueCodec(
+        DpType.Set,
+        lambda w, v: _dp_put_list(element, w, v, "set"),
+        lambda r: _dp_take_set(element, r, into),
+        lambda v: len(v) == 0,
+        into,
+        collection=True,
+    )
+    codec.parts = ("set", element)
+    return codec
+
+
+def _dp_put_map(key, value, w, v):
+    w.map_begin(key.wire, value.wire, len(v))
+    for k, x in v.items():
+        key.put(w, k)
+        value.put(w, x)
+    w.map_end()
+
+
+def _dp_take_map(key, value, r):
+    count = r.map_begin(key.wire, value.wire)
+    out = {}
+    for _ in range(count):
+        k = key.take(r)
+        out[k] = value.take(r)
+    r.map_end()
+    return out
+
+
+def dp_map_of(key, value):
+    codec = DpValueCodec(
+        DpType.Map,
+        lambda w, v: _dp_put_map(key, value, w, v),
+        lambda r: _dp_take_map(key, value, r),
+        lambda v: len(v) == 0,
+        dict,
+        collection=True,
+    )
+    codec.parts = ("map", key, value)
+    return codec
+
+
+def _dp_shaped(annotation, codec):
+    # the codec reshaped to the containers a bound model's annotation declares (tuple for list, frozenset for set)
+    import types
+    import typing
+    parts = codec.parts
+    if parts is None:
+        return codec
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _dp_shaped(typing.get_args(annotation)[0], codec)
+    if origin is typing.Union or origin is types.UnionType:
+        kept = [one for one in typing.get_args(annotation) if one is not type(None)]
+        return _dp_shaped(kept[0], codec) if len(kept) == 1 else codec
+    args = typing.get_args(annotation)
+    if parts[0] == "map":
+        if origin is not dict or len(args) != 2:
+            return codec
+        return dp_map_of(parts[1], _dp_shaped(args[1], parts[2]))
+    into = {list: list, tuple: tuple, set: set, frozenset: frozenset}.get(origin)
+    if into is None or not args:
+        return codec
+    element = _dp_shaped(args[0], parts[1])
+    return dp_list_of(element, into) if parts[0] == "list" else dp_set_of(element, into)
+
+
+def dp_bound_shape(model, member, codec):
+    # once per field at import: the bound model's own field annotation decides the python containers
+    return _dp_shaped(model.model_fields[member].annotation, codec)
+
+
+def _dp_put(w, field_id, name, codec, value, unpacked):
+    w.field_begin(field_id, name, codec.wire)
+    if unpacked:
+        w.unpacked()
+    codec.put(w, value)
+    w.field_end()
+
+
+def dp_write_required(w, field_id, name, codec, value, field, unpacked=False):
+    # required: an unset member is an error
+    if value is None:
+        raise {{errorType}}("required field " + field + " is unset")
+    _dp_put(w, field_id, name, codec, value, unpacked)
+
+
+def dp_write_optional(w, field_id, name, codec, value, unpacked=False):
+    # optional: unset is not written, nor an empty collection
+    if value is None or (codec.collection and len(value) == 0):
+        return
+    _dp_put(w, field_id, name, codec, value, unpacked)
+
+
+def dp_write_implicit(w, field_id, name, codec, value, has_default, unpacked=False):
+    # implicit (no presence): a format that drops zero values leaves the zero off unless a default is declared
+    if value is None:
+        return
+    if not has_default and not codec.record and codec.is_zero is not None and w.drops_zero and codec.is_zero(value):
+        return
+    _dp_put(w, field_id, name, codec, value, unpacked)
+
+
+def dp_read(r, codec):
+    r.expect(codec.wire)
+    return codec.take(r)
+
+
+def dp_missing(r, seen, codec, current, field):
+    # a required field that was not on the wire: an error unless the format reads it as zero
+    if seen:
+        return current
+    if r.absent_is_zero and codec.zero is not None:
+        return codec.zero()
+    raise {{errorType}}("required field " + field + " is missing")
+
+
+def dp_missing_self(seen, field):
+    # a required record that requires itself has no finite zero value: absent is always an error
+    if not seen:
+        raise {{errorType}}("required field " + field + " is missing")
+
+
+def dp_absent(r, seen, codec, current):
+    # a field without presence not on the wire of a format that drops zero values is zero there
+    if not seen and r.absent_is_zero and codec.zero is not None:
+        return codec.zero()
+    return current
+
+
+def dp_pack(codec, record, format_name):
+    out = DpOutput()
+    codec.write(record, create_writer(format_name, out))
+    return out.to_bytes()
+
+
+def dp_unpack(codec, make, data, format_name, name):
+    reader = create_reader(format_name, DpInput(data))
+    record = codec.read(dp_blank(make), reader)
+    if not reader.at_end():
+        raise {{errorType}}("trailing bytes after record " + name)
+    return record

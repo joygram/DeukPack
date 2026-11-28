@@ -1,0 +1,255 @@
+// Serializer gate host: reads the oracle's files, writes its own, and reports field comparisons on stdout.
+#![allow(non_snake_case, non_camel_case_types, dead_code, unused_imports, clippy::all)]
+
+mod {{runtimeModule}};
+mod {{modelModule}};
+mod {{codecModule}};
+mod dp_gate_diff;
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::time::Instant;
+
+use dp_gate_diff::DpDiff;
+use {{runtimeModule}}::*;
+
+const FORMATS: &[&str] = &[{{#each formats}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}}];
+const STREAM_COUNT: usize = 3;
+
+// The record's cases: every <name>.<case>.seed the gate wrote (filled, sparse, and any data cases).
+fn cases_of(oracle: &Path, name: &str) -> Vec<String> {
+    let prefix = format!("{}.", name);
+    let mut cases: Vec<String> = Vec::new();
+    if let Ok(entries) = fs::read_dir(oracle) {
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().to_string();
+            if file.starts_with(&prefix) && file.ends_with(".seed") {
+                let case = &file[prefix.len()..file.len() - ".seed".len()];
+                if !case.contains('.') {
+                    cases.push(case.to_owned());
+                }
+            }
+        }
+    }
+    cases.sort();
+    cases
+}
+
+fn read_file(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap_or_default()
+}
+
+fn read_record<T: DpRecord>(format: &str, data: Vec<u8>) -> DpResult<T> {
+    let mut input = DpInput::new(data);
+    let mut record = T::default();
+    let mut reader = dp_create_reader(format, &mut input)?;
+    record.dp_read(&mut *reader)?;
+    Ok(record)
+}
+
+fn pack<T: DpRecord>(record: &T, format: &str, count: usize) -> DpResult<Vec<u8>> {
+    let mut out = DpOutput::new();
+    {
+        let mut writer = dp_create_writer(format, &mut out)?;
+        for _ in 0..count {
+            record.dp_write(&mut *writer)?;
+        }
+    }
+    Ok(out.into_bytes())
+}
+
+fn verdict<T: DpRecord + DpDiff>(want: &T, got: DpResult<T>) -> String {
+    match got {
+        Ok(back) => T::dp_diff(want, &back).unwrap_or_else(|| "ok".to_owned()),
+        Err(error) => format!("error {}", error).replace(['\t', '\r', '\n'], " "),
+    }
+}
+
+fn run_record<T: DpRecord + DpDiff>(stage: &Path, name: &str, log: &mut impl Write) -> usize {
+    let oracle = stage.join("oracle");
+    let out = stage.join("out");
+    let mut steps = 0;
+
+    // Control: the two seeded cases hold different values, so the comparison must name a field here.
+    let control_a = read_record::<T>("dppack", read_file(&oracle.join(format!("{}.filled.seed", name))));
+    let control_b = read_record::<T>("dppack", read_file(&oracle.join(format!("{}.sparse.seed", name))));
+    let control = match (&control_a, control_b) {
+        (Ok(a), b) => verdict(a, b),
+        (Err(error), _) => format!("error {}", error),
+    };
+    let _ = writeln!(log, "control\t{}\t{}", name, control);
+
+    for case in cases_of(&oracle, name) {
+        // The record under test is read from the native format; nothing below goes back through a text form.
+        let record = match read_record::<T>("dppack", read_file(&oracle.join(format!("{}.{}.seed", name, case)))) {
+            Ok(record) => record,
+            Err(error) => {
+                let _ = writeln!(log, "read\t{}.{}.seed\terror {}", name, case, error);
+                continue;
+            }
+        };
+        for &format in FORMATS {
+            if format == "dpcsv" && !T::DP_FLAT {
+                continue;
+            }
+            if format == "xpb" && !T::DP_PROTO {
+                continue;
+            }
+            let stem = format!("{}.{}.{}", name, case, format);
+            // a format that cannot carry the record (thrift field ids past i16): the gate wrote no oracle for it
+            if !oracle.join(&stem).exists() {
+                continue;
+            }
+            match pack(&record, format, 1) {
+                Ok(bytes) => {
+                    let _ = fs::write(out.join(&stem), bytes);
+                }
+                Err(error) => {
+                    let _ = writeln!(log, "read\t{}\terror pack {}", stem, error);
+                    continue;
+                }
+            }
+
+            // foreign bytes -> object, compared field by field in memory with the record under test
+            let foreign = read_file(&oracle.join(&stem));
+            let back = read_record::<T>(format, foreign);
+            let _ = writeln!(log, "read\t{}\t{}", stem, verdict(&record, back));
+            steps += 2;
+            // A protobuf message has no boundary of its own, so xpb carries one record per input.
+            if format == "xpb" {
+                continue;
+            }
+
+            let stream_path = out.join(format!("{}.stream", stem));
+            match pack(&record, format, STREAM_COUNT) {
+                Ok(bytes) => {
+                    let _ = fs::write(&stream_path, bytes);
+                }
+                Err(error) => {
+                    let _ = writeln!(log, "stream\t{}\t0\terror {}", stem, error);
+                    continue;
+                }
+            }
+            let mut input = DpInput::new(read_file(&stream_path));
+            let mut count = 0;
+            let mut difference = "ok".to_owned();
+            match dp_create_reader(format, &mut input) {
+                Ok(mut reader) => {
+                    while !reader.at_end() {
+                        let mut back = T::default();
+                        let result = back.dp_read(&mut *reader);
+                        count += 1;
+                        let found = match result {
+                            Ok(()) => T::dp_diff(&record, &back),
+                            Err(error) => Some(format!("error {}", error)),
+                        };
+                        if let Some(found) = found {
+                            if difference == "ok" {
+                                difference = found;
+                            }
+                            if difference.starts_with("error") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(error) => difference = format!("error {}", error),
+            }
+            let _ = writeln!(log, "stream\t{}\t{}\t{}", stem, count, difference);
+            steps += 1;
+        }
+    }
+
+    let malformed = oracle.join("malformed");
+    let mut entries: Vec<String> = fs::read_dir(&malformed)
+        .map(|list| list.flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    entries.sort();
+    for entry in entries {
+        if !entry.starts_with(&format!("{}.", name)) {
+            continue;
+        }
+        let format = entry[entry.rfind('.').map(|at| at + 1).unwrap_or(0)..].to_owned();
+        let data = read_file(&malformed.join(&entry));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_record::<T>(&format, data).map(|_| ())));
+        let verdict = match outcome {
+            Ok(Ok(())) => "accepted".to_owned(),
+            Ok(Err(_)) => "protocol-error".to_owned(),
+            Err(_) => "other-error panic".to_owned(),
+        };
+        let _ = writeln!(log, "malformed\t{}\t{}", entry, verdict);
+    }
+    steps
+}
+
+// Operations per second: median of five timed rounds after one warm-up round.
+fn rate(mut work: impl FnMut(), budget_ms: f64) -> f64 {
+    let mut round = || {
+        let mut count = 0u64;
+        let start = Instant::now();
+        loop {
+            for _ in 0..64 {
+                work();
+            }
+            count += 64;
+            let elapsed = start.elapsed().as_secs_f64();
+            if elapsed * 1000.0 >= budget_ms {
+                return count as f64 / elapsed;
+            }
+        }
+    };
+    round();
+    let mut rounds: Vec<f64> = (0..5).map(|_| round()).collect();
+    rounds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    rounds[2]
+}
+
+fn bench_record<T: DpRecord>(stage: &Path, name: &str, budget_ms: f64, log: &mut impl Write) {
+    let seed = read_file(&stage.join("oracle").join(format!("{}.filled.seed", name)));
+    let record = match read_record::<T>("dppack", seed) {
+        Ok(record) => record,
+        Err(_) => return,
+    };
+    for &format in FORMATS {
+        if format == "dpcsv" && !T::DP_FLAT {
+            continue;
+        }
+        if format == "xpb" && !T::DP_PROTO {
+            continue;
+        }
+        let data = match pack(&record, format, 1) {
+            Ok(data) => data,
+            Err(_) => continue,
+        };
+        let pack_rate = rate(|| {
+            let _ = pack(&record, format, 1);
+        }, budget_ms);
+        let unpack_rate = rate(|| {
+            let _ = read_record::<T>(format, data.clone());
+        }, budget_ms);
+        let _ = writeln!(log, "bench\t{}\t{}\t{}\t{:.0}\t{:.0}", name, format, data.len(), pack_rate, unpack_rate);
+    }
+}
+
+fn main() {
+    let stage_arg = std::env::args().nth(1).expect("usage: ser_gate_host <stage dir>");
+    let stage = Path::new(&stage_arg);
+    let _ = fs::create_dir_all(stage.join("out"));
+    let stdout = std::io::stdout();
+    let mut log = std::io::BufWriter::new(stdout.lock());
+    let bench_file = stage.join("bench.ms");
+    if bench_file.exists() {
+        let budget_ms: f64 = fs::read_to_string(&bench_file).unwrap_or_default().trim().parse().unwrap_or(100.0);
+{{#each records}}
+        bench_record::<{{path}}>(stage, "{{canonicalName}}", budget_ms, &mut log);
+{{/each}}
+        let _ = writeln!(log, "done\t0");
+        return;
+    }
+    let mut total = 0;
+{{#each records}}
+    total += run_record::<{{path}}>(stage, "{{canonicalName}}", &mut log);
+{{/each}}
+    let _ = writeln!(log, "done\t{}", total);
+}

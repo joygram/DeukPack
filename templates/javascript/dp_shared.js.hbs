@@ -1,0 +1,87 @@
+// DeukPack object surface shared by every generated record: descriptor builders, dpSet type checks, dump, clone.
+// Generated: edit the schema, not this file.
+
+export class DpTypeError extends Error {
+  constructor(record, message) {
+    super(`[${record}] ${message}`);
+    this.name = 'DpTypeError';
+  }
+}
+
+// A descriptor field in one line.
+export function dpF(id, schemaName, memberName, cardinality, hasDefault, type) {
+  return Object.freeze({ id, schemaName, memberName, cardinality, hasDefault, type });
+}
+
+export const dpT = Object.freeze({
+  of: (schemaKind) => Object.freeze({ schemaKind }),
+  record: (recordType) => Object.freeze({ schemaKind: 'record', recordType }),
+  enum: (enumType) => Object.freeze({ schemaKind: 'enum', enumType }),
+  list: (element) => Object.freeze({ schemaKind: 'list', element }),
+  set: (element) => Object.freeze({ schemaKind: 'set', element }),
+  map: (key, value) => Object.freeze({ schemaKind: 'map', key, value }),
+});
+
+// dpSet: the value must already be the member's kind; nothing is converted.
+const DP_KIND_CHECK = Object.freeze({
+  bool: (value) => typeof value === 'boolean',
+  integer: (value) => typeof value === 'number' && Number.isInteger(value),
+  float: (value) => typeof value === 'number' && !Number.isNaN(value),
+  bigint: (value) => typeof value === 'bigint',
+  string: (value) => typeof value === 'string',
+  binary: (value) => value instanceof Uint8Array,
+  enum: (value) => typeof value === 'number' && Number.isInteger(value),
+  record: (value) => typeof value === 'object' && value !== null,
+  list: (value) => Array.isArray(value),
+  set: (value) => value instanceof Set,
+  map: (value) => value instanceof Map,
+});
+
+export function dpExpect(check, label, value, record, fieldId, schemaName) {
+  if (!DP_KIND_CHECK[check](value)) {
+    throw new DpTypeError(record, `field ${fieldId} (${schemaName}) expects ${label}, received ${typeof value}`);
+  }
+  return value;
+}
+
+function dpDumpScalar(value) {
+  if (typeof value === 'bigint') return `${value.toString()}n`;
+  if (value instanceof Uint8Array) return `<binary ${value.length}B>`;
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    return value;
+  }
+  return `<unsupported ${typeof value}>`;
+}
+
+export function dpDumpAny(value, seen) {
+  if (value === null || value === undefined) return '<absent>';
+  if (typeof value === 'object') {
+    if (typeof value.dpDump === 'function') return value.dpDump(seen);
+    if (Array.isArray(value)) return value.map((entry) => dpDumpAny(entry, seen));
+    if (value instanceof Set) return [...value].map((entry) => dpDumpAny(entry, seen));
+    if (value instanceof Map) {
+      const out = {};
+      for (const [key, entry] of value) out[String(key)] = dpDumpAny(entry, seen);
+      return out;
+    }
+  }
+  return dpDumpScalar(value);
+}
+
+export function dpDumpEnum(value, dumpName) {
+  return value === null || value === undefined ? '<absent>' : dumpName(value);
+}
+
+export function dpCloneAny(value) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'object') {
+    if (typeof value.dpClone === 'function') return value.dpClone();
+    if (value instanceof Uint8Array) return value.slice();
+    if (Array.isArray(value)) return value.map(dpCloneAny);
+    if (value instanceof Set) return new Set([...value].map(dpCloneAny));
+    if (value instanceof Map) {
+      return new Map([...value].map(([key, entry]) => [key, dpCloneAny(entry)]));
+    }
+  }
+  return value;
+}

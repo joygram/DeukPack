@@ -1,0 +1,142 @@
+{{#each imports}}
+import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
+{{/each}}
+
+const details: string[] = [];
+let schemaObserved = true;
+let shapesObserved = true;
+let failFirst = true;
+
+function canonical(value: unknown): string {
+  if (value === null || value === undefined) return 'absent';
+  if (typeof value === 'bigint') return `b:${value.toString()}`;
+  if (value instanceof Uint8Array) return `x:${Array.from(value).join(',')}`;
+  if (Array.isArray(value)) return `l:[${value.map(canonical).join(',')}]`;
+  if (value instanceof Set) return `s:[${[...value].map(canonical).sort().join(',')}]`;
+  if (value instanceof Map) {
+    return `m:[${[...value.entries()]
+      .map(([key, entry]) => `${canonical(key)}=>${canonical(entry)}`)
+      .sort()
+      .join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const record = value as { dpDump?: () => unknown };
+    if (typeof record.dpDump === 'function') return `r:${JSON.stringify(record.dpDump())}`;
+    return `o:${JSON.stringify(value)}`;
+  }
+  return `${typeof value}:${String(value)}`;
+}
+
+function throws(action: () => void): boolean {
+  try {
+    action();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+{{#each records}}
+{
+  const subject = new {{recordName}}();
+  const schema = subject.dpSchema();
+  if (schema.recordName !== '{{recordName}}' || schema.fields.length !== {{fieldCount}}) {
+    schemaObserved = false;
+    details.push('schema {{recordName}}: descriptor head mismatch');
+  }
+{{#each fields}}
+  {
+    const field = schema.fields[{{@index}}];
+    if (
+      !field ||
+      field.id !== {{id}} ||
+      field.schemaName !== '{{schemaName}}' ||
+      field.cardinality !== '{{cardinality}}' ||
+      field.type.schemaKind !== '{{schemaKind}}' ||
+      field.hasDefault !== {{#if hasDefault}}true{{else}}false{{/if}}
+    ) {
+      schemaObserved = false;
+      details.push('schema {{../recordName}}.{{schemaName}}: descriptor mismatch');
+    }
+  }
+{{/each}}
+{{#each fields}}
+{{#if hasDefault}}
+  {{#with defaultValue}}
+  {
+    const declared = {{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}[{{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}}]{{/if}}{{#if isSet}}new Set([{{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}}]){{/if}}{{#if isMap}}new Map([{{#each entries}}[{{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}], {{/each}}]){{/if}}{{#if isRecord}}{{{literal}}}{{/if}};
+    if (canonical(subject.dpGet({{../id}})) !== canonical(declared)) {
+      shapesObserved = false;
+      details.push('shapes {{../../recordName}}.{{../schemaName}}: declared default not observed');
+    }
+  }
+  {{/with}}
+{{/if}}
+{{#if isOptional}}
+  if (subject.dpGet({{id}}) !== undefined && subject.dpGet({{id}}) !== null) {
+    shapesObserved = false;
+    details.push('shapes {{../recordName}}.{{schemaName}}: optional field not absent initially');
+  }
+{{/if}}
+{{/each}}
+{{#each fields}}
+  {
+    {{#with sample}}
+    const sample = {{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}new {{recordType}}(){{/if}}{{#if isList}}[{{#each values}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}new {{recordType}}(){{/if}}, {{/each}}]{{/if}}{{#if isSet}}new Set([{{#each values}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}new {{recordType}}(){{/if}}, {{/each}}]){{/if}}{{#if isMap}}new Map([{{#each entries}}[{{#with key}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}new {{recordType}}(){{/if}}{{/with}}], {{/each}}]){{/if}};
+    {{/with}}
+    subject.dpSet({{id}}, sample);
+    if (canonical(subject.dpGet({{id}})) !== canonical(sample)) {
+      shapesObserved = false;
+      details.push('shapes {{../recordName}}.{{schemaName}}: dpSet/dpGet round trip mismatch');
+    }
+    {{#with mismatch}}
+    if (!throws(() => subject.dpSet({{../id}}, {{#if isBool}}true{{/if}}{{#if isString}}{{{quoted}}}{{/if}}))) {
+      failFirst = false;
+      details.push('failFirst {{../../recordName}}.{{../schemaName}}: wrong-kind value was accepted');
+    }
+    {{/with}}
+  }
+{{/each}}
+  if (!throws(() => subject.dpGet(9999))) {
+    failFirst = false;
+    details.push('failFirst {{recordName}}: dpGet unknown field id was accepted');
+  }
+  if (!throws(() => subject.dpSet(9999, 'anything'))) {
+    failFirst = false;
+    details.push('failFirst {{recordName}}: dpSet unknown field id was accepted');
+  }
+}
+{{/each}}
+
+{{#each enums}}
+{
+  if ({{enumName}}FromWire({{firstWireValue}}) !== {{enumName}}.{{firstMemberName}}) {
+    shapesObserved = false;
+    details.push('shapes {{enumName}}: wire to member conversion mismatch');
+  }
+  if ({{enumName}}ToSchemaName({{enumName}}.{{firstMemberName}}) !== '{{firstSchemaName}}') {
+    shapesObserved = false;
+    details.push('shapes {{enumName}}: member to schema name mismatch');
+  }
+  if ({{enumName}}FromSchemaName('{{firstSchemaName}}') !== {{enumName}}.{{firstMemberName}}) {
+    shapesObserved = false;
+    details.push('shapes {{enumName}}: schema name to member mismatch');
+  }
+  if (!throws(() => {{enumName}}FromWire({{unknownWireValue}}))) {
+    failFirst = false;
+    details.push('failFirst {{enumName}}: unknown wire value was accepted');
+  }
+  if (!throws(() => {{enumName}}FromSchemaName('{{unknownSchemaName}}'))) {
+    failFirst = false;
+    details.push('failFirst {{enumName}}: unknown schema name was accepted');
+  }
+}
+{{/each}}
+
+for (const detail of details) {
+  console.error(`[dp-observe] detail ${detail}`);
+}
+console.log(`[dp-observe] schemaObserved ${schemaObserved ? 'ok' : 'fail'}`);
+console.log(`[dp-observe] shapesObserved ${shapesObserved ? 'ok' : 'fail'}`);
+console.log(`[dp-observe] failFirst ${failFirst ? 'ok' : 'fail'}`);
+process.exit(schemaObserved && shapesObserved && failFirst ? 0 : 1);

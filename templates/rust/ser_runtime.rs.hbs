@@ -1,0 +1,3652 @@
+// DeukPack serializer runtime: dppack, xtbinary, xtcompact, dpjson, dpcsv and xpb over one writer / reader
+// operation set. Every read returns a protocol error on malformed input; nothing panics on wire data.
+#![allow(dead_code, clippy::all)]
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DpType {
+    Stop = 0,
+    Bool = 2,
+    Byte = 3,
+    SByte = 4,
+    Int16 = 5,
+    UInt16 = 6,
+    Int32 = 7,
+    UInt32 = 8,
+    Int64 = 9,
+    UInt64 = 10,
+    Float = 11,
+    Double = 12,
+    String = 13,
+    Binary = 14,
+    Struct = 15,
+    List = 16,
+    Set = 17,
+    Map = 18,
+}
+
+impl DpType {
+    fn raw(self) -> u8 {
+        self as u8
+    }
+}
+
+pub type DpFieldTable = &'static [(i32, &'static str)];
+
+pub const DP_MAX_LENGTH: usize = 10 * 1024 * 1024;
+pub const DP_MAX_COUNT: usize = 1_000_000;
+pub const DP_MAX_DEPTH: usize = 64;
+
+pub const DP_FORMATS: &[&str] = &[{{#each formats}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}}];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct {{errorType}}(pub String);
+
+impl fmt::Display for {{errorType}} {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[deukpack] {}", self.0)
+    }
+}
+
+impl std::error::Error for {{errorType}} {}
+
+pub type DpResult<T> = Result<T, {{errorType}}>;
+
+pub fn dp_fail<T>(message: impl Into<String>) -> DpResult<T> {
+    Err({{errorType}}(message.into()))
+}
+
+const MAGIC0: u8 = 0x44;
+const MAGIC1: u8 = 0x50;
+const VERSION: u8 = 0x03;
+const FORMAT_PACK: u8 = 2;
+
+fn check_count(count: u64) -> DpResult<usize> {
+    if count > DP_MAX_COUNT as u64 {
+        return dp_fail(format!("element count {} exceeds limit {}", count, DP_MAX_COUNT));
+    }
+    Ok(count as usize)
+}
+
+fn check_depth(depth: usize) -> DpResult<()> {
+    if depth > DP_MAX_DEPTH {
+        return dp_fail(format!("nesting exceeds {}", DP_MAX_DEPTH));
+    }
+    Ok(())
+}
+
+fn check_length(length: u64) -> DpResult<usize> {
+    if length > DP_MAX_LENGTH as u64 {
+        return dp_fail(format!("length {} exceeds limit {}", length, DP_MAX_LENGTH));
+    }
+    Ok(length as usize)
+}
+
+fn type_mismatch<T>(expected: u32, actual: u32) -> DpResult<T> {
+    dp_fail(format!("wire type {} does not match schema type {}", actual, expected))
+}
+
+fn utf8_text(data: &[u8]) -> DpResult<String> {
+    match std::str::from_utf8(data) {
+        Ok(text) => Ok(text.to_owned()),
+        Err(_) => dp_fail("invalid utf-8 payload"),
+    }
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut i = 0;
+    while i < data.len() {
+        let a = data[i] as usize;
+        let b = if i + 1 < data.len() { data[i + 1] as usize } else { 0 };
+        let c = if i + 2 < data.len() { data[i + 2] as usize } else { 0 };
+        out.push(BASE64[a >> 2] as char);
+        out.push(BASE64[((a & 3) << 4) | (b >> 4)] as char);
+        out.push(if i + 1 < data.len() { BASE64[((b & 15) << 2) | (c >> 6)] as char } else { '=' });
+        out.push(if i + 2 < data.len() { BASE64[c & 63] as char } else { '=' });
+        i += 3;
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> DpResult<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return dp_fail("base64 length is not a multiple of 4");
+    }
+    let pad = if bytes.len() >= 2 && &bytes[bytes.len() - 2..] == b"==" {
+        2
+    } else if !bytes.is_empty() && bytes[bytes.len() - 1] == b'=' {
+        1
+    } else {
+        0
+    };
+    let total = bytes.len() / 4 * 3 - pad;
+    let mut out = Vec::with_capacity(total);
+    let mut i = 0;
+    while i < bytes.len() {
+        let last = i + 4 >= bytes.len();
+        let mut chunk: u32 = 0;
+        for j in 0..4 {
+            let ch = bytes[i + j];
+            let mut value = 0u32;
+            if !(ch == b'=' && last && j >= 4 - pad) {
+                match BASE64.iter().position(|&c| c == ch) {
+                    Some(found) => value = found as u32,
+                    None => return dp_fail("invalid base64 character"),
+                }
+            }
+            chunk = (chunk << 6) | value;
+        }
+        if out.len() < total {
+            out.push(((chunk >> 16) & 255) as u8);
+        }
+        if out.len() < total {
+            out.push(((chunk >> 8) & 255) as u8);
+        }
+        if out.len() < total {
+            out.push((chunk & 255) as u8);
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+fn narrow_float(value: f64) -> f32 {
+    if value.is_nan() {
+        return f32::NAN;
+    }
+    let magnitude = value.abs();
+    if magnitude > f32::MAX as f64 {
+        // 0x1.ffffffp127: the midpoint between f32::MAX and the next power of two
+        let limit = f64::from_bits(0x47efffffe0000000);
+        let rounded = if magnitude >= limit { f32::INFINITY } else { f32::MAX };
+        return if value < 0.0 { -rounded } else { rounded };
+    }
+    value as f32
+}
+
+// ── output / input ──────────────────────────────────────────────────────
+
+#[derive(Default)]
+pub struct DpOutput {
+    buf: Vec<u8>,
+}
+
+impl DpOutput {
+    pub fn new() -> Self {
+        DpOutput { buf: Vec::new() }
+    }
+
+    pub fn byte(&mut self, value: u8) {
+        self.buf.push(value);
+    }
+
+    pub fn bytes(&mut self, data: &[u8]) {
+        self.buf.extend_from_slice(data);
+    }
+
+    pub fn text(&mut self, value: &str) {
+        self.buf.extend_from_slice(value.as_bytes());
+    }
+
+    pub fn varint(&mut self, mut value: u32) {
+        while value >= 0x80 {
+            self.buf.push((value as u8) | 0x80);
+            value >>= 7;
+        }
+        self.buf.push(value as u8);
+    }
+
+    pub fn varint64(&mut self, mut value: u64) {
+        while value >= 0x80 {
+            self.buf.push((value as u8) | 0x80);
+            value >>= 7;
+        }
+        self.buf.push(value as u8);
+    }
+
+    pub fn counted(&mut self, data: &[u8]) {
+        self.varint(data.len() as u32);
+        self.buf.extend_from_slice(data);
+    }
+
+    pub fn u16(&mut self, value: u16, little: bool) {
+        self.buf.extend_from_slice(&if little { value.to_le_bytes() } else { value.to_be_bytes() });
+    }
+
+    pub fn u32(&mut self, value: u32, little: bool) {
+        self.buf.extend_from_slice(&if little { value.to_le_bytes() } else { value.to_be_bytes() });
+    }
+
+    pub fn u64(&mut self, value: u64, little: bool) {
+        self.buf.extend_from_slice(&if little { value.to_le_bytes() } else { value.to_be_bytes() });
+    }
+
+    pub fn f32(&mut self, value: f32, little: bool) {
+        self.u32(value.to_bits(), little);
+    }
+
+    pub fn f64(&mut self, value: f64, little: bool) {
+        self.u64(value.to_bits(), little);
+    }
+
+    pub fn size(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.buf
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.buf.clone()
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+// The readable window over one in-memory buffer. Offsets are absolute in the buffer.
+pub struct DpInput {
+    data: Vec<u8>,
+    pos: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct DpWindow {
+    pos: usize,
+    end: usize,
+}
+
+impl DpInput {
+    pub fn new(data: Vec<u8>) -> Self {
+        let end = data.len();
+        DpInput { data, pos: 0, end }
+    }
+
+    pub fn ensure(&self, count: usize) -> bool {
+        self.end - self.pos >= count
+    }
+
+    pub fn offset(&self) -> usize {
+        self.pos
+    }
+
+    fn need(&self, count: usize) -> DpResult<()> {
+        if self.end - self.pos < count {
+            return dp_fail(format!("unexpected end of input, {} more byte(s) required", count));
+        }
+        Ok(())
+    }
+
+    pub fn at_end(&self) -> bool {
+        self.pos >= self.end
+    }
+
+    pub fn byte(&mut self) -> DpResult<u8> {
+        self.need(1)?;
+        let value = self.data[self.pos];
+        self.pos += 1;
+        Ok(value)
+    }
+
+    // The byte `offset` ahead of the cursor, or -1 past the readable end.
+    pub fn peek_at(&self, offset: usize) -> i32 {
+        if self.end - self.pos <= offset {
+            return -1;
+        }
+        self.data[self.pos + offset] as i32
+    }
+
+    pub fn advance(&mut self, count: usize) -> DpResult<()> {
+        self.need(count)?;
+        self.pos += count;
+        Ok(())
+    }
+
+    // Consumes `count` bytes and returns their range in the buffer.
+    pub fn borrow_range(&mut self, count: usize) -> DpResult<(usize, usize)> {
+        check_length(count as u64)?;
+        self.need(count)?;
+        let start = self.pos;
+        self.pos += count;
+        Ok((start, start + count))
+    }
+
+    pub fn slice(&self, range: (usize, usize)) -> &[u8] {
+        &self.data[range.0..range.1]
+    }
+
+    pub fn take(&mut self, count: usize) -> DpResult<Vec<u8>> {
+        let range = self.borrow_range(count)?;
+        Ok(self.data[range.0..range.1].to_vec())
+    }
+
+    pub fn narrow(&mut self, first: usize, last: usize) -> DpWindow {
+        let saved = DpWindow { pos: self.pos, end: self.end };
+        self.pos = first;
+        self.end = last;
+        saved
+    }
+
+    pub fn restore(&mut self, saved: DpWindow) {
+        self.pos = saved.pos;
+        self.end = saved.end;
+    }
+
+    fn fixed<const N: usize>(&mut self) -> DpResult<[u8; N]> {
+        self.need(N)?;
+        let mut raw = [0u8; N];
+        raw.copy_from_slice(&self.data[self.pos..self.pos + N]);
+        self.pos += N;
+        Ok(raw)
+    }
+
+    pub fn u16(&mut self, little: bool) -> DpResult<u16> {
+        let raw = self.fixed::<2>()?;
+        Ok(if little { u16::from_le_bytes(raw) } else { u16::from_be_bytes(raw) })
+    }
+
+    pub fn u32(&mut self, little: bool) -> DpResult<u32> {
+        let raw = self.fixed::<4>()?;
+        Ok(if little { u32::from_le_bytes(raw) } else { u32::from_be_bytes(raw) })
+    }
+
+    pub fn u64(&mut self, little: bool) -> DpResult<u64> {
+        let raw = self.fixed::<8>()?;
+        Ok(if little { u64::from_le_bytes(raw) } else { u64::from_be_bytes(raw) })
+    }
+
+    pub fn f32(&mut self, little: bool) -> DpResult<f32> {
+        Ok(f32::from_bits(self.u32(little)?))
+    }
+
+    pub fn f64(&mut self, little: bool) -> DpResult<f64> {
+        Ok(f64::from_bits(self.u64(little)?))
+    }
+
+    pub fn varint(&mut self) -> DpResult<u32> {
+        let mut result: u64 = 0;
+        let mut shift = 0;
+        while shift < 35 {
+            let b = self.byte()?;
+            result |= ((b & 0x7f) as u64) << shift;
+            if b & 0x80 == 0 {
+                if result > 0xffff_ffff {
+                    return dp_fail("varint exceeds 32 bits");
+                }
+                return Ok(result as u32);
+            }
+            shift += 7;
+        }
+        dp_fail("varint exceeds 5 bytes")
+    }
+
+    pub fn varint64(&mut self) -> DpResult<u64> {
+        let mut result: u64 = 0;
+        let mut shift = 0;
+        while shift < 70 {
+            let b = self.byte()?;
+            if shift < 64 {
+                result |= ((b & 0x7f) as u64) << shift;
+            }
+            if b & 0x80 == 0 {
+                return Ok(result);
+            }
+            shift += 7;
+        }
+        dp_fail("varint exceeds 10 bytes")
+    }
+}
+
+// ── codec operation set ─────────────────────────────────────────────────
+
+pub trait DpWriter {
+    // true when the format leaves zero values of fields without presence or declared default off the wire (proto3)
+    fn drops_zero(&self) -> bool {
+        false
+    }
+    // the next list or set of scalars writes each element under its own tag (xpb unpacked: proto2's default,
+    // [packed = false]); formats without packing ignore it
+    fn unpacked(&mut self) {}
+    fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()>;
+    fn struct_end(&mut self) -> DpResult<()>;
+    fn field_begin(&mut self, id: i32, name: &str, ty: DpType) -> DpResult<()>;
+    fn field_end(&mut self) -> DpResult<()>;
+    fn bool_(&mut self, value: bool) -> DpResult<()>;
+    fn i8(&mut self, value: i8) -> DpResult<()>;
+    fn u8(&mut self, value: u8) -> DpResult<()>;
+    fn i16(&mut self, value: i16) -> DpResult<()>;
+    fn u16(&mut self, value: u16) -> DpResult<()>;
+    fn i32(&mut self, value: i32) -> DpResult<()>;
+    fn u32(&mut self, value: u32) -> DpResult<()>;
+    fn i64(&mut self, value: i64) -> DpResult<()>;
+    fn u64(&mut self, value: u64) -> DpResult<()>;
+    fn f32(&mut self, value: f32) -> DpResult<()>;
+    fn f64(&mut self, value: f64) -> DpResult<()>;
+    fn string(&mut self, value: &str) -> DpResult<()>;
+    fn binary(&mut self, value: &[u8]) -> DpResult<()>;
+    fn list_begin(&mut self, element: DpType, count: usize) -> DpResult<()>;
+    fn list_end(&mut self) -> DpResult<()>;
+    fn set_begin(&mut self, element: DpType, count: usize) -> DpResult<()>;
+    fn set_end(&mut self) -> DpResult<()>;
+    fn map_begin(&mut self, key: DpType, value: DpType, count: usize) -> DpResult<()>;
+    fn map_end(&mut self) -> DpResult<()>;
+}
+
+pub trait DpReader {
+    // true when the format drops zero values from the wire, so an absent required field reads as zero.
+    fn absent_is_zero(&self) -> bool {
+        false
+    }
+    fn at_end(&mut self) -> bool;
+    fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()>;
+    fn struct_end(&mut self) -> DpResult<()>;
+    fn field_begin(&mut self) -> DpResult<i32>;
+    fn field_end(&mut self) -> DpResult<()>;
+    fn expect(&mut self, ty: DpType) -> DpResult<()>;
+    fn skip(&mut self) -> DpResult<()>;
+    fn bool_(&mut self) -> DpResult<bool>;
+    fn i8(&mut self) -> DpResult<i8>;
+    fn u8(&mut self) -> DpResult<u8>;
+    fn i16(&mut self) -> DpResult<i16>;
+    fn u16(&mut self) -> DpResult<u16>;
+    fn i32(&mut self) -> DpResult<i32>;
+    fn u32(&mut self) -> DpResult<u32>;
+    fn i64(&mut self) -> DpResult<i64>;
+    fn u64(&mut self) -> DpResult<u64>;
+    fn f32(&mut self) -> DpResult<f32>;
+    fn f64(&mut self) -> DpResult<f64>;
+    fn string(&mut self) -> DpResult<String>;
+    fn binary(&mut self) -> DpResult<Vec<u8>>;
+    fn list_begin(&mut self, element: DpType) -> DpResult<usize>;
+    fn list_end(&mut self) -> DpResult<()>;
+    fn set_begin(&mut self, element: DpType) -> DpResult<usize>;
+    fn set_end(&mut self) -> DpResult<()>;
+    fn map_begin(&mut self, key: DpType, value: DpType) -> DpResult<usize>;
+    fn map_end(&mut self) -> DpResult<()>;
+}
+
+// ── dppack ──────────────────────────────────────────────────────────────
+
+pub struct DpPackWriter<'a> {
+    out: &'a mut DpOutput,
+    depth: usize,
+}
+
+impl<'a> DpPackWriter<'a> {
+    pub fn new(out: &'a mut DpOutput) -> Self {
+        DpPackWriter { out, depth: 0 }
+    }
+}
+
+impl<'a> DpWriter for DpPackWriter<'a> {
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        if self.depth == 0 {
+            self.out.bytes(&[MAGIC0, MAGIC1, VERSION, FORMAT_PACK]);
+        }
+        self.depth += 1;
+        check_depth(self.depth)
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.out.byte(0);
+        self.depth -= 1;
+        Ok(())
+    }
+    fn field_begin(&mut self, id: i32, _name: &str, ty: DpType) -> DpResult<()> {
+        self.out.byte(ty.raw());
+        self.out.varint(id as u32);
+        Ok(())
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self, value: bool) -> DpResult<()> {
+        self.out.byte(if value { 1 } else { 0 });
+        Ok(())
+    }
+    fn i8(&mut self, value: i8) -> DpResult<()> {
+        self.out.byte(value as u8);
+        Ok(())
+    }
+    fn u8(&mut self, value: u8) -> DpResult<()> {
+        self.out.byte(value);
+        Ok(())
+    }
+    fn i16(&mut self, value: i16) -> DpResult<()> {
+        self.out.u16(value as u16, true);
+        Ok(())
+    }
+    fn u16(&mut self, value: u16) -> DpResult<()> {
+        self.out.u16(value, true);
+        Ok(())
+    }
+    fn i32(&mut self, value: i32) -> DpResult<()> {
+        self.out.u32(value as u32, true);
+        Ok(())
+    }
+    fn u32(&mut self, value: u32) -> DpResult<()> {
+        self.out.u32(value, true);
+        Ok(())
+    }
+    fn i64(&mut self, value: i64) -> DpResult<()> {
+        self.out.u64(value as u64, true);
+        Ok(())
+    }
+    fn u64(&mut self, value: u64) -> DpResult<()> {
+        self.out.u64(value, true);
+        Ok(())
+    }
+    fn f32(&mut self, value: f32) -> DpResult<()> {
+        self.out.f32(value, true);
+        Ok(())
+    }
+    fn f64(&mut self, value: f64) -> DpResult<()> {
+        self.out.f64(value, true);
+        Ok(())
+    }
+    fn string(&mut self, value: &str) -> DpResult<()> {
+        self.out.counted(value.as_bytes());
+        Ok(())
+    }
+    fn binary(&mut self, value: &[u8]) -> DpResult<()> {
+        self.out.counted(value);
+        Ok(())
+    }
+    fn list_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.out.byte(element.raw());
+        self.out.varint(count as u32);
+        Ok(())
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.list_begin(element, count)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType, count: usize) -> DpResult<()> {
+        self.out.byte(key.raw());
+        self.out.byte(value.raw());
+        self.out.varint(count as u32);
+        Ok(())
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+pub struct DpPackReader<'a> {
+    input: &'a mut DpInput,
+    depth: usize,
+    last: u8,
+}
+
+impl<'a> DpPackReader<'a> {
+    pub fn new(input: &'a mut DpInput) -> Self {
+        DpPackReader { input, depth: 0, last: 0 }
+    }
+
+    fn length(&mut self) -> DpResult<usize> {
+        let raw = self.input.varint()?;
+        check_length(raw as u64)
+    }
+
+    fn skip_value(&mut self, ty: u8, depth: usize) -> DpResult<()> {
+        check_depth(depth)?;
+        match ty {
+            2 | 3 | 4 => self.input.advance(1),
+            5 | 6 => self.input.advance(2),
+            7 | 8 | 11 => self.input.advance(4),
+            9 | 10 | 12 => self.input.advance(8),
+            13 | 14 => {
+                let length = self.length()?;
+                self.input.advance(length)
+            }
+            15 => loop {
+                let inner = self.input.byte()?;
+                if inner == 0 {
+                    return Ok(());
+                }
+                self.input.varint()?;
+                self.skip_value(inner, depth + 1)?;
+            },
+            16 | 17 => {
+                let element = self.input.byte()?;
+                let count = check_count(self.input.varint()? as u64)?;
+                for _ in 0..count {
+                    self.skip_value(element, depth + 1)?;
+                }
+                Ok(())
+            }
+            18 => {
+                let key = self.input.byte()?;
+                let value = self.input.byte()?;
+                let count = check_count(self.input.varint()? as u64)?;
+                for _ in 0..count {
+                    self.skip_value(key, depth + 1)?;
+                    self.skip_value(value, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => dp_fail(format!("unknown dppack wire type {}", ty)),
+        }
+    }
+}
+
+impl<'a> DpReader for DpPackReader<'a> {
+    fn at_end(&mut self) -> bool {
+        self.input.at_end()
+    }
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        if self.depth == 0 {
+            if self.input.byte()? != MAGIC0 || self.input.byte()? != MAGIC1 {
+                return dp_fail("dppack magic missing");
+            }
+            let version = self.input.byte()?;
+            if version != VERSION {
+                return dp_fail(format!("unsupported dppack version {}", version));
+            }
+            let format = self.input.byte()?;
+            if format != FORMAT_PACK {
+                return dp_fail(format!("envelope format {} is not dppack", format));
+            }
+        }
+        self.depth += 1;
+        check_depth(self.depth)
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.depth -= 1;
+        Ok(())
+    }
+    fn field_begin(&mut self) -> DpResult<i32> {
+        let ty = self.input.byte()?;
+        if ty == 0 {
+            return Ok(0);
+        }
+        self.last = ty;
+        let id = self.input.varint()?;
+        if id == 0 {
+            return dp_fail("field id 0 is reserved");
+        }
+        if id > i32::MAX as u32 {
+            return dp_fail(format!("field id {} exceeds 32 bits", id));
+        }
+        Ok(id as i32)
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn expect(&mut self, ty: DpType) -> DpResult<()> {
+        if self.last != ty.raw() {
+            return type_mismatch(ty.raw() as u32, self.last as u32);
+        }
+        Ok(())
+    }
+    fn skip(&mut self) -> DpResult<()> {
+        let (last, depth) = (self.last, self.depth);
+        self.skip_value(last, depth)
+    }
+    fn bool_(&mut self) -> DpResult<bool> {
+        let value = self.input.byte()?;
+        if value > 1 {
+            return dp_fail(format!("bool byte {} is neither 0 nor 1", value));
+        }
+        Ok(value == 1)
+    }
+    fn i8(&mut self) -> DpResult<i8> {
+        Ok(self.input.byte()? as i8)
+    }
+    fn u8(&mut self) -> DpResult<u8> {
+        self.input.byte()
+    }
+    fn i16(&mut self) -> DpResult<i16> {
+        Ok(self.input.u16(true)? as i16)
+    }
+    fn u16(&mut self) -> DpResult<u16> {
+        self.input.u16(true)
+    }
+    fn i32(&mut self) -> DpResult<i32> {
+        Ok(self.input.u32(true)? as i32)
+    }
+    fn u32(&mut self) -> DpResult<u32> {
+        self.input.u32(true)
+    }
+    fn i64(&mut self) -> DpResult<i64> {
+        Ok(self.input.u64(true)? as i64)
+    }
+    fn u64(&mut self) -> DpResult<u64> {
+        self.input.u64(true)
+    }
+    fn f32(&mut self) -> DpResult<f32> {
+        self.input.f32(true)
+    }
+    fn f64(&mut self) -> DpResult<f64> {
+        self.input.f64(true)
+    }
+    fn string(&mut self) -> DpResult<String> {
+        let length = self.length()?;
+        let range = self.input.borrow_range(length)?;
+        utf8_text(self.input.slice(range))
+    }
+    fn binary(&mut self) -> DpResult<Vec<u8>> {
+        let length = self.length()?;
+        self.input.take(length)
+    }
+    fn list_begin(&mut self, element: DpType) -> DpResult<usize> {
+        let actual = self.input.byte()?;
+        if actual != element.raw() {
+            return type_mismatch(element.raw() as u32, actual as u32);
+        }
+        check_count(self.input.varint()? as u64)
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType) -> DpResult<usize> {
+        self.list_begin(element)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType) -> DpResult<usize> {
+        let k = self.input.byte()?;
+        let v = self.input.byte()?;
+        if k != key.raw() {
+            return type_mismatch(key.raw() as u32, k as u32);
+        }
+        if v != value.raw() {
+            return type_mismatch(value.raw() as u32, v as u32);
+        }
+        check_count(self.input.varint()? as u64)
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+// ── xtbinary (Apache Thrift TBinaryProtocol, struct serialization) ──────
+
+const TT_BOOL: u8 = 2;
+const TT_BYTE: u8 = 3;
+const TT_DOUBLE: u8 = 4;
+const TT_I16: u8 = 6;
+const TT_I32: u8 = 8;
+const TT_I64: u8 = 10;
+const TT_STRING: u8 = 11;
+const TT_STRUCT: u8 = 12;
+const TT_MAP: u8 = 13;
+const TT_SET: u8 = 14;
+const TT_LIST: u8 = 15;
+
+fn thrift_type(ty: DpType) -> DpResult<u8> {
+    Ok(match ty {
+        DpType::Bool => TT_BOOL,
+        DpType::Byte | DpType::SByte => TT_BYTE,
+        DpType::Int16 | DpType::UInt16 => TT_I16,
+        DpType::Int32 | DpType::UInt32 => TT_I32,
+        DpType::Int64 | DpType::UInt64 => TT_I64,
+        DpType::Float | DpType::Double => TT_DOUBLE,
+        DpType::String | DpType::Binary => TT_STRING,
+        DpType::Struct => TT_STRUCT,
+        DpType::Map => TT_MAP,
+        DpType::Set => TT_SET,
+        DpType::List => TT_LIST,
+        DpType::Stop => return dp_fail("schema type 0 has no thrift type"),
+    })
+}
+
+fn check_thrift_field_id(id: i32) -> DpResult<()> {
+    if id > 32767 {
+        return dp_fail(format!("field id {} exceeds the thrift i16 range", id));
+    }
+    Ok(())
+}
+
+pub struct XtBinaryWriter<'a> {
+    out: &'a mut DpOutput,
+    depth: usize,
+}
+
+impl<'a> XtBinaryWriter<'a> {
+    pub fn new(out: &'a mut DpOutput) -> Self {
+        XtBinaryWriter { out, depth: 0 }
+    }
+    fn counted(&mut self, data: &[u8]) {
+        self.out.u32(data.len() as u32, false);
+        self.out.bytes(data);
+    }
+}
+
+impl<'a> DpWriter for XtBinaryWriter<'a> {
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        self.depth += 1;
+        check_depth(self.depth)
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.out.byte(0);
+        self.depth -= 1;
+        Ok(())
+    }
+    fn field_begin(&mut self, id: i32, _name: &str, ty: DpType) -> DpResult<()> {
+        check_thrift_field_id(id)?;
+        self.out.byte(thrift_type(ty)?);
+        self.out.u16(id as u16, false);
+        Ok(())
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self, value: bool) -> DpResult<()> {
+        self.out.byte(if value { 1 } else { 0 });
+        Ok(())
+    }
+    fn i8(&mut self, value: i8) -> DpResult<()> {
+        self.out.byte(value as u8);
+        Ok(())
+    }
+    fn u8(&mut self, value: u8) -> DpResult<()> {
+        self.out.byte(value);
+        Ok(())
+    }
+    fn i16(&mut self, value: i16) -> DpResult<()> {
+        self.out.u16(value as u16, false);
+        Ok(())
+    }
+    fn u16(&mut self, value: u16) -> DpResult<()> {
+        self.out.u16(value, false);
+        Ok(())
+    }
+    fn i32(&mut self, value: i32) -> DpResult<()> {
+        self.out.u32(value as u32, false);
+        Ok(())
+    }
+    fn u32(&mut self, value: u32) -> DpResult<()> {
+        self.out.u32(value, false);
+        Ok(())
+    }
+    fn i64(&mut self, value: i64) -> DpResult<()> {
+        self.out.u64(value as u64, false);
+        Ok(())
+    }
+    fn u64(&mut self, value: u64) -> DpResult<()> {
+        self.out.u64(value, false);
+        Ok(())
+    }
+    fn f32(&mut self, value: f32) -> DpResult<()> {
+        self.out.f64(value as f64, false);
+        Ok(())
+    }
+    fn f64(&mut self, value: f64) -> DpResult<()> {
+        self.out.f64(value, false);
+        Ok(())
+    }
+    fn string(&mut self, value: &str) -> DpResult<()> {
+        self.counted(value.as_bytes());
+        Ok(())
+    }
+    fn binary(&mut self, value: &[u8]) -> DpResult<()> {
+        self.counted(value);
+        Ok(())
+    }
+    fn list_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.out.byte(thrift_type(element)?);
+        self.out.u32(count as u32, false);
+        Ok(())
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.list_begin(element, count)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType, count: usize) -> DpResult<()> {
+        self.out.byte(thrift_type(key)?);
+        self.out.byte(thrift_type(value)?);
+        self.out.u32(count as u32, false);
+        Ok(())
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+pub struct XtBinaryReader<'a> {
+    input: &'a mut DpInput,
+    depth: usize,
+    last: u8,
+}
+
+impl<'a> XtBinaryReader<'a> {
+    pub fn new(input: &'a mut DpInput) -> Self {
+        XtBinaryReader { input, depth: 0, last: 0 }
+    }
+    fn count(&mut self) -> DpResult<usize> {
+        let raw = self.input.u32(false)?;
+        check_count(raw as u64)
+    }
+    fn length(&mut self) -> DpResult<usize> {
+        let raw = self.input.u32(false)?;
+        check_length(raw as u64)
+    }
+    fn skip_value(&mut self, ty: u8, depth: usize) -> DpResult<()> {
+        check_depth(depth)?;
+        match ty {
+            TT_BOOL | TT_BYTE => self.input.advance(1),
+            TT_I16 => self.input.advance(2),
+            TT_I32 => self.input.advance(4),
+            TT_I64 | TT_DOUBLE => self.input.advance(8),
+            TT_STRING => {
+                let length = self.length()?;
+                self.input.advance(length)
+            }
+            TT_STRUCT => loop {
+                let inner = self.input.byte()?;
+                if inner == 0 {
+                    return Ok(());
+                }
+                self.input.advance(2)?;
+                self.skip_value(inner, depth + 1)?;
+            },
+            TT_LIST | TT_SET => {
+                let element = self.input.byte()?;
+                let count = self.count()?;
+                for _ in 0..count {
+                    self.skip_value(element, depth + 1)?;
+                }
+                Ok(())
+            }
+            TT_MAP => {
+                let key = self.input.byte()?;
+                let value = self.input.byte()?;
+                let count = self.count()?;
+                for _ in 0..count {
+                    self.skip_value(key, depth + 1)?;
+                    self.skip_value(value, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => dp_fail(format!("unknown thrift type {}", ty)),
+        }
+    }
+}
+
+impl<'a> DpReader for XtBinaryReader<'a> {
+    fn at_end(&mut self) -> bool {
+        self.input.at_end()
+    }
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        self.depth += 1;
+        check_depth(self.depth)
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.depth -= 1;
+        Ok(())
+    }
+    fn field_begin(&mut self) -> DpResult<i32> {
+        let ty = self.input.byte()?;
+        if ty == 0 {
+            return Ok(0);
+        }
+        self.last = ty;
+        let id = self.input.u16(false)? as i16;
+        if id <= 0 {
+            return dp_fail(format!("field id {} is not positive", id));
+        }
+        Ok(id as i32)
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn expect(&mut self, ty: DpType) -> DpResult<()> {
+        let wanted = thrift_type(ty)?;
+        if self.last != wanted {
+            return type_mismatch(wanted as u32, self.last as u32);
+        }
+        Ok(())
+    }
+    fn skip(&mut self) -> DpResult<()> {
+        let (last, depth) = (self.last, self.depth);
+        self.skip_value(last, depth)
+    }
+    fn bool_(&mut self) -> DpResult<bool> {
+        Ok(self.input.byte()? != 0)
+    }
+    fn i8(&mut self) -> DpResult<i8> {
+        Ok(self.input.byte()? as i8)
+    }
+    fn u8(&mut self) -> DpResult<u8> {
+        self.input.byte()
+    }
+    fn i16(&mut self) -> DpResult<i16> {
+        Ok(self.input.u16(false)? as i16)
+    }
+    fn u16(&mut self) -> DpResult<u16> {
+        self.input.u16(false)
+    }
+    fn i32(&mut self) -> DpResult<i32> {
+        Ok(self.input.u32(false)? as i32)
+    }
+    fn u32(&mut self) -> DpResult<u32> {
+        self.input.u32(false)
+    }
+    fn i64(&mut self) -> DpResult<i64> {
+        Ok(self.input.u64(false)? as i64)
+    }
+    fn u64(&mut self) -> DpResult<u64> {
+        self.input.u64(false)
+    }
+    fn f32(&mut self) -> DpResult<f32> {
+        Ok(narrow_float(self.input.f64(false)?))
+    }
+    fn f64(&mut self) -> DpResult<f64> {
+        self.input.f64(false)
+    }
+    fn string(&mut self) -> DpResult<String> {
+        let length = self.length()?;
+        let range = self.input.borrow_range(length)?;
+        utf8_text(self.input.slice(range))
+    }
+    fn binary(&mut self) -> DpResult<Vec<u8>> {
+        let length = self.length()?;
+        self.input.take(length)
+    }
+    fn list_begin(&mut self, element: DpType) -> DpResult<usize> {
+        let actual = self.input.byte()?;
+        let wanted = thrift_type(element)?;
+        if actual != wanted {
+            return type_mismatch(wanted as u32, actual as u32);
+        }
+        self.count()
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType) -> DpResult<usize> {
+        self.list_begin(element)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType) -> DpResult<usize> {
+        let k = self.input.byte()?;
+        let v = self.input.byte()?;
+        let count = self.count()?;
+        if count > 0 {
+            let wk = thrift_type(key)?;
+            let wv = thrift_type(value)?;
+            if k != wk {
+                return type_mismatch(wk as u32, k as u32);
+            }
+            if v != wv {
+                return type_mismatch(wv as u32, v as u32);
+            }
+        }
+        Ok(count)
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+// ── xtcompact (Apache Thrift TCompactProtocol, struct serialization) ────
+
+const CT_TRUE: u8 = 1;
+const CT_FALSE: u8 = 2;
+const CT_BYTE: u8 = 3;
+const CT_I16: u8 = 4;
+const CT_I32: u8 = 5;
+const CT_I64: u8 = 6;
+const CT_DOUBLE: u8 = 7;
+const CT_BINARY: u8 = 8;
+const CT_LIST: u8 = 9;
+const CT_SET: u8 = 10;
+const CT_MAP: u8 = 11;
+const CT_STRUCT: u8 = 12;
+
+fn compact_type(ty: DpType) -> DpResult<u8> {
+    Ok(match ty {
+        DpType::Bool => CT_TRUE,
+        DpType::Byte | DpType::SByte => CT_BYTE,
+        DpType::Int16 | DpType::UInt16 => CT_I16,
+        DpType::Int32 | DpType::UInt32 => CT_I32,
+        DpType::Int64 | DpType::UInt64 => CT_I64,
+        DpType::Float | DpType::Double => CT_DOUBLE,
+        DpType::String | DpType::Binary => CT_BINARY,
+        DpType::Struct => CT_STRUCT,
+        DpType::Map => CT_MAP,
+        DpType::Set => CT_SET,
+        DpType::List => CT_LIST,
+        DpType::Stop => return dp_fail("schema type 0 has no thrift compact type"),
+    })
+}
+
+fn zigzag32(value: i32) -> u32 {
+    ((value as u32) << 1) ^ ((value >> 31) as u32)
+}
+
+fn unzigzag32(value: u32) -> i32 {
+    ((value >> 1) ^ (!(value & 1)).wrapping_add(1)) as i32
+}
+
+fn zigzag64(value: i64) -> u64 {
+    ((value as u64) << 1) ^ ((value >> 63) as u64)
+}
+
+fn unzigzag64(value: u64) -> i64 {
+    ((value >> 1) ^ (!(value & 1)).wrapping_add(1)) as i64
+}
+
+fn fold_compact_bool(ty: u8) -> u8 {
+    if ty == CT_FALSE {
+        CT_TRUE
+    } else {
+        ty
+    }
+}
+
+pub struct XtCompactWriter<'a> {
+    out: &'a mut DpOutput,
+    last_id: i32,
+    last_ids: Vec<i32>,
+    pending_bool_id: i32,
+}
+
+impl<'a> XtCompactWriter<'a> {
+    pub fn new(out: &'a mut DpOutput) -> Self {
+        XtCompactWriter { out, last_id: 0, last_ids: Vec::new(), pending_bool_id: -1 }
+    }
+    fn header(&mut self, id: i32, ty: u8) {
+        let delta = id - self.last_id;
+        if delta > 0 && delta <= 15 {
+            self.out.byte(((delta as u8) << 4) | ty);
+        } else {
+            self.out.byte(ty);
+            self.out.varint(zigzag32(id));
+        }
+        self.last_id = id;
+    }
+}
+
+impl<'a> DpWriter for XtCompactWriter<'a> {
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        check_depth(self.last_ids.len() + 1)?;
+        self.last_ids.push(self.last_id);
+        self.last_id = 0;
+        Ok(())
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.out.byte(0);
+        self.last_id = self.last_ids.pop().unwrap_or(0);
+        Ok(())
+    }
+    fn field_begin(&mut self, id: i32, _name: &str, ty: DpType) -> DpResult<()> {
+        check_thrift_field_id(id)?;
+        if ty == DpType::Bool {
+            self.pending_bool_id = id;
+            return Ok(());
+        }
+        let ct = compact_type(ty)?;
+        self.header(id, ct);
+        Ok(())
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self, value: bool) -> DpResult<()> {
+        let ct = if value { CT_TRUE } else { CT_FALSE };
+        if self.pending_bool_id >= 0 {
+            let id = self.pending_bool_id;
+            self.header(id, ct);
+            self.pending_bool_id = -1;
+            return Ok(());
+        }
+        self.out.byte(ct);
+        Ok(())
+    }
+    fn i8(&mut self, value: i8) -> DpResult<()> {
+        self.out.byte(value as u8);
+        Ok(())
+    }
+    fn u8(&mut self, value: u8) -> DpResult<()> {
+        self.out.byte(value);
+        Ok(())
+    }
+    fn i16(&mut self, value: i16) -> DpResult<()> {
+        self.out.varint(zigzag32(value as i32));
+        Ok(())
+    }
+    fn u16(&mut self, value: u16) -> DpResult<()> {
+        self.out.varint(zigzag32(value as i16 as i32));
+        Ok(())
+    }
+    fn i32(&mut self, value: i32) -> DpResult<()> {
+        self.out.varint(zigzag32(value));
+        Ok(())
+    }
+    fn u32(&mut self, value: u32) -> DpResult<()> {
+        self.out.varint(zigzag32(value as i32));
+        Ok(())
+    }
+    fn i64(&mut self, value: i64) -> DpResult<()> {
+        self.out.varint64(zigzag64(value));
+        Ok(())
+    }
+    fn u64(&mut self, value: u64) -> DpResult<()> {
+        self.out.varint64(zigzag64(value as i64));
+        Ok(())
+    }
+    fn f32(&mut self, value: f32) -> DpResult<()> {
+        self.out.f64(value as f64, true);
+        Ok(())
+    }
+    fn f64(&mut self, value: f64) -> DpResult<()> {
+        self.out.f64(value, true);
+        Ok(())
+    }
+    fn string(&mut self, value: &str) -> DpResult<()> {
+        self.out.counted(value.as_bytes());
+        Ok(())
+    }
+    fn binary(&mut self, value: &[u8]) -> DpResult<()> {
+        self.out.counted(value);
+        Ok(())
+    }
+    fn list_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        let ty = compact_type(element)?;
+        if count < 15 {
+            self.out.byte(((count as u8) << 4) | ty);
+        } else {
+            self.out.byte(0xf0 | ty);
+            self.out.varint(count as u32);
+        }
+        Ok(())
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.list_begin(element, count)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType, count: usize) -> DpResult<()> {
+        if count == 0 {
+            self.out.byte(0);
+            return Ok(());
+        }
+        self.out.varint(count as u32);
+        let k = compact_type(key)?;
+        let v = compact_type(value)?;
+        self.out.byte((k << 4) | v);
+        Ok(())
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+pub struct XtCompactReader<'a> {
+    input: &'a mut DpInput,
+    last_id: i32,
+    last_ids: Vec<i32>,
+    last: u8,
+    pending_bool: i32,
+}
+
+impl<'a> XtCompactReader<'a> {
+    pub fn new(input: &'a mut DpInput) -> Self {
+        XtCompactReader { input, last_id: 0, last_ids: Vec::new(), last: 0, pending_bool: -1 }
+    }
+    fn length(&mut self) -> DpResult<usize> {
+        let raw = self.input.varint()?;
+        check_length(raw as u64)
+    }
+    fn skip_value(&mut self, ty: u8, depth: usize) -> DpResult<()> {
+        check_depth(depth)?;
+        match ty {
+            CT_TRUE | CT_FALSE | CT_BYTE => self.input.advance(1),
+            CT_I16 | CT_I32 | CT_I64 => {
+                self.input.varint64()?;
+                Ok(())
+            }
+            CT_DOUBLE => self.input.advance(8),
+            CT_BINARY => {
+                let length = self.length()?;
+                self.input.advance(length)
+            }
+            CT_STRUCT => loop {
+                let head = self.input.byte()?;
+                if head == 0 {
+                    return Ok(());
+                }
+                let inner = head & 15;
+                if head >> 4 == 0 {
+                    self.input.varint()?;
+                }
+                if inner != CT_TRUE && inner != CT_FALSE {
+                    self.skip_value(inner, depth + 1)?;
+                }
+            },
+            CT_LIST | CT_SET => {
+                let head = self.input.byte()?;
+                let mut raw = (head >> 4) as u64;
+                if raw == 15 {
+                    raw = self.input.varint()? as u64;
+                }
+                let count = check_count(raw)?;
+                for _ in 0..count {
+                    self.skip_value(head & 15, depth + 1)?;
+                }
+                Ok(())
+            }
+            CT_MAP => {
+                let count = check_count(self.input.varint()? as u64)?;
+                if count == 0 {
+                    return Ok(());
+                }
+                let types = self.input.byte()?;
+                for _ in 0..count {
+                    self.skip_value(types >> 4, depth + 1)?;
+                    self.skip_value(types & 15, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => dp_fail(format!("unknown thrift compact type {}", ty)),
+        }
+    }
+}
+
+impl<'a> DpReader for XtCompactReader<'a> {
+    fn at_end(&mut self) -> bool {
+        self.input.at_end()
+    }
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        check_depth(self.last_ids.len() + 1)?;
+        self.last_ids.push(self.last_id);
+        self.last_id = 0;
+        Ok(())
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.last_id = self.last_ids.pop().unwrap_or(0);
+        Ok(())
+    }
+    fn field_begin(&mut self) -> DpResult<i32> {
+        let head = self.input.byte()?;
+        if head == 0 {
+            return Ok(0);
+        }
+        let ty = head & 15;
+        let delta = (head >> 4) as i64;
+        let id: i64 = if delta == 0 {
+            unzigzag32(self.input.varint()?) as i64
+        } else {
+            self.last_id as i64 + delta
+        };
+        if id <= 0 {
+            return dp_fail(format!("field id {} is not positive", id));
+        }
+        if id > i32::MAX as i64 {
+            return dp_fail(format!("field id {} exceeds 32 bits", id));
+        }
+        self.last_id = id as i32;
+        self.last = ty;
+        self.pending_bool = if ty == CT_TRUE {
+            1
+        } else if ty == CT_FALSE {
+            0
+        } else {
+            -1
+        };
+        Ok(self.last_id)
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        self.pending_bool = -1;
+        Ok(())
+    }
+    fn expect(&mut self, ty: DpType) -> DpResult<()> {
+        let wanted = compact_type(ty)?;
+        if fold_compact_bool(self.last) != wanted {
+            return type_mismatch(wanted as u32, self.last as u32);
+        }
+        Ok(())
+    }
+    fn skip(&mut self) -> DpResult<()> {
+        if self.last == CT_TRUE || self.last == CT_FALSE {
+            return Ok(());
+        }
+        let (last, depth) = (self.last, self.last_ids.len());
+        self.skip_value(last, depth)
+    }
+    fn bool_(&mut self) -> DpResult<bool> {
+        if self.pending_bool >= 0 {
+            let value = self.pending_bool == 1;
+            self.pending_bool = -1;
+            return Ok(value);
+        }
+        Ok(self.input.byte()? == CT_TRUE)
+    }
+    fn i8(&mut self) -> DpResult<i8> {
+        Ok(self.input.byte()? as i8)
+    }
+    fn u8(&mut self) -> DpResult<u8> {
+        self.input.byte()
+    }
+    fn i16(&mut self) -> DpResult<i16> {
+        Ok(unzigzag32(self.input.varint()?) as i16)
+    }
+    fn u16(&mut self) -> DpResult<u16> {
+        Ok(((unzigzag32(self.input.varint()?) as u32) & 0xffff) as u16)
+    }
+    fn i32(&mut self) -> DpResult<i32> {
+        Ok(unzigzag32(self.input.varint()?))
+    }
+    fn u32(&mut self) -> DpResult<u32> {
+        Ok(unzigzag32(self.input.varint()?) as u32)
+    }
+    fn i64(&mut self) -> DpResult<i64> {
+        Ok(unzigzag64(self.input.varint64()?))
+    }
+    fn u64(&mut self) -> DpResult<u64> {
+        Ok(unzigzag64(self.input.varint64()?) as u64)
+    }
+    fn f32(&mut self) -> DpResult<f32> {
+        Ok(narrow_float(self.input.f64(true)?))
+    }
+    fn f64(&mut self) -> DpResult<f64> {
+        self.input.f64(true)
+    }
+    fn string(&mut self) -> DpResult<String> {
+        let length = self.length()?;
+        let range = self.input.borrow_range(length)?;
+        utf8_text(self.input.slice(range))
+    }
+    fn binary(&mut self) -> DpResult<Vec<u8>> {
+        let length = self.length()?;
+        self.input.take(length)
+    }
+    fn list_begin(&mut self, element: DpType) -> DpResult<usize> {
+        let head = self.input.byte()?;
+        let mut count = (head >> 4) as u64;
+        if count == 15 {
+            count = self.input.varint()? as u64;
+        }
+        let wanted = compact_type(element)?;
+        let actual = head & 15;
+        if fold_compact_bool(actual) != wanted {
+            return type_mismatch(wanted as u32, actual as u32);
+        }
+        check_count(count)
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType) -> DpResult<usize> {
+        self.list_begin(element)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType) -> DpResult<usize> {
+        let count = check_count(self.input.varint()? as u64)?;
+        if count == 0 {
+            return Ok(0);
+        }
+        let types = self.input.byte()?;
+        let k = types >> 4;
+        let v = types & 15;
+        let wk = compact_type(key)?;
+        let wv = compact_type(value)?;
+        if fold_compact_bool(k) != wk {
+            return type_mismatch(wk as u32, k as u32);
+        }
+        if fold_compact_bool(v) != wv {
+            return type_mismatch(wv as u32, v as u32);
+        }
+        Ok(count)
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+// ── text helpers ────────────────────────────────────────────────────────
+
+fn is_digit(ch: u8) -> bool {
+    ch.is_ascii_digit()
+}
+
+// -?(0|[1-9]\d*) ; the offset after the integer part, 0 when it does not match
+fn scan_integer(text: &[u8]) -> usize {
+    let mut i = 0;
+    if i < text.len() && text[i] == b'-' {
+        i += 1;
+    }
+    if i >= text.len() || !is_digit(text[i]) {
+        return 0;
+    }
+    if text[i] == b'0' {
+        return i + 1;
+    }
+    while i < text.len() && is_digit(text[i]) {
+        i += 1;
+    }
+    i
+}
+
+fn is_integer_text(text: &str) -> bool {
+    let end = scan_integer(text.as_bytes());
+    end != 0 && end == text.len()
+}
+
+fn is_number_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = scan_integer(bytes);
+    if i == 0 {
+        return false;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        if i >= bytes.len() || !is_digit(bytes[i]) {
+            return false;
+        }
+        while i < bytes.len() && is_digit(bytes[i]) {
+            i += 1;
+        }
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        if i >= bytes.len() || !is_digit(bytes[i]) {
+            return false;
+        }
+        while i < bytes.len() && is_digit(bytes[i]) {
+            i += 1;
+        }
+    }
+    i == bytes.len()
+}
+
+// ECMAScript Number::toString layout over the shortest round-trip digits.
+pub fn dp_float_text(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity".to_owned() } else { "-Infinity".to_owned() };
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0".to_owned() } else { "0".to_owned() };
+    }
+    let raw = format!("{:e}", value.abs());
+    let mark = raw.find('e').unwrap_or(raw.len());
+    let digits: String = raw[..mark].chars().filter(|&c| c != '.').collect();
+    let exponent: i32 = raw[mark + 1..].parse().unwrap_or(0);
+    let count = digits.len() as i32;
+    let point = exponent + 1;
+    let mut out = if value < 0.0 { "-".to_owned() } else { String::new() };
+    if count <= point && point <= 21 {
+        out.push_str(&digits);
+        for _ in 0..(point - count) {
+            out.push('0');
+        }
+    } else if point > 0 && point <= 21 {
+        out.push_str(&digits[..point as usize]);
+        out.push('.');
+        out.push_str(&digits[point as usize..]);
+    } else if point > -6 && point <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-point) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else {
+        out.push_str(&digits[..1]);
+        if count > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        out.push(if exponent < 0 { '-' } else { '+' });
+        out.push_str(&exponent.abs().to_string());
+    }
+    out
+}
+
+fn parse_float_text(text: &str) -> DpResult<f64> {
+    match text {
+        "NaN" => return Ok(f64::NAN),
+        "Infinity" => return Ok(f64::INFINITY),
+        "-Infinity" => return Ok(f64::NEG_INFINITY),
+        _ => {}
+    }
+    if !is_number_text(text) {
+        return dp_fail(format!("\"{}\" is not a number", text));
+    }
+    match text.parse::<f64>() {
+        Ok(value) => Ok(value),
+        Err(_) => dp_fail(format!("\"{}\" is not a number", text)),
+    }
+}
+
+fn parse_signed_text(text: &str, min: i64, max: i64) -> DpResult<i64> {
+    if !is_integer_text(text) {
+        return dp_fail(format!("\"{}\" is not an integer", text));
+    }
+    match text.parse::<i64>() {
+        Ok(value) if value >= min && value <= max => Ok(value),
+        _ => dp_fail(format!("integer {} is out of range", text)),
+    }
+}
+
+fn parse_unsigned_text(text: &str, max: u64) -> DpResult<u64> {
+    if !is_integer_text(text) {
+        return dp_fail(format!("\"{}\" is not an integer", text));
+    }
+    if text.starts_with('-') {
+        if text != "-0" {
+            return dp_fail(format!("integer {} is out of range", text));
+        }
+        return Ok(0);
+    }
+    match text.parse::<u64>() {
+        Ok(value) if value <= max => Ok(value),
+        _ => dp_fail(format!("integer {} is out of range", text)),
+    }
+}
+
+fn parse_bool_text(text: &str) -> DpResult<bool> {
+    match text {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => dp_fail(format!("\"{}\" is not a bool", text)),
+    }
+}
+
+fn id_by_name(fields: DpFieldTable, name: &str) -> i32 {
+    for &(id, entry) in fields.iter() {
+        if entry == name {
+            return id;
+        }
+    }
+    0
+}
+
+const JSON_TOP: u8 = 0;
+const JSON_OBJECT: u8 = 1;
+const JSON_ARRAY: u8 = 2;
+const JSON_MAP: u8 = 3;
+
+fn json_quote_to(out: &mut DpOutput, value: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.byte(b'"');
+    let bytes = value.as_bytes();
+    let mut run = 0;
+    for i in 0..bytes.len() {
+        let code = bytes[i];
+        if code >= 32 && code != 34 && code != 92 {
+            continue;
+        }
+        out.bytes(&bytes[run..i]);
+        run = i + 1;
+        match code {
+            34 => out.text("\\\""),
+            92 => out.text("\\\\"),
+            10 => out.text("\\n"),
+            13 => out.text("\\r"),
+            9 => out.text("\\t"),
+            _ => out.bytes(&[b'\\', b'u', b'0', b'0', HEX[(code >> 4) as usize], HEX[(code & 15) as usize]]),
+        }
+    }
+    out.bytes(&bytes[run..]);
+    out.byte(b'"');
+}
+
+fn is_space(b: i32) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn csv_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+fn csv_flat_only<T>() -> DpResult<T> {
+    dp_fail("dpcsv carries flat records only: scalar and enum fields")
+}
+
+// ── dpjson (RFC 8259) ───────────────────────────────────────────────────
+
+pub struct DpJsonWriter<'a> {
+    out: &'a mut DpOutput,
+    // (kind, index)
+    frames: Vec<(u8, usize)>,
+}
+
+impl<'a> DpJsonWriter<'a> {
+    pub fn new(out: &'a mut DpOutput) -> Self {
+        DpJsonWriter { out, frames: vec![(JSON_TOP, 0)] }
+    }
+
+    fn before(&mut self) -> bool {
+        let frame = self.frames.last_mut().unwrap();
+        if frame.0 == JSON_ARRAY {
+            if frame.1 > 0 {
+                self.out.byte(b',');
+            }
+            frame.1 += 1;
+            return false;
+        }
+        if frame.0 == JSON_MAP {
+            let is_key = frame.1 % 2 == 0;
+            if is_key && frame.1 > 0 {
+                self.out.byte(b',');
+            }
+            if !is_key {
+                self.out.byte(b':');
+            }
+            frame.1 += 1;
+            return is_key;
+        }
+        false
+    }
+
+    fn open(&mut self, kind: u8, bracket: u8) -> DpResult<()> {
+        if self.before() {
+            return dp_fail("a json map key must be a scalar");
+        }
+        self.out.byte(bracket);
+        self.frames.push((kind, 0));
+        check_depth(self.frames.len() - 1)
+    }
+
+    fn close(&mut self, bracket: u8) -> DpResult<()> {
+        self.out.byte(bracket);
+        self.frames.pop();
+        if self.frames.len() == 1 {
+            self.out.byte(b'\n');
+        }
+        Ok(())
+    }
+
+    fn bare(&mut self, text: &str) -> DpResult<()> {
+        if self.before() {
+            self.out.byte(b'"');
+            self.out.text(text);
+            self.out.byte(b'"');
+        } else {
+            self.out.text(text);
+        }
+        Ok(())
+    }
+
+    fn integer(&mut self, digits: String, quoted: bool) -> DpResult<()> {
+        if self.before() || quoted {
+            self.out.byte(b'"');
+            self.out.text(&digits);
+            self.out.byte(b'"');
+        } else {
+            self.out.text(&digits);
+        }
+        Ok(())
+    }
+
+    fn quoted(&mut self, text: &str) -> DpResult<()> {
+        self.before();
+        self.out.text(text);
+        Ok(())
+    }
+}
+
+impl<'a> DpWriter for DpJsonWriter<'a> {
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        self.open(JSON_OBJECT, b'{')
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.close(b'}')
+    }
+    fn field_begin(&mut self, _id: i32, name: &str, _ty: DpType) -> DpResult<()> {
+        let frame = self.frames.last_mut().unwrap();
+        let first = frame.1 == 0;
+        frame.1 += 1;
+        if !first {
+            self.out.byte(b',');
+        }
+        json_quote_to(self.out, name);
+        self.out.byte(b':');
+        Ok(())
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self, value: bool) -> DpResult<()> {
+        self.bare(if value { "true" } else { "false" })
+    }
+    fn i8(&mut self, value: i8) -> DpResult<()> {
+        self.integer(value.to_string(), false)
+    }
+    fn u8(&mut self, value: u8) -> DpResult<()> {
+        self.integer(value.to_string(), false)
+    }
+    fn i16(&mut self, value: i16) -> DpResult<()> {
+        self.integer(value.to_string(), false)
+    }
+    fn u16(&mut self, value: u16) -> DpResult<()> {
+        self.integer(value.to_string(), false)
+    }
+    fn i32(&mut self, value: i32) -> DpResult<()> {
+        self.integer(value.to_string(), false)
+    }
+    fn u32(&mut self, value: u32) -> DpResult<()> {
+        self.integer(value.to_string(), false)
+    }
+    fn i64(&mut self, value: i64) -> DpResult<()> {
+        self.integer(value.to_string(), true)
+    }
+    fn u64(&mut self, value: u64) -> DpResult<()> {
+        self.integer(value.to_string(), true)
+    }
+    fn f32(&mut self, value: f32) -> DpResult<()> {
+        self.f64(value as f64)
+    }
+    fn f64(&mut self, value: f64) -> DpResult<()> {
+        let text = dp_float_text(value);
+        if value.is_finite() {
+            self.bare(&text)
+        } else {
+            self.quoted(&format!("\"{}\"", text))
+        }
+    }
+    fn string(&mut self, value: &str) -> DpResult<()> {
+        self.before();
+        json_quote_to(self.out, value);
+        Ok(())
+    }
+    fn binary(&mut self, value: &[u8]) -> DpResult<()> {
+        let text = format!("\"{}\"", base64_encode(value));
+        self.quoted(&text)
+    }
+    fn list_begin(&mut self, _element: DpType, _count: usize) -> DpResult<()> {
+        self.open(JSON_ARRAY, b'[')
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        self.close(b']')
+    }
+    fn set_begin(&mut self, _element: DpType, _count: usize) -> DpResult<()> {
+        self.open(JSON_ARRAY, b'[')
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        self.close(b']')
+    }
+    fn map_begin(&mut self, _key: DpType, _value: DpType, _count: usize) -> DpResult<()> {
+        self.open(JSON_MAP, b'{')
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        self.close(b'}')
+    }
+}
+
+struct JsonReadFrame {
+    kind: u8,
+    index: usize,
+    ids: DpFieldTable,
+}
+
+pub struct DpJsonReader<'a> {
+    input: &'a mut DpInput,
+    frames: Vec<JsonReadFrame>,
+}
+
+impl<'a> DpJsonReader<'a> {
+    pub fn new(input: &'a mut DpInput) -> Self {
+        DpJsonReader { input, frames: vec![JsonReadFrame { kind: JSON_TOP, index: 0, ids: &[] }] }
+    }
+
+    fn ws(&mut self) {
+        while is_space(self.input.peek_at(0)) {
+            let _ = self.input.advance(1);
+        }
+    }
+
+    fn want(&mut self, expected: u8) -> DpResult<()> {
+        self.ws();
+        let actual = self.input.byte()?;
+        if actual != expected {
+            return dp_fail(format!("json expected '{}' but found '{}'", expected as char, actual as char));
+        }
+        Ok(())
+    }
+
+    fn before(&mut self) -> DpResult<bool> {
+        let (kind, index) = {
+            let frame = self.frames.last().unwrap();
+            (frame.kind, frame.index)
+        };
+        if kind == JSON_ARRAY {
+            if index > 0 {
+                self.want(b',')?;
+            }
+            self.frames.last_mut().unwrap().index += 1;
+            return Ok(false);
+        }
+        if kind == JSON_MAP {
+            let is_key = index % 2 == 0;
+            if is_key && index > 0 {
+                self.want(b',')?;
+            }
+            if !is_key {
+                self.want(b':')?;
+            }
+            self.frames.last_mut().unwrap().index += 1;
+            return Ok(is_key);
+        }
+        Ok(false)
+    }
+
+    fn hex4(&mut self) -> DpResult<u32> {
+        let mut code = 0u32;
+        for _ in 0..4 {
+            let b = self.input.byte()?;
+            let digit = match b {
+                b'0'..=b'9' => (b - b'0') as u32,
+                b'a'..=b'f' => (b - b'a' + 10) as u32,
+                b'A'..=b'F' => (b - b'A' + 10) as u32,
+                _ => return dp_fail("invalid json unicode escape"),
+            };
+            code = code * 16 + digit;
+        }
+        Ok(code)
+    }
+
+    fn string_token(&mut self) -> DpResult<String> {
+        self.want(b'"')?;
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let b = self.input.byte()?;
+            if b == b'"' {
+                break;
+            }
+            if b < 32 {
+                return dp_fail("unescaped control character in json string");
+            }
+            if b != b'\\' {
+                bytes.push(b);
+            } else {
+                let escape = self.input.byte()?;
+                match escape {
+                    b'"' | b'\\' | b'/' => bytes.push(escape),
+                    b'b' => bytes.push(8),
+                    b'f' => bytes.push(12),
+                    b'n' => bytes.push(10),
+                    b'r' => bytes.push(13),
+                    b't' => bytes.push(9),
+                    b'u' => {
+                        let mut code = self.hex4()?;
+                        if (0xd800..=0xdbff).contains(&code) {
+                            if self.input.byte()? != b'\\' || self.input.byte()? != b'u' {
+                                return dp_fail("lone json surrogate");
+                            }
+                            let low = self.hex4()?;
+                            if !(0xdc00..=0xdfff).contains(&low) {
+                                return dp_fail("invalid json surrogate pair");
+                            }
+                            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                        } else if (0xdc00..=0xdfff).contains(&code) {
+                            return dp_fail("lone json surrogate");
+                        }
+                        match char::from_u32(code) {
+                            Some(ch) => {
+                                let mut buf = [0u8; 4];
+                                bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                            }
+                            None => return dp_fail("invalid json unicode escape"),
+                        }
+                    }
+                    _ => return dp_fail("invalid json escape"),
+                }
+            }
+            if bytes.len() > DP_MAX_LENGTH {
+                return dp_fail(format!("length exceeds limit {}", DP_MAX_LENGTH));
+            }
+        }
+        utf8_text(&bytes)
+    }
+
+    fn bare_token(&mut self) -> DpResult<String> {
+        self.ws();
+        let mut text = String::new();
+        loop {
+            let b = self.input.peek_at(0);
+            let is_token_byte = (b >= b'0' as i32 && b <= b'9' as i32)
+                || (b >= b'a' as i32 && b <= b'z' as i32)
+                || (b >= b'A' as i32 && b <= b'Z' as i32)
+                || b == b'+' as i32
+                || b == b'-' as i32
+                || b == b'.' as i32;
+            if !is_token_byte {
+                break;
+            }
+            text.push(b as u8 as char);
+            self.input.advance(1)?;
+            if text.len() > 64 {
+                return dp_fail("json token too long");
+            }
+        }
+        if text.is_empty() {
+            return dp_fail("json value expected");
+        }
+        Ok(text)
+    }
+
+    fn scalar_text(&mut self) -> DpResult<String> {
+        let is_key = self.before()?;
+        self.ws();
+        if is_key || self.input.peek_at(0) == b'"' as i32 {
+            return self.string_token();
+        }
+        self.bare_token()
+    }
+
+    fn skip_value(&mut self, depth: usize) -> DpResult<()> {
+        check_depth(depth)?;
+        self.ws();
+        let b = self.input.peek_at(0);
+        if b == b'"' as i32 {
+            self.string_token()?;
+            return Ok(());
+        }
+        if b == b'{' as i32 || b == b'[' as i32 {
+            let close = if b == b'{' as i32 { b'}' } else { b']' };
+            self.input.advance(1)?;
+            self.ws();
+            if self.input.peek_at(0) == close as i32 {
+                self.input.advance(1)?;
+                return Ok(());
+            }
+            loop {
+                if b == b'{' as i32 {
+                    self.string_token()?;
+                    self.want(b':')?;
+                }
+                self.skip_value(depth + 1)?;
+                self.ws();
+                let next = self.input.byte()?;
+                if next == close {
+                    return Ok(());
+                }
+                if next != b',' {
+                    return dp_fail("json expected , or a closing bracket");
+                }
+            }
+        }
+        self.bare_token()?;
+        Ok(())
+    }
+
+    fn count_ahead(&mut self, close: u8) -> DpResult<usize> {
+        let mut offset = 0;
+        while is_space(self.input.peek_at(offset)) {
+            offset += 1;
+        }
+        if self.input.peek_at(offset) == close as i32 {
+            return Ok(0);
+        }
+        let mut count: u64 = 1;
+        let mut depth = 0usize;
+        loop {
+            let b = self.input.peek_at(offset);
+            if b < 0 {
+                return dp_fail("unterminated json container");
+            }
+            offset += 1;
+            if b == b'"' as i32 {
+                loop {
+                    let c = self.input.peek_at(offset);
+                    if c < 0 {
+                        return dp_fail("unterminated json string");
+                    }
+                    offset += 1;
+                    if c == b'\\' as i32 {
+                        offset += 1;
+                    } else if c == b'"' as i32 {
+                        break;
+                    }
+                }
+            } else if b == b'{' as i32 || b == b'[' as i32 {
+                depth += 1;
+            } else if b == b'}' as i32 || b == b']' as i32 {
+                if depth == 0 {
+                    return check_count(count);
+                }
+                depth -= 1;
+            } else if b == b',' as i32 && depth == 0 {
+                count += 1;
+            }
+        }
+    }
+
+    fn open(&mut self, kind: u8, bracket: u8, ids: DpFieldTable) -> DpResult<()> {
+        if self.before()? {
+            return dp_fail("a json map key must be a scalar");
+        }
+        self.want(bracket)?;
+        self.frames.push(JsonReadFrame { kind, index: 0, ids });
+        check_depth(self.frames.len() - 1)
+    }
+
+    fn close(&mut self, bracket: u8) -> DpResult<()> {
+        self.want(bracket)?;
+        self.frames.pop();
+        Ok(())
+    }
+}
+
+impl<'a> DpReader for DpJsonReader<'a> {
+    fn at_end(&mut self) -> bool {
+        self.ws();
+        self.input.at_end()
+    }
+    fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()> {
+        self.open(JSON_OBJECT, b'{', fields)
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.close(b'}')
+    }
+    fn field_begin(&mut self) -> DpResult<i32> {
+        loop {
+            self.ws();
+            if self.input.peek_at(0) == b'}' as i32 {
+                return Ok(0);
+            }
+            if self.frames.last().unwrap().index > 0 {
+                self.want(b',')?;
+            }
+            self.frames.last_mut().unwrap().index += 1;
+            let name = self.string_token()?;
+            self.want(b':')?;
+            let id = id_by_name(self.frames.last().unwrap().ids, &name);
+            self.ws();
+            if id == 0 {
+                let depth = self.frames.len();
+                self.skip_value(depth)?;
+            } else if self.input.peek_at(0) == b'n' as i32 {
+                if self.bare_token()? != "null" {
+                    return dp_fail("json value expected");
+                }
+            } else {
+                return Ok(id);
+            }
+        }
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn expect(&mut self, _ty: DpType) -> DpResult<()> {
+        Ok(())
+    }
+    fn skip(&mut self) -> DpResult<()> {
+        let depth = self.frames.len();
+        self.skip_value(depth)
+    }
+    fn bool_(&mut self) -> DpResult<bool> {
+        let text = self.scalar_text()?;
+        parse_bool_text(&text)
+    }
+    fn i8(&mut self) -> DpResult<i8> {
+        let text = self.scalar_text()?;
+        Ok(parse_signed_text(&text, -128, 127)? as i8)
+    }
+    fn u8(&mut self) -> DpResult<u8> {
+        let text = self.scalar_text()?;
+        Ok(parse_unsigned_text(&text, 255)? as u8)
+    }
+    fn i16(&mut self) -> DpResult<i16> {
+        let text = self.scalar_text()?;
+        Ok(parse_signed_text(&text, -32768, 32767)? as i16)
+    }
+    fn u16(&mut self) -> DpResult<u16> {
+        let text = self.scalar_text()?;
+        Ok(parse_unsigned_text(&text, 65535)? as u16)
+    }
+    fn i32(&mut self) -> DpResult<i32> {
+        let text = self.scalar_text()?;
+        Ok(parse_signed_text(&text, i32::MIN as i64, i32::MAX as i64)? as i32)
+    }
+    fn u32(&mut self) -> DpResult<u32> {
+        let text = self.scalar_text()?;
+        Ok(parse_unsigned_text(&text, u32::MAX as u64)? as u32)
+    }
+    fn i64(&mut self) -> DpResult<i64> {
+        let text = self.scalar_text()?;
+        parse_signed_text(&text, i64::MIN, i64::MAX)
+    }
+    fn u64(&mut self) -> DpResult<u64> {
+        let text = self.scalar_text()?;
+        parse_unsigned_text(&text, u64::MAX)
+    }
+    fn f32(&mut self) -> DpResult<f32> {
+        let text = self.scalar_text()?;
+        Ok(narrow_float(parse_float_text(&text)?))
+    }
+    fn f64(&mut self) -> DpResult<f64> {
+        let text = self.scalar_text()?;
+        parse_float_text(&text)
+    }
+    fn string(&mut self) -> DpResult<String> {
+        self.before()?;
+        self.string_token()
+    }
+    fn binary(&mut self) -> DpResult<Vec<u8>> {
+        self.before()?;
+        let text = self.string_token()?;
+        base64_decode(&text)
+    }
+    fn list_begin(&mut self, _element: DpType) -> DpResult<usize> {
+        self.open(JSON_ARRAY, b'[', &[])?;
+        self.count_ahead(b']')
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        self.close(b']')
+    }
+    fn set_begin(&mut self, element: DpType) -> DpResult<usize> {
+        self.list_begin(element)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        self.list_end()
+    }
+    fn map_begin(&mut self, _key: DpType, _value: DpType) -> DpResult<usize> {
+        self.open(JSON_MAP, b'{', &[])?;
+        self.count_ahead(b'}')
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        self.close(b'}')
+    }
+}
+
+// ── dpcsv (RFC 4180) ────────────────────────────────────────────────────
+
+pub struct DpCsvWriter<'a> {
+    out: &'a mut DpOutput,
+    header_written: bool,
+    open: bool,
+    cells: Vec<String>,
+    fields: DpFieldTable,
+    column: usize,
+}
+
+impl<'a> DpCsvWriter<'a> {
+    pub fn new(out: &'a mut DpOutput) -> Self {
+        DpCsvWriter { out, header_written: false, open: false, cells: Vec::new(), fields: &[], column: 0 }
+    }
+    fn cell(&mut self, text: String) -> DpResult<()> {
+        if !self.open || self.column >= self.cells.len() {
+            return csv_flat_only();
+        }
+        self.cells[self.column] = text;
+        Ok(())
+    }
+}
+
+impl<'a> DpWriter for DpCsvWriter<'a> {
+    fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()> {
+        if self.open {
+            return csv_flat_only();
+        }
+        self.open = true;
+        if !self.header_written {
+            for (i, &(_, name)) in fields.iter().enumerate() {
+                if i > 0 {
+                    self.out.byte(b',');
+                }
+                if name.contains(|c: char| c == '"' || c == ',' || c == '\r' || c == '\n') {
+                    self.out.text(&csv_quote(name));
+                } else {
+                    self.out.text(name);
+                }
+            }
+            self.out.text("\r\n");
+            self.header_written = true;
+        }
+        self.cells = vec![String::new(); fields.len()];
+        self.fields = fields;
+        Ok(())
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        for i in 0..self.cells.len() {
+            if i > 0 {
+                self.out.byte(b',');
+            }
+            let cell = std::mem::take(&mut self.cells[i]);
+            self.out.text(&cell);
+        }
+        self.out.text("\r\n");
+        self.open = false;
+        Ok(())
+    }
+    fn field_begin(&mut self, id: i32, _name: &str, _ty: DpType) -> DpResult<()> {
+        match self.fields.iter().position(|&(field, _)| field == id) {
+            Some(column) => {
+                self.column = column;
+                Ok(())
+            }
+            None => dp_fail(format!("field id {} has no csv column", id)),
+        }
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self, value: bool) -> DpResult<()> {
+        self.cell(if value { "true".to_owned() } else { "false".to_owned() })
+    }
+    fn i8(&mut self, value: i8) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn u8(&mut self, value: u8) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn i16(&mut self, value: i16) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn u16(&mut self, value: u16) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn i32(&mut self, value: i32) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn u32(&mut self, value: u32) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn i64(&mut self, value: i64) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn u64(&mut self, value: u64) -> DpResult<()> {
+        self.cell(value.to_string())
+    }
+    fn f32(&mut self, value: f32) -> DpResult<()> {
+        self.cell(dp_float_text(value as f64))
+    }
+    fn f64(&mut self, value: f64) -> DpResult<()> {
+        self.cell(dp_float_text(value))
+    }
+    fn string(&mut self, value: &str) -> DpResult<()> {
+        self.cell(csv_quote(value))
+    }
+    fn binary(&mut self, value: &[u8]) -> DpResult<()> {
+        self.cell(if value.is_empty() { "\"\"".to_owned() } else { base64_encode(value) })
+    }
+    fn list_begin(&mut self, _element: DpType, _count: usize) -> DpResult<()> {
+        csv_flat_only()
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, _element: DpType, _count: usize) -> DpResult<()> {
+        csv_flat_only()
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, _key: DpType, _value: DpType, _count: usize) -> DpResult<()> {
+        csv_flat_only()
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+struct CsvCell {
+    text: String,
+    quoted: bool,
+}
+
+pub struct DpCsvReader<'a> {
+    input: &'a mut DpInput,
+    has_header: bool,
+    ids: Vec<i32>,
+    row: Vec<CsvCell>,
+    column: usize,
+    started: bool,
+    open: bool,
+}
+
+impl<'a> DpCsvReader<'a> {
+    pub fn new(input: &'a mut DpInput) -> Self {
+        DpCsvReader { input, has_header: false, ids: Vec::new(), row: Vec::new(), column: 0, started: false, open: false }
+    }
+
+    fn cell(&self) -> DpResult<String> {
+        if !self.open || self.column >= self.row.len() {
+            return csv_flat_only();
+        }
+        Ok(self.row[self.column].text.clone())
+    }
+
+    fn read_row(&mut self) -> DpResult<Option<Vec<CsvCell>>> {
+        if self.input.at_end() {
+            return Ok(None);
+        }
+        let mut cells = Vec::new();
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut quoted = false;
+        let mut in_quotes = false;
+        let mut total = 0usize;
+        loop {
+            let b = self.input.peek_at(0);
+            if b < 0 {
+                if in_quotes {
+                    return dp_fail("unterminated csv quote");
+                }
+                cells.push(CsvCell { text: utf8_text(&bytes)?, quoted });
+                return Ok(Some(cells));
+            }
+            self.input.advance(1)?;
+            total += 1;
+            if total > DP_MAX_LENGTH {
+                return dp_fail(format!("csv row exceeds limit {}", DP_MAX_LENGTH));
+            }
+            let b = b as u8;
+            if in_quotes {
+                if b != b'"' {
+                    bytes.push(b);
+                } else if self.input.peek_at(0) == b'"' as i32 {
+                    bytes.push(b'"');
+                    self.input.advance(1)?;
+                } else {
+                    in_quotes = false;
+                }
+            } else if b == b'"' {
+                if !bytes.is_empty() || quoted {
+                    return dp_fail("csv quote inside an unquoted cell");
+                }
+                in_quotes = true;
+                quoted = true;
+            } else if b == b',' {
+                cells.push(CsvCell { text: utf8_text(&bytes)?, quoted });
+                bytes.clear();
+                quoted = false;
+            } else if b == b'\n' {
+                cells.push(CsvCell { text: utf8_text(&bytes)?, quoted });
+                return Ok(Some(cells));
+            } else if b == b'\r' {
+                if self.input.peek_at(0) == b'\n' as i32 {
+                    self.input.advance(1)?;
+                }
+                cells.push(CsvCell { text: utf8_text(&bytes)?, quoted });
+                return Ok(Some(cells));
+            } else {
+                if quoted {
+                    return dp_fail("csv text after a closing quote");
+                }
+                bytes.push(b);
+            }
+        }
+    }
+}
+
+impl<'a> DpReader for DpCsvReader<'a> {
+    fn at_end(&mut self) -> bool {
+        self.input.at_end()
+    }
+    fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()> {
+        if self.open {
+            return csv_flat_only();
+        }
+        if !self.has_header {
+            let header = match self.read_row()? {
+                Some(header) => header,
+                None => return dp_fail("csv header row missing"),
+            };
+            self.ids = header
+                .iter()
+                .enumerate()
+                .map(|(i, cell)| {
+                    if i < fields.len() && fields[i].1 == cell.text {
+                        fields[i].0
+                    } else {
+                        id_by_name(fields, &cell.text)
+                    }
+                })
+                .collect();
+            self.has_header = true;
+        }
+        let row = match self.read_row()? {
+            Some(row) => row,
+            None => return dp_fail("csv row missing"),
+        };
+        if row.len() != self.ids.len() {
+            return dp_fail(format!("csv row has {} cell(s), header has {}", row.len(), self.ids.len()));
+        }
+        self.row = row;
+        self.column = 0;
+        self.started = false;
+        self.open = true;
+        Ok(())
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        self.open = false;
+        Ok(())
+    }
+    fn field_begin(&mut self) -> DpResult<i32> {
+        if self.started {
+            self.column += 1;
+        }
+        self.started = true;
+        while self.column < self.row.len() {
+            let id = self.ids[self.column];
+            let cell = &self.row[self.column];
+            if id != 0 && !(cell.text.is_empty() && !cell.quoted) {
+                return Ok(id);
+            }
+            self.column += 1;
+        }
+        Ok(0)
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn expect(&mut self, _ty: DpType) -> DpResult<()> {
+        Ok(())
+    }
+    fn skip(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self) -> DpResult<bool> {
+        parse_bool_text(&self.cell()?)
+    }
+    fn i8(&mut self) -> DpResult<i8> {
+        Ok(parse_signed_text(&self.cell()?, -128, 127)? as i8)
+    }
+    fn u8(&mut self) -> DpResult<u8> {
+        Ok(parse_unsigned_text(&self.cell()?, 255)? as u8)
+    }
+    fn i16(&mut self) -> DpResult<i16> {
+        Ok(parse_signed_text(&self.cell()?, -32768, 32767)? as i16)
+    }
+    fn u16(&mut self) -> DpResult<u16> {
+        Ok(parse_unsigned_text(&self.cell()?, 65535)? as u16)
+    }
+    fn i32(&mut self) -> DpResult<i32> {
+        Ok(parse_signed_text(&self.cell()?, i32::MIN as i64, i32::MAX as i64)? as i32)
+    }
+    fn u32(&mut self) -> DpResult<u32> {
+        Ok(parse_unsigned_text(&self.cell()?, u32::MAX as u64)? as u32)
+    }
+    fn i64(&mut self) -> DpResult<i64> {
+        parse_signed_text(&self.cell()?, i64::MIN, i64::MAX)
+    }
+    fn u64(&mut self) -> DpResult<u64> {
+        parse_unsigned_text(&self.cell()?, u64::MAX)
+    }
+    fn f32(&mut self) -> DpResult<f32> {
+        Ok(narrow_float(parse_float_text(&self.cell()?)?))
+    }
+    fn f64(&mut self) -> DpResult<f64> {
+        parse_float_text(&self.cell()?)
+    }
+    fn string(&mut self) -> DpResult<String> {
+        self.cell()
+    }
+    fn binary(&mut self) -> DpResult<Vec<u8>> {
+        base64_decode(&self.cell()?)
+    }
+    fn list_begin(&mut self, _element: DpType) -> DpResult<usize> {
+        csv_flat_only()
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn set_begin(&mut self, _element: DpType) -> DpResult<usize> {
+        csv_flat_only()
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn map_begin(&mut self, _key: DpType, _value: DpType) -> DpResult<usize> {
+        csv_flat_only()
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+}
+
+// ── xpb (protobuf proto3 wire) ──────────────────────────────────────────
+
+const PB_VARINT: u32 = 0;
+const PB_I64: u32 = 1;
+const PB_LEN: u32 = 2;
+const PB_I32: u32 = 5;
+const PB_STRUCT: u8 = 0;
+const PB_LIST: u8 = 1;
+const PB_MAP: u8 = 2;
+const PB_MAX_FIELD_ID: u32 = 536_870_911;
+const PB_OPEN: usize = usize::MAX;
+
+fn pb_wire(ty: DpType) -> DpResult<u32> {
+    Ok(match ty {
+        DpType::Bool
+        | DpType::Byte
+        | DpType::SByte
+        | DpType::Int16
+        | DpType::UInt16
+        | DpType::Int32
+        | DpType::UInt32
+        | DpType::Int64
+        | DpType::UInt64 => PB_VARINT,
+        DpType::Float => PB_I32,
+        DpType::Double => PB_I64,
+        DpType::String | DpType::Binary | DpType::Struct => PB_LEN,
+        _ => return dp_fail("xpb cannot carry a collection directly inside a collection"),
+    })
+}
+
+fn varint_size32(mut value: u32) -> usize {
+    let mut size = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        size += 1;
+    }
+    size
+}
+
+#[derive(Clone, Copy)]
+struct PbWriteFrame {
+    kind: u8,
+    packed: bool,
+    stage: u8,
+    // bytes set aside for the length of the frame's body
+    reserved: usize,
+    id: u32,
+    // offset of the length slot in the output; PB_OPEN = the frame has no length of its own
+    slot: usize,
+}
+
+pub struct DpXpbWriter<'a> {
+    out: &'a mut DpOutput,
+    frames: Vec<PbWriteFrame>,
+    pending_id: u32,
+    unpacked_next: bool,
+}
+
+impl<'a> DpXpbWriter<'a> {
+    pub fn new(out: &'a mut DpOutput) -> Self {
+        DpXpbWriter { out, frames: Vec::new(), pending_id: 0, unpacked_next: false }
+    }
+
+    fn pop(&mut self) -> DpResult<PbWriteFrame> {
+        match self.frames.pop() {
+            Some(frame) => Ok(frame),
+            None => dp_fail("xpb writer closed a frame it never opened"),
+        }
+    }
+
+    fn tag(&mut self, id: u32, wire: u32) {
+        self.out.varint(id.wrapping_mul(8).wrapping_add(wire));
+    }
+
+    fn open_slot(&mut self, reserved: usize) -> usize {
+        let slot = self.out.size();
+        for _ in 0..reserved {
+            self.out.byte(0);
+        }
+        slot
+    }
+
+    // Writes the length of the body that follows the slot; the body moves when its length needs a different
+    // number of bytes than were set aside.
+    fn close_slot(&mut self, slot: usize, reserved: usize) -> DpResult<()> {
+        let size = self.out.size() - slot - reserved;
+        if size > u32::MAX as usize {
+            return dp_fail("xpb payload exceeds the 32-bit length range");
+        }
+        let mut length = DpOutput::new();
+        length.varint(size as u32);
+        let length = length.into_bytes();
+        let buf = &mut self.out.buf;
+        buf.splice(slot..slot + reserved, length);
+        Ok(())
+    }
+
+    fn begin(&mut self, wire: u32) {
+        if self.frames.is_empty() || self.frames.last().unwrap().kind == PB_STRUCT {
+            let id = self.pending_id;
+            self.tag(id, wire);
+            return;
+        }
+        let frame = *self.frames.last().unwrap();
+        if frame.kind == PB_LIST {
+            if !frame.packed {
+                self.tag(frame.id, wire);
+            }
+        } else if frame.stage == 0 {
+            self.tag(frame.id, PB_LEN);
+            let slot = self.open_slot(1);
+            self.frames.last_mut().unwrap().slot = slot;
+            self.tag(1, wire);
+        } else {
+            self.tag(2, wire);
+        }
+    }
+
+    fn end(&mut self) -> DpResult<()> {
+        if self.frames.is_empty() || self.frames.last().unwrap().kind != PB_MAP {
+            return Ok(());
+        }
+        let frame = *self.frames.last().unwrap();
+        if frame.stage == 0 {
+            self.frames.last_mut().unwrap().stage = 2;
+            return Ok(());
+        }
+        self.close_slot(frame.slot, 1)?;
+        let top = self.frames.last_mut().unwrap();
+        top.slot = PB_OPEN;
+        top.stage = 0;
+        Ok(())
+    }
+
+    fn parent_is_struct(&self) -> DpResult<()> {
+        if let Some(frame) = self.frames.last() {
+            if frame.kind != PB_STRUCT {
+                return dp_fail("xpb cannot carry a collection directly inside a collection");
+            }
+        }
+        Ok(())
+    }
+
+    fn signed(&mut self, value: i64) -> DpResult<()> {
+        self.begin(PB_VARINT);
+        self.out.varint64(value as u64);
+        self.end()
+    }
+
+    fn unsigned(&mut self, value: u64) -> DpResult<()> {
+        self.begin(PB_VARINT);
+        self.out.varint64(value);
+        self.end()
+    }
+
+    fn payload(&mut self, data: &[u8]) -> DpResult<()> {
+        self.begin(PB_LEN);
+        if data.len() > u32::MAX as usize {
+            return dp_fail("xpb payload exceeds the 32-bit length range");
+        }
+        self.out.counted(data);
+        self.end()
+    }
+}
+
+impl<'a> DpWriter for DpXpbWriter<'a> {
+    fn drops_zero(&self) -> bool {
+        true
+    }
+    fn unpacked(&mut self) {
+        self.unpacked_next = true;
+    }
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        if self.frames.is_empty() {
+            self.frames.push(PbWriteFrame { kind: PB_STRUCT, packed: false, stage: 0, reserved: 0, id: 0, slot: PB_OPEN });
+        } else {
+            self.begin(PB_LEN);
+            let slot = self.open_slot(1);
+            self.frames.push(PbWriteFrame { kind: PB_STRUCT, packed: false, stage: 0, reserved: 1, id: 0, slot });
+        }
+        check_depth(self.frames.len())
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        let frame = self.pop()?;
+        if frame.slot == PB_OPEN {
+            return Ok(());
+        }
+        self.close_slot(frame.slot, frame.reserved)?;
+        self.end()
+    }
+    fn field_begin(&mut self, id: i32, _name: &str, _ty: DpType) -> DpResult<()> {
+        if id < 0 || id as u32 > PB_MAX_FIELD_ID {
+            return dp_fail(format!("field id {} exceeds the protobuf range", id));
+        }
+        self.pending_id = id as u32;
+        Ok(())
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        Ok(())
+    }
+    fn bool_(&mut self, value: bool) -> DpResult<()> {
+        self.begin(PB_VARINT);
+        self.out.byte(if value { 1 } else { 0 });
+        self.end()
+    }
+    fn i8(&mut self, value: i8) -> DpResult<()> {
+        self.signed(value as i64)
+    }
+    fn u8(&mut self, value: u8) -> DpResult<()> {
+        self.unsigned(value as u64)
+    }
+    fn i16(&mut self, value: i16) -> DpResult<()> {
+        self.signed(value as i64)
+    }
+    fn u16(&mut self, value: u16) -> DpResult<()> {
+        self.unsigned(value as u64)
+    }
+    fn i32(&mut self, value: i32) -> DpResult<()> {
+        self.signed(value as i64)
+    }
+    fn u32(&mut self, value: u32) -> DpResult<()> {
+        self.unsigned(value as u64)
+    }
+    fn i64(&mut self, value: i64) -> DpResult<()> {
+        self.signed(value)
+    }
+    fn u64(&mut self, value: u64) -> DpResult<()> {
+        self.unsigned(value)
+    }
+    fn f32(&mut self, value: f32) -> DpResult<()> {
+        self.begin(PB_I32);
+        self.out.f32(value, true);
+        self.end()
+    }
+    fn f64(&mut self, value: f64) -> DpResult<()> {
+        self.begin(PB_I64);
+        self.out.f64(value, true);
+        self.end()
+    }
+    fn string(&mut self, value: &str) -> DpResult<()> {
+        self.payload(value.as_bytes())
+    }
+    fn binary(&mut self, value: &[u8]) -> DpResult<()> {
+        self.payload(value)
+    }
+    fn list_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.parent_is_struct()?;
+        let wire = pb_wire(element)?;
+        let mut frame = PbWriteFrame { kind: PB_LIST, packed: !self.unpacked_next && wire != PB_LEN, stage: 0, reserved: 0, id: self.pending_id, slot: PB_OPEN };
+        self.unpacked_next = false;
+        if frame.packed && count > 0 {
+            let id = frame.id;
+            self.tag(id, PB_LEN);
+            let width: u64 = if wire == PB_I32 { 4 } else if wire == PB_I64 { 8 } else { 1 };
+            let least = count as u64 * width;
+            frame.reserved = if least > u32::MAX as u64 { 5 } else { varint_size32(least as u32) };
+            frame.slot = self.open_slot(frame.reserved);
+        }
+        self.frames.push(frame);
+        Ok(())
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        let frame = self.pop()?;
+        if frame.slot == PB_OPEN {
+            return Ok(());
+        }
+        self.close_slot(frame.slot, frame.reserved)
+    }
+    fn set_begin(&mut self, element: DpType, count: usize) -> DpResult<()> {
+        self.list_begin(element, count)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        self.list_end()
+    }
+    fn map_begin(&mut self, key: DpType, value: DpType, _count: usize) -> DpResult<()> {
+        self.parent_is_struct()?;
+        pb_wire(key)?;
+        pb_wire(value)?;
+        self.frames.push(PbWriteFrame { kind: PB_MAP, packed: false, stage: 0, reserved: 1, id: self.pending_id, slot: PB_OPEN });
+        Ok(())
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        self.pop()?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PbReadFrame {
+    kind: u8,
+    id: u32,
+    // absolute end offset in the input; PB_OPEN = runs to the end of input
+    end: usize,
+    packed: bool,
+    index: usize,
+    stage: u8,
+    outer: DpWindow,
+    // a map entry is read in place: key and value are ranges of the buffered entry
+    key: Option<(usize, usize)>,
+    value: Option<(usize, usize)>,
+    entry_end: usize,
+}
+
+fn pb_new_frame(kind: u8, id: u32) -> PbReadFrame {
+    PbReadFrame { kind, id, end: PB_OPEN, packed: false, index: 0, stage: 0, outer: DpWindow::default(), key: None, value: None, entry_end: 0 }
+}
+
+pub struct DpXpbReader<'a> {
+    input: &'a mut DpInput,
+    frames: Vec<PbReadFrame>,
+    last_wire: u32,
+    last_id: u32,
+    missing: bool,
+}
+
+impl<'a> DpXpbReader<'a> {
+    pub fn new(input: &'a mut DpInput) -> Self {
+        DpXpbReader { input, frames: Vec::new(), last_wire: 0, last_id: 0, missing: false }
+    }
+
+    fn pop(&mut self) -> DpResult<PbReadFrame> {
+        match self.frames.pop() {
+            Some(frame) => Ok(frame),
+            None => dp_fail("xpb reader closed a frame it never opened"),
+        }
+    }
+
+    fn parent_is_struct(&self) -> DpResult<()> {
+        if let Some(frame) = self.frames.last() {
+            if frame.kind != PB_STRUCT {
+                return dp_fail("xpb cannot carry a collection directly inside a collection");
+            }
+        }
+        Ok(())
+    }
+
+    fn length(&mut self) -> DpResult<usize> {
+        let raw = self.input.varint()?;
+        check_length(raw as u64)
+    }
+
+    // Bytes of one value of the given wire kind `offset` ahead of the cursor; PB_OPEN at end of input.
+    fn span_at(&self, offset: usize, wire: u32) -> DpResult<usize> {
+        if wire == PB_I64 {
+            return Ok(8);
+        }
+        if wire == PB_I32 {
+            return Ok(4);
+        }
+        if wire != PB_VARINT && wire != PB_LEN {
+            return dp_fail(format!("unsupported proto wire code {}", wire));
+        }
+        let mut size = 0usize;
+        let mut value: u64 = 0;
+        loop {
+            let b = self.input.peek_at(offset + size);
+            if b < 0 {
+                return Ok(PB_OPEN);
+            }
+            if size < 5 {
+                value |= ((b & 0x7f) as u64) << (7 * size);
+            }
+            size += 1;
+            if b & 0x80 == 0 {
+                break;
+            }
+            if size > 10 {
+                return dp_fail("varint exceeds 10 bytes");
+            }
+        }
+        if wire == PB_VARINT {
+            return Ok(size);
+        }
+        Ok(size + check_length(value)?)
+    }
+
+    // How many more occurrences of the current field's tag follow back to back after the current value.
+    fn repeats_ahead(&self, tag: u32, wire: u32, limit: usize) -> DpResult<usize> {
+        let mut offset = self.span_at(0, wire)?;
+        let mut count = 0usize;
+        while offset != PB_OPEN && offset < limit {
+            let tag_size = self.span_at(offset, PB_VARINT)?;
+            if tag_size == PB_OPEN {
+                break;
+            }
+            let mut next: u64 = 0;
+            let mut i = 0;
+            while i < tag_size && i < 5 {
+                next |= ((self.input.peek_at(offset + i) & 0x7f) as u64) << (7 * i);
+                i += 1;
+            }
+            if next != tag as u64 {
+                break;
+            }
+            let span = self.span_at(offset + tag_size, wire)?;
+            if span == PB_OPEN {
+                break;
+            }
+            count += 1;
+            offset += tag_size + span;
+            check_count(count as u64)?;
+        }
+        Ok(count)
+    }
+
+    fn remaining(&self) -> usize {
+        match self.frames.last() {
+            None => PB_OPEN,
+            Some(frame) if frame.end == PB_OPEN => PB_OPEN,
+            Some(frame) => {
+                let at = self.input.offset();
+                if frame.end > at {
+                    frame.end - at
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    // Positions the cursor on the next value of the current frame.
+    fn enter(&mut self) -> DpResult<()> {
+        let frame = match self.frames.last() {
+            None => return Ok(()),
+            Some(frame) if frame.kind == PB_STRUCT => return Ok(()),
+            Some(frame) => *frame,
+        };
+        if frame.kind == PB_LIST {
+            if !frame.packed && frame.index > 0 && (self.input.varint()? >> 3) != frame.id {
+                return dp_fail("repeated field tag mismatch");
+            }
+            self.frames.last_mut().unwrap().index += 1;
+            return Ok(());
+        }
+        let mut frame = frame;
+        if frame.stage == 0 {
+            if frame.index > 0 && (self.input.varint()? >> 3) != frame.id {
+                return dp_fail("map entry tag mismatch");
+            }
+            let length = self.length()?;
+            let (start, stop) = self.input.borrow_range(length)?;
+            frame.key = None;
+            frame.value = None;
+            frame.entry_end = stop;
+            let saved = self.input.narrow(start, stop);
+            let scanned = self.scan_entry();
+            self.input.restore(saved);
+            let (key, value) = scanned?;
+            frame.key = key;
+            frame.value = value;
+        }
+        let range = if frame.stage == 0 { frame.key } else { frame.value };
+        self.missing = range.is_none();
+        frame.outer = match range {
+            None => self.input.narrow(frame.entry_end, frame.entry_end),
+            Some((first, last)) => self.input.narrow(first, last),
+        };
+        *self.frames.last_mut().unwrap() = frame;
+        Ok(())
+    }
+
+    // The key and value ranges of the map entry the input is narrowed to.
+    fn scan_entry(&mut self) -> DpResult<(Option<(usize, usize)>, Option<(usize, usize)>)> {
+        let mut key = None;
+        let mut value = None;
+        while !self.input.at_end() {
+            let tag = self.input.varint()?;
+            let first = self.input.offset();
+            let wire = tag & 7;
+            if wire == PB_VARINT {
+                self.input.varint64()?;
+            } else if wire == PB_I64 {
+                self.input.advance(8)?;
+            } else if wire == PB_I32 {
+                self.input.advance(4)?;
+            } else if wire == PB_LEN {
+                let length = self.input.varint()? as usize;
+                self.input.advance(length)?;
+            } else {
+                return dp_fail(format!("unsupported proto wire code {}", wire));
+            }
+            if tag >> 3 == 1 {
+                key = Some((first, self.input.offset()));
+            } else if tag >> 3 == 2 {
+                value = Some((first, self.input.offset()));
+            }
+        }
+        Ok((key, value))
+    }
+
+    fn leave(&mut self) {
+        let frame = match self.frames.last_mut() {
+            Some(frame) if frame.kind == PB_MAP => frame,
+            _ => return,
+        };
+        let outer = frame.outer;
+        if frame.stage == 0 {
+            frame.stage = 2;
+        } else {
+            frame.stage = 0;
+            frame.index += 1;
+        }
+        self.input.restore(outer);
+    }
+
+    fn scalar<T>(&mut self, zero: T, read: impl FnOnce(&mut DpInput) -> DpResult<T>) -> DpResult<T> {
+        self.enter()?;
+        let value = if self.missing {
+            self.missing = false;
+            zero
+        } else {
+            read(&mut *self.input)?
+        };
+        self.leave();
+        Ok(value)
+    }
+
+    fn signed32(&mut self) -> DpResult<i32> {
+        self.scalar(0i32, |input| Ok((input.varint64()? & 0xffff_ffff) as u32 as i32))
+    }
+
+    fn unsigned32(&mut self) -> DpResult<u32> {
+        self.scalar(0u32, |input| Ok((input.varint64()? & 0xffff_ffff) as u32))
+    }
+}
+
+impl<'a> DpReader for DpXpbReader<'a> {
+    fn absent_is_zero(&self) -> bool {
+        true
+    }
+    fn at_end(&mut self) -> bool {
+        self.input.at_end()
+    }
+    fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
+        let mut frame = pb_new_frame(PB_STRUCT, 0);
+        if !self.frames.is_empty() {
+            self.enter()?;
+            frame.end = self.input.offset();
+            if self.missing {
+                self.missing = false;
+            } else {
+                let length = self.length()?;
+                frame.end = self.input.offset() + length;
+            }
+        }
+        self.frames.push(frame);
+        check_depth(self.frames.len())
+    }
+    fn struct_end(&mut self) -> DpResult<()> {
+        let end = self.pop()?.end;
+        if end != PB_OPEN {
+            if self.input.offset() != end {
+                return dp_fail("message frame misaligned");
+            }
+            self.leave();
+        }
+        Ok(())
+    }
+    fn field_begin(&mut self) -> DpResult<i32> {
+        let end = match self.frames.last() {
+            Some(frame) => frame.end,
+            None => return dp_fail("xpb field read outside a message"),
+        };
+        let done = if end == PB_OPEN { self.input.at_end() } else { self.input.offset() >= end };
+        if done {
+            if end != PB_OPEN && self.input.offset() > end {
+                return dp_fail("message frame overrun");
+            }
+            return Ok(0);
+        }
+        let tag = self.input.varint()?;
+        self.last_wire = tag & 7;
+        self.last_id = tag >> 3;
+        if self.last_id == 0 {
+            return dp_fail("field id 0 is reserved");
+        }
+        Ok(self.last_id as i32)
+    }
+    fn field_end(&mut self) -> DpResult<()> {
+        if let Some(frame) = self.frames.last() {
+            if frame.end != PB_OPEN && self.input.offset() > frame.end {
+                return dp_fail("field overruns its message frame");
+            }
+        }
+        Ok(())
+    }
+    fn expect(&mut self, ty: DpType) -> DpResult<()> {
+        if ty == DpType::List || ty == DpType::Set {
+            return Ok(());
+        }
+        let wanted = if ty == DpType::Map { PB_LEN } else { pb_wire(ty)? };
+        if self.last_wire != wanted {
+            return type_mismatch(wanted, self.last_wire);
+        }
+        Ok(())
+    }
+    fn skip(&mut self) -> DpResult<()> {
+        let span = self.span_at(0, self.last_wire)?;
+        if span == PB_OPEN {
+            return dp_fail("unexpected end of input while skipping a field");
+        }
+        self.input.advance(span)
+    }
+    fn bool_(&mut self) -> DpResult<bool> {
+        self.scalar(false, |input| Ok(input.varint64()? != 0))
+    }
+    fn i8(&mut self) -> DpResult<i8> {
+        Ok(self.signed32()? as i8)
+    }
+    fn u8(&mut self) -> DpResult<u8> {
+        Ok(self.unsigned32()? as u8)
+    }
+    fn i16(&mut self) -> DpResult<i16> {
+        Ok(self.signed32()? as i16)
+    }
+    fn u16(&mut self) -> DpResult<u16> {
+        Ok(self.unsigned32()? as u16)
+    }
+    fn i32(&mut self) -> DpResult<i32> {
+        self.signed32()
+    }
+    fn u32(&mut self) -> DpResult<u32> {
+        self.unsigned32()
+    }
+    fn i64(&mut self) -> DpResult<i64> {
+        self.scalar(0i64, |input| Ok(input.varint64()? as i64))
+    }
+    fn u64(&mut self) -> DpResult<u64> {
+        self.scalar(0u64, |input| input.varint64())
+    }
+    fn f32(&mut self) -> DpResult<f32> {
+        self.scalar(0.0f32, |input| input.f32(true))
+    }
+    fn f64(&mut self) -> DpResult<f64> {
+        self.scalar(0.0f64, |input| input.f64(true))
+    }
+    fn string(&mut self) -> DpResult<String> {
+        self.scalar(String::new(), |input| {
+            let length = check_length(input.varint()? as u64)?;
+            let range = input.borrow_range(length)?;
+            utf8_text(input.slice(range))
+        })
+    }
+    fn binary(&mut self) -> DpResult<Vec<u8>> {
+        self.scalar(Vec::new(), |input| {
+            let length = check_length(input.varint()? as u64)?;
+            input.take(length)
+        })
+    }
+    fn list_begin(&mut self, element: DpType) -> DpResult<usize> {
+        self.parent_is_struct()?;
+        let wire = pb_wire(element)?;
+        let mut frame = pb_new_frame(PB_LIST, self.last_id);
+        let count;
+        if wire != PB_LEN && self.last_wire == PB_LEN {
+            // packed: one LEN frame holding the element values back to back
+            let length = self.length()?;
+            if wire == PB_VARINT {
+                if !self.input.ensure(length) {
+                    return dp_fail("packed frame overruns the input");
+                }
+                let start = self.input.offset();
+                count = self.input.slice((start, start + length)).iter().filter(|&&b| b & 0x80 == 0).count();
+            } else {
+                let width = if wire == PB_I32 { 4 } else { 8 };
+                if length % width != 0 {
+                    return dp_fail("packed frame length is not a multiple of the element width");
+                }
+                count = length / width;
+            }
+            frame.end = self.input.offset() + length;
+            frame.packed = true;
+        } else {
+            if self.last_wire != wire {
+                return type_mismatch(wire, self.last_wire);
+            }
+            let tag = self.last_id.wrapping_mul(8).wrapping_add(wire);
+            let limit = self.remaining();
+            count = 1 + self.repeats_ahead(tag, wire, limit)?;
+        }
+        self.frames.push(frame);
+        check_count(count as u64)
+    }
+    fn list_end(&mut self) -> DpResult<()> {
+        let frame = self.pop()?;
+        if frame.packed && self.input.offset() != frame.end {
+            return dp_fail("packed frame misaligned");
+        }
+        Ok(())
+    }
+    fn set_begin(&mut self, element: DpType) -> DpResult<usize> {
+        self.list_begin(element)
+    }
+    fn set_end(&mut self) -> DpResult<()> {
+        self.list_end()
+    }
+    fn map_begin(&mut self, _key: DpType, _value: DpType) -> DpResult<usize> {
+        self.parent_is_struct()?;
+        if self.last_wire != PB_LEN {
+            return type_mismatch(PB_LEN, self.last_wire);
+        }
+        let tag = self.last_id.wrapping_mul(8).wrapping_add(PB_LEN);
+        let limit = self.remaining();
+        let count = 1 + self.repeats_ahead(tag, PB_LEN, limit)?;
+        self.frames.push(pb_new_frame(PB_MAP, self.last_id));
+        check_count(count as u64)
+    }
+    fn map_end(&mut self) -> DpResult<()> {
+        self.pop()?;
+        Ok(())
+    }
+}
+
+// ── format selection ────────────────────────────────────────────────────
+
+pub fn dp_create_writer<'a>(format: &str, out: &'a mut DpOutput) -> DpResult<Box<dyn DpWriter + 'a>> {
+    Ok(match format {
+        "dppack" => Box::new(DpPackWriter::new(out)),
+        "xtbinary" => Box::new(XtBinaryWriter::new(out)),
+        "xtcompact" => Box::new(XtCompactWriter::new(out)),
+        "dpjson" => Box::new(DpJsonWriter::new(out)),
+        "dpcsv" => Box::new(DpCsvWriter::new(out)),
+        "xpb" => Box::new(DpXpbWriter::new(out)),
+        _ => return dp_fail(format!("unknown format {}", format)),
+    })
+}
+
+pub fn dp_create_reader<'a>(format: &str, input: &'a mut DpInput) -> DpResult<Box<dyn DpReader + 'a>> {
+    Ok(match format {
+        "dppack" => Box::new(DpPackReader::new(input)),
+        "xtbinary" => Box::new(XtBinaryReader::new(input)),
+        "xtcompact" => Box::new(XtCompactReader::new(input)),
+        "dpjson" => Box::new(DpJsonReader::new(input)),
+        "dpcsv" => Box::new(DpCsvReader::new(input)),
+        "xpb" => Box::new(DpXpbReader::new(input)),
+        _ => return dp_fail(format!("unknown format {}", format)),
+    })
+}
+
+// ── codec helpers ───────────────────────────────────────────────────────
+// A generated codec is one helper call per field. What a field does (presence, required, zero, expect, the loops
+// of a collection) lives here once per type. The type is a zero-sized tag (TList<TI32>, ...): Vec<u8> is both
+// binary and list<byte>, so the Rust type alone cannot say which wire shape a member has. Monomorphised: no
+// schema is read at run time.
+
+// An enum's checked conversion: a wire value naming no variant fails.
+pub trait DpEnumWire: Sized + Copy {
+    fn dp_from_wire(wire: i32) -> DpResult<Self>;
+    fn dp_to_wire(self) -> i32;
+}
+
+// What a field holding a record calls.
+pub trait DpRecord: ::std::default::Default {
+    const DP_FLAT: bool;
+    const DP_PROTO: bool;
+    fn dp_write(&self, w: &mut dyn DpWriter) -> DpResult<()>;
+    fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()>;
+    fn dp_zero() -> Self;
+}
+
+pub trait DpTag {
+    type V;
+    const WIRE: DpType;
+    fn put(v: &Self::V, w: &mut dyn DpWriter) -> DpResult<()>;
+    fn take(r: &mut dyn DpReader) -> DpResult<Self::V>;
+    fn is_zero(v: &Self::V) -> bool;
+    fn zero() -> Self::V;
+}
+
+macro_rules! dp_scalar_tag {
+    ($tag:ident, $ty:ty, $wire:ident, $method:ident, $zero:expr) => {
+        pub struct $tag;
+        impl DpTag for $tag {
+            type V = $ty;
+            const WIRE: DpType = DpType::$wire;
+            fn put(v: &$ty, w: &mut dyn DpWriter) -> DpResult<()> { w.$method(*v) }
+            fn take(r: &mut dyn DpReader) -> DpResult<$ty> { r.$method() }
+            fn is_zero(v: &$ty) -> bool { *v == $zero }
+            fn zero() -> $ty { $zero }
+        }
+    };
+}
+dp_scalar_tag!(TBool, bool, Bool, bool_, false);
+dp_scalar_tag!(TI8, i8, SByte, i8, 0);
+dp_scalar_tag!(TU8, u8, Byte, u8, 0);
+dp_scalar_tag!(TI16, i16, Int16, i16, 0);
+dp_scalar_tag!(TU16, u16, UInt16, u16, 0);
+dp_scalar_tag!(TI32, i32, Int32, i32, 0);
+dp_scalar_tag!(TU32, u32, UInt32, u32, 0);
+dp_scalar_tag!(TI64, i64, Int64, i64, 0);
+dp_scalar_tag!(TU64, u64, UInt64, u64, 0);
+dp_scalar_tag!(TF32, f32, Float, f32, 0.0);
+dp_scalar_tag!(TF64, f64, Double, f64, 0.0);
+
+pub struct TString;
+impl DpTag for TString {
+    type V = String;
+    const WIRE: DpType = DpType::String;
+    fn put(v: &String, w: &mut dyn DpWriter) -> DpResult<()> { w.string(v) }
+    fn take(r: &mut dyn DpReader) -> DpResult<String> { r.string() }
+    fn is_zero(v: &String) -> bool { v.is_empty() }
+    fn zero() -> String { String::new() }
+}
+
+pub struct TBinary;
+impl DpTag for TBinary {
+    type V = Vec<u8>;
+    const WIRE: DpType = DpType::Binary;
+    fn put(v: &Vec<u8>, w: &mut dyn DpWriter) -> DpResult<()> { w.binary(v) }
+    fn take(r: &mut dyn DpReader) -> DpResult<Vec<u8>> { r.binary() }
+    fn is_zero(v: &Vec<u8>) -> bool { v.is_empty() }
+    fn zero() -> Vec<u8> { Vec::new() }
+}
+
+pub struct TEnum<E>(::std::marker::PhantomData<E>);
+impl<E: DpEnumWire + ::std::default::Default> DpTag for TEnum<E> {
+    type V = E;
+    const WIRE: DpType = DpType::Int32;
+    fn put(v: &E, w: &mut dyn DpWriter) -> DpResult<()> { w.i32(v.dp_to_wire()) }
+    fn take(r: &mut dyn DpReader) -> DpResult<E> { E::dp_from_wire(r.i32()?) }
+    fn is_zero(v: &E) -> bool { v.dp_to_wire() == E::default().dp_to_wire() }
+    fn zero() -> E { E::default() }
+}
+
+pub struct TRec<R>(::std::marker::PhantomData<R>);
+impl<R: DpRecord> DpTag for TRec<R> {
+    type V = R;
+    const WIRE: DpType = DpType::Struct;
+    fn put(v: &R, w: &mut dyn DpWriter) -> DpResult<()> { v.dp_write(w) }
+    fn take(r: &mut dyn DpReader) -> DpResult<R> {
+        let mut v = R::default();
+        v.dp_read(r)?;
+        Ok(v)
+    }
+    fn is_zero(_v: &R) -> bool { false }
+    fn zero() -> R { R::dp_zero() }
+}
+
+// A record held directly by a field is boxed (recursive records need a size).
+pub struct TBox<T>(::std::marker::PhantomData<T>);
+impl<T: DpTag> DpTag for TBox<T> {
+    type V = Box<T::V>;
+    const WIRE: DpType = T::WIRE;
+    fn put(v: &Box<T::V>, w: &mut dyn DpWriter) -> DpResult<()> { T::put(v, w) }
+    fn take(r: &mut dyn DpReader) -> DpResult<Box<T::V>> { Ok(Box::new(T::take(r)?)) }
+    fn is_zero(v: &Box<T::V>) -> bool { T::is_zero(v) }
+    fn zero() -> Box<T::V> { Box::new(T::zero()) }
+}
+
+pub struct TList<T>(::std::marker::PhantomData<T>);
+impl<T: DpTag> DpTag for TList<T> {
+    type V = Vec<T::V>;
+    const WIRE: DpType = DpType::List;
+    fn put(v: &Vec<T::V>, w: &mut dyn DpWriter) -> DpResult<()> {
+        w.list_begin(T::WIRE, v.len())?;
+        for item in v.iter() { T::put(item, w)?; }
+        w.list_end()
+    }
+    fn take(r: &mut dyn DpReader) -> DpResult<Vec<T::V>> {
+        let count = r.list_begin(T::WIRE)?;
+        let mut out = Vec::with_capacity(count.min(4096));
+        for _ in 0..count { out.push(T::take(r)?); }
+        r.list_end()?;
+        Ok(out)
+    }
+    fn is_zero(v: &Vec<T::V>) -> bool { v.is_empty() }
+    fn zero() -> Vec<T::V> { Vec::new() }
+}
+
+// a set whose elements order (no float, record or collection): a BTreeSet
+pub struct TSet<T>(::std::marker::PhantomData<T>);
+impl<T: DpTag> DpTag for TSet<T> where T::V: Ord {
+    type V = ::std::collections::BTreeSet<T::V>;
+    const WIRE: DpType = DpType::Set;
+    fn put(v: &Self::V, w: &mut dyn DpWriter) -> DpResult<()> {
+        w.set_begin(T::WIRE, v.len())?;
+        for item in v.iter() { T::put(item, w)?; }
+        w.set_end()
+    }
+    fn take(r: &mut dyn DpReader) -> DpResult<Self::V> {
+        let count = r.set_begin(T::WIRE)?;
+        let mut out = ::std::collections::BTreeSet::new();
+        for _ in 0..count { out.insert(T::take(r)?); }
+        r.set_end()?;
+        Ok(out)
+    }
+    fn is_zero(v: &Self::V) -> bool { v.is_empty() }
+    fn zero() -> Self::V { ::std::collections::BTreeSet::new() }
+}
+
+// any other set: a Vec in wire order
+pub struct TSetVec<T>(::std::marker::PhantomData<T>);
+impl<T: DpTag> DpTag for TSetVec<T> {
+    type V = Vec<T::V>;
+    const WIRE: DpType = DpType::Set;
+    fn put(v: &Vec<T::V>, w: &mut dyn DpWriter) -> DpResult<()> {
+        w.set_begin(T::WIRE, v.len())?;
+        for item in v.iter() { T::put(item, w)?; }
+        w.set_end()
+    }
+    fn take(r: &mut dyn DpReader) -> DpResult<Vec<T::V>> {
+        let count = r.set_begin(T::WIRE)?;
+        let mut out = Vec::with_capacity(count.min(4096));
+        for _ in 0..count { out.push(T::take(r)?); }
+        r.set_end()?;
+        Ok(out)
+    }
+    fn is_zero(v: &Vec<T::V>) -> bool { v.is_empty() }
+    fn zero() -> Vec<T::V> { Vec::new() }
+}
+
+pub struct TMap<K, T>(::std::marker::PhantomData<(K, T)>);
+impl<K: DpTag, T: DpTag> DpTag for TMap<K, T> where K::V: Ord {
+    type V = ::std::collections::BTreeMap<K::V, T::V>;
+    const WIRE: DpType = DpType::Map;
+    fn put(v: &Self::V, w: &mut dyn DpWriter) -> DpResult<()> {
+        w.map_begin(K::WIRE, T::WIRE, v.len())?;
+        for (key, value) in v.iter() {
+            K::put(key, w)?;
+            T::put(value, w)?;
+        }
+        w.map_end()
+    }
+    fn take(r: &mut dyn DpReader) -> DpResult<Self::V> {
+        let count = r.map_begin(K::WIRE, T::WIRE)?;
+        let mut out = ::std::collections::BTreeMap::new();
+        for _ in 0..count {
+            let key = K::take(r)?;
+            let value = T::take(r)?;
+            out.insert(key, value);
+        }
+        r.map_end()?;
+        Ok(out)
+    }
+    fn is_zero(v: &Self::V) -> bool { v.is_empty() }
+    fn zero() -> Self::V { ::std::collections::BTreeMap::new() }
+}
+
+// What a write leaves off: an optional collection when empty; an implicit field without a declared default when
+// it holds zero on a format that drops zero values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DpSkip {
+    Never,
+    Empty,
+    ZeroOnDrop,
+}
+
+pub fn dp_write_field<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &T::V, skip: DpSkip, unpacked: bool) -> DpResult<()> {
+    match skip {
+        DpSkip::Empty if T::is_zero(v) => return Ok(()),
+        DpSkip::ZeroOnDrop if w.drops_zero() && T::is_zero(v) => return Ok(()),
+        _ => {}
+    }
+    w.field_begin(id, name, T::WIRE)?;
+    if unpacked {
+        w.unpacked();
+    }
+    T::put(v, w)?;
+    w.field_end()
+}
+
+pub fn dp_write_opt<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &Option<T::V>, unpacked: bool) -> DpResult<()> {
+    match v {
+        Some(value) => dp_write_field::<T>(w, id, name, value, DpSkip::Never, unpacked),
+        None => Ok(()),
+    }
+}
+
+pub fn dp_take<T: DpTag>(r: &mut dyn DpReader) -> DpResult<T::V> {
+    r.expect(T::WIRE)?;
+    T::take(r)
+}
+
+// A required field that was not on the wire: an error unless the format reads it as zero.
+pub fn dp_required<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V, field: &str) -> DpResult<()> {
+    if seen {
+        return Ok(());
+    }
+    if !r.absent_is_zero() {
+        return dp_fail(format!("required field {} is missing", field));
+    }
+    *v = T::zero();
+    Ok(())
+}
+
+// A required record that requires itself has no finite zero value: absent is always an error.
+pub fn dp_required_self(seen: bool, field: &str) -> DpResult<()> {
+    if seen { Ok(()) } else { dp_fail(format!("required field {} is missing", field)) }
+}
+
+// An implicit field not on the wire of a format that drops zero values is zero there.
+pub fn dp_absent<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V) {
+    if !seen && r.absent_is_zero() {
+        *v = T::zero();
+    }
+}
+
+pub fn dp_pack_record<R: DpRecord>(record: &R, format: &str) -> DpResult<Vec<u8>> {
+    let mut out = DpOutput::new();
+    {
+        let mut writer = dp_create_writer(format, &mut out)?;
+        record.dp_write(&mut *writer)?;
+    }
+    Ok(out.into_bytes())
+}
+
+pub fn dp_unpack_record<R: DpRecord>(data: Vec<u8>, format: &str, name: &str) -> DpResult<R> {
+    let mut input = DpInput::new(data);
+    let mut record = R::default();
+    {
+        let mut reader = dp_create_reader(format, &mut input)?;
+        record.dp_read(&mut *reader)?;
+    }
+    if !input.at_end() {
+        return dp_fail(format!("trailing bytes after record {}", name));
+    }
+    Ok(record)
+}

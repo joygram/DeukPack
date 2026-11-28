@@ -1,0 +1,39 @@
+import * as fs from 'node:fs';
+import type { DpSink, DpSource } from './{{runtimeModule}}';
+
+export class DpFileSink implements DpSink {
+  private readonly fd: number;
+
+  constructor(path: string, append = false) {
+    this.fd = fs.openSync(path, append ? 'a' : 'w');
+  }
+
+  write(chunk: Uint8Array): void {
+    let offset = 0;
+    while (offset < chunk.length) {
+      offset += fs.writeSync(this.fd, chunk, offset, chunk.length - offset);
+    }
+  }
+
+  close(): void {
+    fs.closeSync(this.fd);
+  }
+}
+
+export class DpFileSource implements DpSource {
+  private readonly fd: number;
+
+  constructor(path: string) {
+    this.fd = fs.openSync(path, 'r');
+  }
+
+  read(max: number): Uint8Array {
+    const chunk = new Uint8Array(max);
+    const count = fs.readSync(this.fd, chunk, 0, max, null);
+    return chunk.subarray(0, count);
+  }
+
+  close(): void {
+    fs.closeSync(this.fd);
+  }
+}

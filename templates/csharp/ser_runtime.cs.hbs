@@ -1,0 +1,4304 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace {{namespaceName}}
+{
+
+public sealed class {{errorType}} : Exception
+{
+    public {{errorType}}(string message)
+        : base("[deukpack] " + message)
+    {
+    }
+}
+
+public static class DpType
+{
+    public const int Stop = 0;
+    public const int Bool = 2;
+    public const int Byte = 3;
+    public const int SByte = 4;
+    public const int Int16 = 5;
+    public const int UInt16 = 6;
+    public const int Int32 = 7;
+    public const int UInt32 = 8;
+    public const int Int64 = 9;
+    public const int UInt64 = 10;
+    public const int Float = 11;
+    public const int Double = 12;
+    public const int String = 13;
+    public const int Binary = 14;
+    public const int Struct = 15;
+    public const int List = 16;
+    public const int Set = 17;
+    public const int Map = 18;
+}
+
+public static class DpFormat
+{
+    public const string DpPack = "dppack";
+    public const string XtBinary = "xtbinary";
+    public const string XtCompact = "xtcompact";
+    public const string DpJson = "dpjson";
+    public const string DpCsv = "dpcsv";
+    public const string Xpb = "xpb";
+}
+
+public static class DpLimits
+{
+    public const int MaxLength = 10 * 1024 * 1024;
+    public const int MaxCount = 1000000;
+    public const int MaxDepth = 64;
+}
+
+public sealed class DpFieldTable
+{
+    private readonly int[] ids;
+    private readonly string[] names;
+    private readonly Dictionary<string, int> idsByName = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, int> columnsById = new();
+
+    public DpFieldTable(params (int Id, string Name)[] fields)
+    {
+        ids = new int[fields.Length];
+        names = new string[fields.Length];
+        for (int i = 0; i < fields.Length; i += 1)
+        {
+            ids[i] = fields[i].Id;
+            names[i] = fields[i].Name;
+            idsByName[fields[i].Name] = fields[i].Id;
+            columnsById[fields[i].Id] = i;
+        }
+    }
+
+    public int Count => ids.Length;
+
+    public int IdAt(int column) => ids[column];
+
+    public string NameAt(int column) => names[column];
+
+    public bool TryGetId(string name, out int id) => idsByName.TryGetValue(name, out id);
+
+    public bool TryGetColumn(int id, out int column) => columnsById.TryGetValue(id, out column);
+}
+
+internal static class Dp
+{
+    public const int Magic0 = 0x44;
+    public const int Magic1 = 0x50;
+    public const int Version = 0x03;
+    public const int FormatPack = 2;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private const string B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    public static {{errorType}} Error(string message) => new(message);
+
+    public static string N(long value) => value.ToString(CultureInfo.InvariantCulture);
+
+    public static byte[] Utf8Bytes(string value)
+    {
+        if (value is null)
+        {
+            throw Error("string value is null");
+        }
+
+        try
+        {
+            return StrictUtf8.GetBytes(value);
+        }
+        catch (EncoderFallbackException)
+        {
+            throw Error("string holds an unpaired utf-16 surrogate");
+        }
+    }
+
+    // UTF-8 byte count of the string, without encoding it anywhere.
+    public static int Utf8Count(string value)
+    {
+        if (value is null)
+        {
+            throw Error("string value is null");
+        }
+
+        try
+        {
+            return StrictUtf8.GetByteCount(value);
+        }
+        catch (EncoderFallbackException)
+        {
+            throw Error("string holds an unpaired utf-16 surrogate");
+        }
+    }
+
+    // Encodes the string as UTF-8 straight into `target` at `offset`, which has Utf8Count(value) bytes of room.
+    public static void Utf8Into(string value, byte[] target, int offset)
+    {
+        try
+        {
+            StrictUtf8.GetBytes(value, 0, value.Length, target, offset);
+        }
+        catch (EncoderFallbackException)
+        {
+            throw Error("string holds an unpaired utf-16 surrogate");
+        }
+    }
+
+    public static string Utf8Decode(byte[] data, int offset, int count)
+    {
+        try
+        {
+            return StrictUtf8.GetString(data, offset, count);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw Error("invalid utf-8 payload");
+        }
+    }
+
+    public static string Utf8Decode(byte[] data) => Utf8Decode(data, 0, data.Length);
+
+    public static string Base64Encode(byte[] data) => Convert.ToBase64String(data);
+
+    public static byte[] Base64Decode(string text)
+    {
+        if (text.Length % 4 != 0)
+        {
+            throw Error("base64 length is not a multiple of 4");
+        }
+
+        int pad = text.EndsWith("==", StringComparison.Ordinal) ? 2 : text.EndsWith("=", StringComparison.Ordinal) ? 1 : 0;
+        var result = new byte[(text.Length / 4) * 3 - pad];
+        int o = 0;
+        for (int i = 0; i < text.Length; i += 4)
+        {
+            bool last = i + 4 >= text.Length;
+            int chunk = 0;
+            for (int j = 0; j < 4; j += 1)
+            {
+                char ch = text[i + j];
+                int v = ch == '=' && last && j >= 4 - pad ? 0 : B64.IndexOf(ch);
+                if (v < 0)
+                {
+                    throw Error("invalid base64 character");
+                }
+
+                chunk = (chunk << 6) | v;
+            }
+
+            if (o < result.Length) result[o++] = (byte)((chunk >> 16) & 255);
+            if (o < result.Length) result[o++] = (byte)((chunk >> 8) & 255);
+            if (o < result.Length) result[o++] = (byte)(chunk & 255);
+        }
+
+        return result;
+    }
+
+    public static int CheckCount(long count)
+    {
+        if (count < 0 || count > DpLimits.MaxCount)
+        {
+            throw Error("element count " + N(count) + " exceeds limit " + N(DpLimits.MaxCount));
+        }
+
+        return (int)count;
+    }
+
+    public static int CheckLength(long length)
+    {
+        if (length < 0 || length > DpLimits.MaxLength)
+        {
+            throw Error("length " + N(length) + " exceeds limit " + N(DpLimits.MaxLength));
+        }
+
+        return (int)length;
+    }
+
+    public static void CheckDepth(int depth)
+    {
+        if (depth > DpLimits.MaxDepth)
+        {
+            throw Error("nesting exceeds " + N(DpLimits.MaxDepth));
+        }
+    }
+
+    public static {{errorType}} TypeMismatch(int expected, int actual)
+    {
+        return Error("wire type " + N(actual) + " does not match schema type " + N(expected));
+    }
+
+    // ── text helpers ────────────────────────────────────────────────────
+
+    public static string FloatText(double value)
+    {
+        if (double.IsNaN(value)) return "NaN";
+        if (double.IsPositiveInfinity(value)) return "Infinity";
+        if (double.IsNegativeInfinity(value)) return "-Infinity";
+        if (value == 0) return double.IsNegative(value) ? "-0" : "0";
+
+        // shortest round-trip digits, laid out the way ECMAScript Number::toString does
+        string shortest = Math.Abs(value).ToString("R", CultureInfo.InvariantCulture);
+        int exponent = 0;
+        string mantissa = shortest;
+        int e = shortest.IndexOf('E');
+        if (e >= 0)
+        {
+            exponent = int.Parse(shortest.Substring(e + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+            mantissa = shortest.Substring(0, e);
+        }
+
+        int dot = mantissa.IndexOf('.');
+        string digits = dot >= 0 ? mantissa.Remove(dot, 1) : mantissa;
+        int n = (dot >= 0 ? dot : mantissa.Length) + exponent;
+        int lead = 0;
+        while (lead < digits.Length - 1 && digits[lead] == '0') lead += 1;
+        digits = digits.Substring(lead);
+        n -= lead;
+        int trimmed = digits.Length;
+        while (trimmed > 1 && digits[trimmed - 1] == '0') trimmed -= 1;
+        digits = digits.Substring(0, trimmed);
+        int k = digits.Length;
+
+        var text = new StringBuilder();
+        if (value < 0) text.Append('-');
+        if (k <= n && n <= 21)
+        {
+            text.Append(digits).Append('0', n - k);
+        }
+        else if (n > 0 && n <= 21)
+        {
+            text.Append(digits, 0, n).Append('.').Append(digits, n, k - n);
+        }
+        else if (n > -6 && n <= 0)
+        {
+            text.Append("0.").Append('0', -n).Append(digits);
+        }
+        else
+        {
+            int scale = n - 1;
+            text.Append(digits[0]);
+            if (k > 1) text.Append('.').Append(digits, 1, k - 1);
+            text.Append('e').Append(scale < 0 ? '-' : '+').Append(N(Math.Abs(scale)));
+        }
+
+        return text.ToString();
+    }
+
+    private static bool IsDigit(char ch) => ch >= '0' && ch <= '9';
+
+    private static int IntegerPart(string text, int i)
+    {
+        if (i < text.Length && text[i] == '-') i += 1;
+        if (i >= text.Length) return -1;
+        if (text[i] == '0') return i + 1;
+        if (!IsDigit(text[i])) return -1;
+        while (i < text.Length && IsDigit(text[i])) i += 1;
+        return i;
+    }
+
+    public static double ParseFloatText(string text)
+    {
+        if (text == "NaN") return double.NaN;
+        if (text == "Infinity") return double.PositiveInfinity;
+        if (text == "-Infinity") return double.NegativeInfinity;
+
+        int i = IntegerPart(text, 0);
+        bool valid = i >= 0;
+        if (valid && i < text.Length && text[i] == '.')
+        {
+            int start = i += 1;
+            while (i < text.Length && IsDigit(text[i])) i += 1;
+            valid = i > start;
+        }
+
+        if (valid && i < text.Length && (text[i] == 'e' || text[i] == 'E'))
+        {
+            i += 1;
+            if (i < text.Length && (text[i] == '+' || text[i] == '-')) i += 1;
+            int start = i;
+            while (i < text.Length && IsDigit(text[i])) i += 1;
+            valid = i > start;
+        }
+
+        if (!valid || i != text.Length)
+        {
+            throw Error("\"" + text + "\" is not a number");
+        }
+
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+        {
+            throw Error("\"" + text + "\" is not a number");
+        }
+
+        return value;
+    }
+
+    public static System.Numerics.BigInteger ParseIntText(string text, System.Numerics.BigInteger min, System.Numerics.BigInteger max)
+    {
+        if (text.Length == 0 || IntegerPart(text, 0) != text.Length)
+        {
+            throw Error("\"" + text + "\" is not an integer");
+        }
+
+        // 21 characters hold every 64-bit value with its sign; longer text is out of every range
+        if (text.Length > 21
+            || !System.Numerics.BigInteger.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out System.Numerics.BigInteger value)
+            || value < min
+            || value > max)
+        {
+            throw Error(
+                "integer " + text + " is out of range [" + min.ToString(CultureInfo.InvariantCulture) + ", "
+                + max.ToString(CultureInfo.InvariantCulture) + "]");
+        }
+
+        return value;
+    }
+
+    public static bool ParseBoolText(string text)
+    {
+        if (text == "true") return true;
+        if (text == "false") return false;
+        throw Error("\"" + text + "\" is not a bool");
+    }
+
+    public static {{errorType}} CsvFlatOnly() => Error("dpcsv carries flat records only: scalar and enum fields");
+}
+
+public sealed class DpOutput
+{
+    private byte[] buf = new byte[256];
+    private int len;
+    private readonly Stream? sink;
+
+    public DpOutput()
+    {
+    }
+
+    public DpOutput(Stream sink)
+    {
+        this.sink = sink ?? throw new ArgumentNullException(nameof(sink));
+    }
+
+    private void Room(int extra)
+    {
+        long required = (long)len + extra;
+        if (required <= buf.Length)
+        {
+            return;
+        }
+
+        long size = buf.Length * 2L;
+        while (size < required) size *= 2;
+        if (size > 0x7FFFFFC7) size = 0x7FFFFFC7;
+        if (required > size)
+        {
+            throw Dp.Error("output exceeds the buffer limit");
+        }
+
+        Array.Resize(ref buf, (int)size);
+    }
+
+    public void Byte(int value)
+    {
+        Room(1);
+        buf[len++] = unchecked((byte)value);
+    }
+
+    public void Bytes(byte[] data)
+    {
+        Room(data.Length);
+        Buffer.BlockCopy(data, 0, buf, len, data.Length);
+        len += data.Length;
+    }
+
+    public void Text(string value)
+    {
+        Utf8(value, Dp.Utf8Count(value));
+    }
+
+    // The string's UTF-8 bytes, encoded in place; `count` = Dp.Utf8Count(value). No temporary array.
+    public void Utf8(string value, int count)
+    {
+        Room(count);
+        Dp.Utf8Into(value, buf, len);
+        len += count;
+    }
+
+    public void U16(ushort value, bool little)
+    {
+        Room(2);
+        if (little) BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(len), value);
+        else BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(len), value);
+        len += 2;
+    }
+
+    public void U32(uint value, bool little)
+    {
+        Room(4);
+        if (little) BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(len), value);
+        else BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(len), value);
+        len += 4;
+    }
+
+    public void U64(ulong value, bool little)
+    {
+        Room(8);
+        if (little) BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(len), value);
+        else BinaryPrimitives.WriteUInt64BigEndian(buf.AsSpan(len), value);
+        len += 8;
+    }
+
+    public void F32(float value, bool little)
+    {
+        U32(unchecked((uint)BitConverter.SingleToInt32Bits(value)), little);
+    }
+
+    public void F64(double value, bool little)
+    {
+        U64(unchecked((ulong)BitConverter.DoubleToInt64Bits(value)), little);
+    }
+
+    public void Varint(uint value)
+    {
+        uint rest = value;
+        while (rest >= 0x80)
+        {
+            Byte((int)(rest & 0x7f) | 0x80);
+            rest >>= 7;
+        }
+
+        Byte((int)rest);
+    }
+
+    public void Varint64(ulong value)
+    {
+        ulong rest = value;
+        while (rest >= 0x80)
+        {
+            Byte((int)(rest & 0x7f) | 0x80);
+            rest >>= 7;
+        }
+
+        Byte((int)rest);
+    }
+
+    public void Flush()
+    {
+        if (sink is null)
+        {
+            return;
+        }
+
+        if (len > 0) sink.Write(buf, 0, len);
+        len = 0;
+    }
+
+    public byte[] ToBytes()
+    {
+        var copy = new byte[len];
+        Buffer.BlockCopy(buf, 0, copy, 0, len);
+        return copy;
+    }
+
+    // Bytes written so far.
+    public int Length => len;
+
+    // Bytes the buffer holds before it grows.
+    public int Capacity => buf.Length;
+
+    // Appends what `other` holds, without an intermediate array.
+    public void Append(DpOutput other)
+    {
+        Room(other.len);
+        Buffer.BlockCopy(other.buf, 0, buf, len, other.len);
+        len += other.len;
+    }
+
+    // Empties the output and keeps its buffer for the next use.
+    public void Clear()
+    {
+        len = 0;
+    }
+
+    // One output per thread for Pack: the working buffer is reused instead of allocated per call. A nested
+    // Pack on the same thread (while the scratch is taken) gets a fresh output.
+    [ThreadStatic] private static DpOutput? scratch;
+    private bool rented;
+
+    public static DpOutput Rent()
+    {
+        DpOutput? output = scratch;
+        if (output is null)
+        {
+            output = new DpOutput();
+            scratch = output;
+        }
+        else if (output.rented)
+        {
+            return new DpOutput();
+        }
+
+        output.rented = true;
+        output.len = 0;
+        return output;
+    }
+
+    // Hands a rented output back. A buffer grown past 64 KiB is dropped so one large record does not stay held.
+    public void Return()
+    {
+        len = 0;
+        rented = false;
+        if (buf.Length > 65536) buf = new byte[256];
+    }
+}
+
+public sealed class DpInput
+{
+    private const int RefillChunk = 65536;
+
+    private byte[] buf;
+    private int pos;
+    private int end;
+    private long consumed;
+    private readonly Stream? source;
+
+    public DpInput(byte[] data)
+    {
+        buf = data ?? throw new ArgumentNullException(nameof(data));
+        end = data.Length;
+    }
+
+    public DpInput(byte[] data, int offset, int count)
+    {
+        buf = data ?? throw new ArgumentNullException(nameof(data));
+        if (offset < 0 || count < 0 || offset > data.Length - count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count));
+        }
+
+        pos = offset;
+        end = offset + count;
+        consumed = -offset;
+    }
+
+    public DpInput(Stream source)
+    {
+        this.source = source ?? throw new ArgumentNullException(nameof(source));
+        buf = new byte[RefillChunk];
+    }
+
+    public bool Ensure(int count)
+    {
+        while (end - pos < count)
+        {
+            if (source is null)
+            {
+                return false;
+            }
+
+            int kept = end - pos;
+            if (pos > 0)
+            {
+                Buffer.BlockCopy(buf, pos, buf, 0, kept);
+                consumed += pos;
+                pos = 0;
+                end = kept;
+            }
+
+            long capacity = Math.Max((long)count, (long)kept + RefillChunk);
+            if (buf.Length < capacity)
+            {
+                long size = Math.Max(capacity, buf.Length * 2L);
+                if (size > 0x7FFFFFC7) size = 0x7FFFFFC7;
+                if (size <= kept)
+                {
+                    throw Dp.Error("input exceeds the buffer limit");
+                }
+
+                Array.Resize(ref buf, (int)size);
+            }
+
+            int got = source.Read(buf, end, buf.Length - end);
+            if (got <= 0)
+            {
+                return false;
+            }
+
+            end += got;
+        }
+
+        return true;
+    }
+
+    // Bytes consumed since the start of the input.
+    public long Offset() => consumed + pos;
+
+    public void Need(int count)
+    {
+        if (!Ensure(count))
+        {
+            throw Dp.Error("unexpected end of input, " + Dp.N(count) + " more byte(s) required");
+        }
+    }
+
+    public bool AtEnd()
+    {
+        return !Ensure(1);
+    }
+
+    public int Byte()
+    {
+        Need(1);
+        return buf[pos++];
+    }
+
+    public int PeekAt(int offset)
+    {
+        if (!Ensure(offset + 1))
+        {
+            return -1;
+        }
+
+        return buf[pos + offset];
+    }
+
+    public void Advance(int count)
+    {
+        Need(count);
+        pos += count;
+    }
+
+    public byte[] Take(int count)
+    {
+        Dp.CheckLength(count);
+        Need(count);
+        var piece = new byte[count];
+        Buffer.BlockCopy(buf, pos, piece, 0, count);
+        pos += count;
+        return piece;
+    }
+
+    // `count` bytes of UTF-8 decoded straight from the buffer: no intermediate byte array.
+    public string TakeUtf8(int count)
+    {
+        Dp.CheckLength(count);
+        Need(count);
+        if (count == 0) return string.Empty;
+        string text = Dp.Utf8Decode(buf, pos, count);
+        pos += count;
+        return text;
+    }
+
+    public ushort U16(bool little)
+    {
+        Need(2);
+        ushort value = little
+            ? BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(pos))
+            : BinaryPrimitives.ReadUInt16BigEndian(buf.AsSpan(pos));
+        pos += 2;
+        return value;
+    }
+
+    public uint U32(bool little)
+    {
+        Need(4);
+        uint value = little
+            ? BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(pos))
+            : BinaryPrimitives.ReadUInt32BigEndian(buf.AsSpan(pos));
+        pos += 4;
+        return value;
+    }
+
+    public ulong U64(bool little)
+    {
+        Need(8);
+        ulong value = little
+            ? BinaryPrimitives.ReadUInt64LittleEndian(buf.AsSpan(pos))
+            : BinaryPrimitives.ReadUInt64BigEndian(buf.AsSpan(pos));
+        pos += 8;
+        return value;
+    }
+
+    public float F32(bool little)
+    {
+        return BitConverter.Int32BitsToSingle(unchecked((int)U32(little)));
+    }
+
+    public double F64(bool little)
+    {
+        return BitConverter.Int64BitsToDouble(unchecked((long)U64(little)));
+    }
+
+    public uint Varint()
+    {
+        ulong result = 0;
+        for (int shift = 0; shift < 35; shift += 7)
+        {
+            int b = Byte();
+            result += (ulong)(b & 0x7f) << shift;
+            if ((b & 0x80) == 0)
+            {
+                if (result > 0xffffffffUL)
+                {
+                    throw Dp.Error("varint exceeds 32 bits");
+                }
+
+                return (uint)result;
+            }
+        }
+
+        throw Dp.Error("varint exceeds 5 bytes");
+    }
+
+    public ulong Varint64()
+    {
+        ulong result = 0;
+        for (int shift = 0; shift < 70; shift += 7)
+        {
+            int b = Byte();
+            result |= (ulong)(b & 0x7f) << shift;
+            if ((b & 0x80) == 0)
+            {
+                return result;
+            }
+        }
+
+        throw Dp.Error("varint exceeds 10 bytes");
+    }
+}
+
+public interface IDpWriter
+{
+    // true when the format leaves zero values of fields without presence or declared default off the wire (proto3)
+    bool DropsZero => false;
+
+    // The next list or set of scalars writes each element under its own tag (xpb unpacked: proto2's default,
+    // [packed = false]). Formats without packing ignore it.
+    void Unpacked() { }
+
+    void StructBegin(DpFieldTable fields);
+    void StructEnd();
+    void FieldBegin(int id, string name, int type);
+    void FieldEnd();
+    void Bool(bool value);
+    void I8(sbyte value);
+    void U8(byte value);
+    void I16(short value);
+    void U16(ushort value);
+    void I32(int value);
+    void U32(uint value);
+    void I64(long value);
+    void U64(ulong value);
+    void F32(float value);
+    void F64(double value);
+    void String(string value);
+    void Binary(byte[] value);
+    void ListBegin(int elementType, int count);
+    void ListEnd();
+    void SetBegin(int elementType, int count);
+    void SetEnd();
+    void MapBegin(int keyType, int valueType, int count);
+    void MapEnd();
+}
+
+public interface IDpReader
+{
+    // true when the format drops zero values from the wire, so an absent required field reads as zero.
+    bool AbsentIsZero { get; }
+
+    bool AtEnd();
+    void StructBegin(DpFieldTable fields);
+    void StructEnd();
+    int FieldBegin();
+    void FieldEnd();
+    void Expect(int type);
+    void Skip();
+    bool Bool();
+    sbyte I8();
+    byte U8();
+    short I16();
+    ushort U16();
+    int I32();
+    uint U32();
+    long I64();
+    ulong U64();
+    float F32();
+    double F64();
+    string String();
+    byte[] Binary();
+    int ListBegin(int elementType);
+    void ListEnd();
+    int SetBegin(int elementType);
+    void SetEnd();
+    int MapBegin(int keyType, int valueType);
+    void MapEnd();
+}
+
+// ── dppack ──────────────────────────────────────────────────────────────
+
+public sealed class DpPackWriter : IDpWriter
+{
+    private readonly DpOutput output;
+    private int depth;
+
+    public DpPackWriter(DpOutput output)
+    {
+        this.output = output;
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        if (depth == 0)
+        {
+            output.Byte(Dp.Magic0);
+            output.Byte(Dp.Magic1);
+            output.Byte(Dp.Version);
+            output.Byte(Dp.FormatPack);
+        }
+
+        Dp.CheckDepth(++depth);
+    }
+
+    public void StructEnd()
+    {
+        output.Byte(DpType.Stop);
+        if (--depth == 0) output.Flush();
+    }
+
+    public void FieldBegin(int id, string name, int type)
+    {
+        output.Byte(type);
+        output.Varint((uint)id);
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Bool(bool value) => output.Byte(value ? 1 : 0);
+
+    public void I8(sbyte value) => output.Byte(value);
+
+    public void U8(byte value) => output.Byte(value);
+
+    public void I16(short value) => output.U16(unchecked((ushort)value), true);
+
+    public void U16(ushort value) => output.U16(value, true);
+
+    public void I32(int value) => output.U32(unchecked((uint)value), true);
+
+    public void U32(uint value) => output.U32(value, true);
+
+    public void I64(long value) => output.U64(unchecked((ulong)value), true);
+
+    public void U64(ulong value) => output.U64(value, true);
+
+    public void F32(float value) => output.F32(value, true);
+
+    public void F64(double value) => output.F64(value, true);
+
+    public void String(string value)
+    {
+        int count = Dp.Utf8Count(value);
+        output.Varint((uint)count);
+        output.Utf8(value, count);
+    }
+
+    public void Binary(byte[] value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("binary value is null");
+        }
+
+        output.Varint((uint)value.Length);
+        output.Bytes(value);
+    }
+
+    public void ListBegin(int elementType, int count)
+    {
+        output.Byte(elementType);
+        output.Varint((uint)count);
+    }
+
+    public void ListEnd()
+    {
+    }
+
+    public void SetBegin(int elementType, int count) => ListBegin(elementType, count);
+
+    public void SetEnd()
+    {
+    }
+
+    public void MapBegin(int keyType, int valueType, int count)
+    {
+        output.Byte(keyType);
+        output.Byte(valueType);
+        output.Varint((uint)count);
+    }
+
+    public void MapEnd()
+    {
+    }
+}
+
+public sealed class DpPackReader : IDpReader
+{
+    private readonly DpInput input;
+    private int depth;
+    private int lastType;
+
+    public DpPackReader(DpInput input)
+    {
+        this.input = input;
+    }
+
+    public bool AbsentIsZero => false;
+
+    public bool AtEnd() => input.AtEnd();
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        if (depth == 0)
+        {
+            if (input.Byte() != Dp.Magic0 || input.Byte() != Dp.Magic1)
+            {
+                throw Dp.Error("dppack magic missing");
+            }
+
+            int version = input.Byte();
+            if (version != Dp.Version)
+            {
+                throw Dp.Error("unsupported dppack version " + Dp.N(version));
+            }
+
+            int format = input.Byte();
+            if (format != Dp.FormatPack)
+            {
+                throw Dp.Error("envelope format " + Dp.N(format) + " is not dppack");
+            }
+        }
+
+        Dp.CheckDepth(++depth);
+    }
+
+    public void StructEnd()
+    {
+        depth -= 1;
+    }
+
+    public int FieldBegin()
+    {
+        int type = input.Byte();
+        if (type == DpType.Stop)
+        {
+            return 0;
+        }
+
+        lastType = type;
+        uint id = input.Varint();
+        if (id == 0)
+        {
+            throw Dp.Error("field id 0 is reserved");
+        }
+
+        // an id past the int range cannot be a schema field: report it as unknown
+        return id > int.MaxValue ? -1 : (int)id;
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Expect(int type)
+    {
+        if (lastType != type)
+        {
+            throw Dp.TypeMismatch(type, lastType);
+        }
+    }
+
+    public void Skip() => SkipValue(lastType, depth);
+
+    private void SkipValue(int type, int level)
+    {
+        Dp.CheckDepth(level);
+        switch (type)
+        {
+            case DpType.Bool:
+            case DpType.Byte:
+            case DpType.SByte:
+                input.Advance(1);
+                return;
+            case DpType.Int16:
+            case DpType.UInt16:
+                input.Advance(2);
+                return;
+            case DpType.Int32:
+            case DpType.UInt32:
+            case DpType.Float:
+                input.Advance(4);
+                return;
+            case DpType.Int64:
+            case DpType.UInt64:
+            case DpType.Double:
+                input.Advance(8);
+                return;
+            case DpType.String:
+            case DpType.Binary:
+                input.Advance(Length());
+                return;
+            case DpType.Struct:
+                for (;;)
+                {
+                    int inner = input.Byte();
+                    if (inner == DpType.Stop)
+                    {
+                        return;
+                    }
+
+                    input.Varint();
+                    SkipValue(inner, level + 1);
+                }
+
+            case DpType.List:
+            case DpType.Set:
+            {
+                int element = input.Byte();
+                int count = Dp.CheckCount(input.Varint());
+                for (int i = 0; i < count; i += 1) SkipValue(element, level + 1);
+                return;
+            }
+
+            case DpType.Map:
+            {
+                int key = input.Byte();
+                int value = input.Byte();
+                int count = Dp.CheckCount(input.Varint());
+                for (int i = 0; i < count; i += 1)
+                {
+                    SkipValue(key, level + 1);
+                    SkipValue(value, level + 1);
+                }
+
+                return;
+            }
+
+            default:
+                throw Dp.Error("unknown dppack wire type " + Dp.N(type));
+        }
+    }
+
+    private int Length() => Dp.CheckLength(input.Varint());
+
+    public bool Bool()
+    {
+        int value = input.Byte();
+        if (value > 1)
+        {
+            throw Dp.Error("bool byte " + Dp.N(value) + " is neither 0 nor 1");
+        }
+
+        return value == 1;
+    }
+
+    public sbyte I8() => unchecked((sbyte)input.Byte());
+
+    public byte U8() => (byte)input.Byte();
+
+    public short I16() => unchecked((short)input.U16(true));
+
+    public ushort U16() => input.U16(true);
+
+    public int I32() => unchecked((int)input.U32(true));
+
+    public uint U32() => input.U32(true);
+
+    public long I64() => unchecked((long)input.U64(true));
+
+    public ulong U64() => input.U64(true);
+
+    public float F32() => input.F32(true);
+
+    public double F64() => input.F64(true);
+
+    public string String() => input.TakeUtf8(Length());
+
+    public byte[] Binary() => input.Take(Length());
+
+    public int ListBegin(int elementType)
+    {
+        int actual = input.Byte();
+        if (actual != elementType)
+        {
+            throw Dp.TypeMismatch(elementType, actual);
+        }
+
+        return Dp.CheckCount(input.Varint());
+    }
+
+    public void ListEnd()
+    {
+    }
+
+    public int SetBegin(int elementType) => ListBegin(elementType);
+
+    public void SetEnd()
+    {
+    }
+
+    public int MapBegin(int keyType, int valueType)
+    {
+        int key = input.Byte();
+        int value = input.Byte();
+        if (key != keyType)
+        {
+            throw Dp.TypeMismatch(keyType, key);
+        }
+
+        if (value != valueType)
+        {
+            throw Dp.TypeMismatch(valueType, value);
+        }
+
+        return Dp.CheckCount(input.Varint());
+    }
+
+    public void MapEnd()
+    {
+    }
+}
+
+// ── xtbinary (Apache Thrift TBinaryProtocol, struct serialization) ──────
+
+internal static class XtThrift
+{
+    public const int Bool = 2;
+    public const int Byte = 3;
+    public const int Double = 4;
+    public const int I16 = 6;
+    public const int I32 = 8;
+    public const int I64 = 10;
+    public const int String = 11;
+    public const int Struct = 12;
+    public const int Map = 13;
+    public const int Set = 14;
+    public const int List = 15;
+
+    public const int MaxFieldId = 32767;
+
+    public static int TypeOf(int type)
+    {
+        switch (type)
+        {
+            case DpType.Bool:
+                return Bool;
+            case DpType.Byte:
+            case DpType.SByte:
+                return Byte;
+            case DpType.Int16:
+            case DpType.UInt16:
+                return I16;
+            case DpType.Int32:
+            case DpType.UInt32:
+                return I32;
+            case DpType.Int64:
+            case DpType.UInt64:
+                return I64;
+            case DpType.Float:
+            case DpType.Double:
+                return Double;
+            case DpType.String:
+            case DpType.Binary:
+                return String;
+            case DpType.Struct:
+                return Struct;
+            case DpType.Map:
+                return Map;
+            case DpType.Set:
+                return Set;
+            case DpType.List:
+                return List;
+            default:
+                throw Dp.Error("schema type " + Dp.N(type) + " has no thrift type");
+        }
+    }
+}
+
+public sealed class XtBinaryWriter : IDpWriter
+{
+    private readonly DpOutput output;
+    private int depth;
+
+    public XtBinaryWriter(DpOutput output)
+    {
+        this.output = output;
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        Dp.CheckDepth(++depth);
+    }
+
+    public void StructEnd()
+    {
+        output.Byte(0);
+        if (--depth == 0) output.Flush();
+    }
+
+    public void FieldBegin(int id, string name, int type)
+    {
+        if (id > XtThrift.MaxFieldId)
+        {
+            throw Dp.Error("field id " + Dp.N(id) + " exceeds the thrift i16 range");
+        }
+
+        output.Byte(XtThrift.TypeOf(type));
+        output.U16(unchecked((ushort)id), false);
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Bool(bool value) => output.Byte(value ? 1 : 0);
+
+    public void I8(sbyte value) => output.Byte(value);
+
+    public void U8(byte value) => output.Byte(value);
+
+    public void I16(short value) => output.U16(unchecked((ushort)value), false);
+
+    public void U16(ushort value) => output.U16(value, false);
+
+    public void I32(int value) => output.U32(unchecked((uint)value), false);
+
+    public void U32(uint value) => output.U32(value, false);
+
+    public void I64(long value) => output.U64(unchecked((ulong)value), false);
+
+    public void U64(ulong value) => output.U64(value, false);
+
+    public void F32(float value) => output.F64(value, false);
+
+    public void F64(double value) => output.F64(value, false);
+
+    public void String(string value)
+    {
+        int count = Dp.Utf8Count(value);
+        output.U32((uint)count, false);
+        output.Utf8(value, count);
+    }
+
+    public void Binary(byte[] value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("binary value is null");
+        }
+
+        output.U32((uint)value.Length, false);
+        output.Bytes(value);
+    }
+
+    public void ListBegin(int elementType, int count)
+    {
+        output.Byte(XtThrift.TypeOf(elementType));
+        output.U32((uint)count, false);
+    }
+
+    public void ListEnd()
+    {
+    }
+
+    public void SetBegin(int elementType, int count) => ListBegin(elementType, count);
+
+    public void SetEnd()
+    {
+    }
+
+    public void MapBegin(int keyType, int valueType, int count)
+    {
+        output.Byte(XtThrift.TypeOf(keyType));
+        output.Byte(XtThrift.TypeOf(valueType));
+        output.U32((uint)count, false);
+    }
+
+    public void MapEnd()
+    {
+    }
+}
+
+public sealed class XtBinaryReader : IDpReader
+{
+    private readonly DpInput input;
+    private int depth;
+    private int lastType;
+
+    public XtBinaryReader(DpInput input)
+    {
+        this.input = input;
+    }
+
+    public bool AbsentIsZero => false;
+
+    public bool AtEnd() => input.AtEnd();
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        Dp.CheckDepth(++depth);
+    }
+
+    public void StructEnd()
+    {
+        depth -= 1;
+    }
+
+    public int FieldBegin()
+    {
+        int type = input.Byte();
+        if (type == 0)
+        {
+            return 0;
+        }
+
+        lastType = type;
+        int id = unchecked((short)input.U16(false));
+        if (id <= 0)
+        {
+            throw Dp.Error("field id " + Dp.N(id) + " is not positive");
+        }
+
+        return id;
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Expect(int type)
+    {
+        int wanted = XtThrift.TypeOf(type);
+        if (lastType != wanted)
+        {
+            throw Dp.TypeMismatch(wanted, lastType);
+        }
+    }
+
+    public void Skip() => SkipValue(lastType, depth);
+
+    private int Count()
+    {
+        uint raw = input.U32(false);
+        return Dp.CheckCount(raw > 0x7fffffff ? -1L : raw);
+    }
+
+    private int Length() => Dp.CheckLength(input.U32(false));
+
+    private void SkipValue(int type, int level)
+    {
+        Dp.CheckDepth(level);
+        switch (type)
+        {
+            case XtThrift.Bool:
+            case XtThrift.Byte:
+                input.Advance(1);
+                return;
+            case XtThrift.I16:
+                input.Advance(2);
+                return;
+            case XtThrift.I32:
+                input.Advance(4);
+                return;
+            case XtThrift.I64:
+            case XtThrift.Double:
+                input.Advance(8);
+                return;
+            case XtThrift.String:
+                input.Advance(Length());
+                return;
+            case XtThrift.Struct:
+                for (;;)
+                {
+                    int inner = input.Byte();
+                    if (inner == 0)
+                    {
+                        return;
+                    }
+
+                    input.Advance(2);
+                    SkipValue(inner, level + 1);
+                }
+
+            case XtThrift.List:
+            case XtThrift.Set:
+            {
+                int element = input.Byte();
+                int count = Count();
+                for (int i = 0; i < count; i += 1) SkipValue(element, level + 1);
+                return;
+            }
+
+            case XtThrift.Map:
+            {
+                int key = input.Byte();
+                int value = input.Byte();
+                int count = Count();
+                for (int i = 0; i < count; i += 1)
+                {
+                    SkipValue(key, level + 1);
+                    SkipValue(value, level + 1);
+                }
+
+                return;
+            }
+
+            default:
+                throw Dp.Error("unknown thrift type " + Dp.N(type));
+        }
+    }
+
+    public bool Bool() => input.Byte() != 0;
+
+    public sbyte I8() => unchecked((sbyte)input.Byte());
+
+    public byte U8() => (byte)input.Byte();
+
+    public short I16() => unchecked((short)input.U16(false));
+
+    public ushort U16() => input.U16(false);
+
+    public int I32() => unchecked((int)input.U32(false));
+
+    public uint U32() => input.U32(false);
+
+    public long I64() => unchecked((long)input.U64(false));
+
+    public ulong U64() => input.U64(false);
+
+    public float F32() => (float)input.F64(false);
+
+    public double F64() => input.F64(false);
+
+    public string String() => input.TakeUtf8(Length());
+
+    public byte[] Binary() => input.Take(Length());
+
+    public int ListBegin(int elementType)
+    {
+        int actual = input.Byte();
+        int wanted = XtThrift.TypeOf(elementType);
+        if (actual != wanted)
+        {
+            throw Dp.TypeMismatch(wanted, actual);
+        }
+
+        return Count();
+    }
+
+    public void ListEnd()
+    {
+    }
+
+    public int SetBegin(int elementType) => ListBegin(elementType);
+
+    public void SetEnd()
+    {
+    }
+
+    public int MapBegin(int keyType, int valueType)
+    {
+        int key = input.Byte();
+        int value = input.Byte();
+        int count = Count();
+        if (count > 0)
+        {
+            if (key != XtThrift.TypeOf(keyType))
+            {
+                throw Dp.TypeMismatch(XtThrift.TypeOf(keyType), key);
+            }
+
+            if (value != XtThrift.TypeOf(valueType))
+            {
+                throw Dp.TypeMismatch(XtThrift.TypeOf(valueType), value);
+            }
+        }
+
+        return count;
+    }
+
+    public void MapEnd()
+    {
+    }
+}
+
+// ── xtcompact (Apache Thrift TCompactProtocol, struct serialization) ────
+
+internal static class XtCompact
+{
+    public const int True = 1;
+    public const int False = 2;
+    public const int Byte = 3;
+    public const int I16 = 4;
+    public const int I32 = 5;
+    public const int I64 = 6;
+    public const int Double = 7;
+    public const int Binary = 8;
+    public const int List = 9;
+    public const int Set = 10;
+    public const int Map = 11;
+    public const int Struct = 12;
+
+    public static int TypeOf(int type)
+    {
+        switch (type)
+        {
+            case DpType.Bool:
+                return True;
+            case DpType.Byte:
+            case DpType.SByte:
+                return Byte;
+            case DpType.Int16:
+            case DpType.UInt16:
+                return I16;
+            case DpType.Int32:
+            case DpType.UInt32:
+                return I32;
+            case DpType.Int64:
+            case DpType.UInt64:
+                return I64;
+            case DpType.Float:
+            case DpType.Double:
+                return Double;
+            case DpType.String:
+            case DpType.Binary:
+                return Binary;
+            case DpType.Struct:
+                return Struct;
+            case DpType.Map:
+                return Map;
+            case DpType.Set:
+                return Set;
+            case DpType.List:
+                return List;
+            default:
+                throw Dp.Error("schema type " + Dp.N(type) + " has no thrift compact type");
+        }
+    }
+
+    public static int BoolFolded(int type) => type == False ? True : type;
+
+    public static uint Zigzag32(int value) => unchecked((uint)((value << 1) ^ (value >> 31)));
+
+    public static int Unzigzag32(uint value) => unchecked((int)(value >> 1) ^ -(int)(value & 1));
+
+    public static ulong Zigzag64(long value) => unchecked((ulong)((value << 1) ^ (value >> 63)));
+
+    public static long Unzigzag64(ulong value) => unchecked((long)(value >> 1) ^ -(long)(value & 1));
+}
+
+public sealed class XtCompactWriter : IDpWriter
+{
+    private readonly DpOutput output;
+    private readonly Stack<int> lastIds = new();
+    private int depth;
+    private int lastId;
+    private int pendingBoolId = -1;
+
+    public XtCompactWriter(DpOutput output)
+    {
+        this.output = output;
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        Dp.CheckDepth(++depth);
+        lastIds.Push(lastId);
+        lastId = 0;
+    }
+
+    public void StructEnd()
+    {
+        output.Byte(0);
+        lastId = lastIds.Pop();
+        if (--depth == 0) output.Flush();
+    }
+
+    private void Header(int id, int type)
+    {
+        int delta = id - lastId;
+        if (delta > 0 && delta <= 15)
+        {
+            output.Byte((delta << 4) | type);
+        }
+        else
+        {
+            output.Byte(type);
+            output.Varint(XtCompact.Zigzag32(id));
+        }
+
+        lastId = id;
+    }
+
+    public void FieldBegin(int id, string name, int type)
+    {
+        if (id > XtThrift.MaxFieldId)
+        {
+            throw Dp.Error("field id " + Dp.N(id) + " exceeds the thrift i16 range");
+        }
+
+        if (type == DpType.Bool)
+        {
+            pendingBoolId = id;
+            return;
+        }
+
+        Header(id, XtCompact.TypeOf(type));
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Bool(bool value)
+    {
+        if (pendingBoolId >= 0)
+        {
+            Header(pendingBoolId, value ? XtCompact.True : XtCompact.False);
+            pendingBoolId = -1;
+            return;
+        }
+
+        output.Byte(value ? XtCompact.True : XtCompact.False);
+    }
+
+    public void I8(sbyte value) => output.Byte(value);
+
+    public void U8(byte value) => output.Byte(value);
+
+    public void I16(short value) => output.Varint(XtCompact.Zigzag32(value));
+
+    public void U16(ushort value) => output.Varint(XtCompact.Zigzag32(unchecked((short)value)));
+
+    public void I32(int value) => output.Varint(XtCompact.Zigzag32(value));
+
+    public void U32(uint value) => output.Varint(XtCompact.Zigzag32(unchecked((int)value)));
+
+    public void I64(long value) => output.Varint64(XtCompact.Zigzag64(value));
+
+    public void U64(ulong value) => output.Varint64(XtCompact.Zigzag64(unchecked((long)value)));
+
+    public void F32(float value) => output.F64(value, true);
+
+    public void F64(double value) => output.F64(value, true);
+
+    public void String(string value)
+    {
+        int count = Dp.Utf8Count(value);
+        output.Varint((uint)count);
+        output.Utf8(value, count);
+    }
+
+    public void Binary(byte[] value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("binary value is null");
+        }
+
+        output.Varint((uint)value.Length);
+        output.Bytes(value);
+    }
+
+    public void ListBegin(int elementType, int count)
+    {
+        int type = XtCompact.TypeOf(elementType);
+        if (count < 15)
+        {
+            output.Byte((count << 4) | type);
+        }
+        else
+        {
+            output.Byte(0xf0 | type);
+            output.Varint((uint)count);
+        }
+    }
+
+    public void ListEnd()
+    {
+    }
+
+    public void SetBegin(int elementType, int count) => ListBegin(elementType, count);
+
+    public void SetEnd()
+    {
+    }
+
+    public void MapBegin(int keyType, int valueType, int count)
+    {
+        if (count == 0)
+        {
+            output.Byte(0);
+            return;
+        }
+
+        output.Varint((uint)count);
+        output.Byte((XtCompact.TypeOf(keyType) << 4) | XtCompact.TypeOf(valueType));
+    }
+
+    public void MapEnd()
+    {
+    }
+}
+
+public sealed class XtCompactReader : IDpReader
+{
+    private readonly DpInput input;
+    private readonly Stack<int> lastIds = new();
+    private int depth;
+    private int lastId;
+    private int lastType;
+    private int pendingBool = -1;
+
+    public XtCompactReader(DpInput input)
+    {
+        this.input = input;
+    }
+
+    public bool AbsentIsZero => false;
+
+    public bool AtEnd() => input.AtEnd();
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        Dp.CheckDepth(++depth);
+        lastIds.Push(lastId);
+        lastId = 0;
+    }
+
+    public void StructEnd()
+    {
+        lastId = lastIds.Pop();
+        depth -= 1;
+    }
+
+    public int FieldBegin()
+    {
+        int head = input.Byte();
+        if (head == 0)
+        {
+            return 0;
+        }
+
+        int type = head & 15;
+        int delta = head >> 4;
+        long id = delta == 0 ? XtCompact.Unzigzag32(input.Varint()) : (long)lastId + delta;
+        if (id <= 0 || id > int.MaxValue)
+        {
+            throw Dp.Error("field id " + Dp.N(id) + " is not positive");
+        }
+
+        lastId = (int)id;
+        lastType = type;
+        pendingBool = type == XtCompact.True ? 1 : type == XtCompact.False ? 0 : -1;
+        return (int)id;
+    }
+
+    public void FieldEnd()
+    {
+        pendingBool = -1;
+    }
+
+    public void Expect(int type)
+    {
+        int wanted = XtCompact.TypeOf(type);
+        if (XtCompact.BoolFolded(lastType) != wanted)
+        {
+            throw Dp.TypeMismatch(wanted, lastType);
+        }
+    }
+
+    public void Skip()
+    {
+        if (lastType == XtCompact.True || lastType == XtCompact.False)
+        {
+            return;
+        }
+
+        SkipValue(lastType, depth);
+    }
+
+    private int Length() => Dp.CheckLength(input.Varint());
+
+    private void SkipValue(int type, int level)
+    {
+        Dp.CheckDepth(level);
+        switch (type)
+        {
+            case XtCompact.True:
+            case XtCompact.False:
+            case XtCompact.Byte:
+                input.Advance(1);
+                return;
+            case XtCompact.I16:
+            case XtCompact.I32:
+            case XtCompact.I64:
+                input.Varint64();
+                return;
+            case XtCompact.Double:
+                input.Advance(8);
+                return;
+            case XtCompact.Binary:
+                input.Advance(Length());
+                return;
+            case XtCompact.Struct:
+                for (;;)
+                {
+                    int head = input.Byte();
+                    if (head == 0)
+                    {
+                        return;
+                    }
+
+                    int inner = head & 15;
+                    if ((head >> 4) == 0) input.Varint();
+                    if (inner != XtCompact.True && inner != XtCompact.False) SkipValue(inner, level + 1);
+                }
+
+            case XtCompact.List:
+            case XtCompact.Set:
+            {
+                int head = input.Byte();
+                long count = head >> 4;
+                if (count == 15) count = input.Varint();
+                int checkedCount = Dp.CheckCount(count);
+                for (int i = 0; i < checkedCount; i += 1) SkipValue(head & 15, level + 1);
+                return;
+            }
+
+            case XtCompact.Map:
+            {
+                int count = Dp.CheckCount(input.Varint());
+                if (count == 0)
+                {
+                    return;
+                }
+
+                int types = input.Byte();
+                for (int i = 0; i < count; i += 1)
+                {
+                    SkipValue(types >> 4, level + 1);
+                    SkipValue(types & 15, level + 1);
+                }
+
+                return;
+            }
+
+            default:
+                throw Dp.Error("unknown thrift compact type " + Dp.N(type));
+        }
+    }
+
+    public bool Bool()
+    {
+        if (pendingBool >= 0)
+        {
+            bool value = pendingBool == 1;
+            pendingBool = -1;
+            return value;
+        }
+
+        return input.Byte() == XtCompact.True;
+    }
+
+    public sbyte I8() => unchecked((sbyte)input.Byte());
+
+    public byte U8() => (byte)input.Byte();
+
+    public short I16()
+    {
+        int value = XtCompact.Unzigzag32(input.Varint());
+        if (value < short.MinValue || value > short.MaxValue)
+        {
+            throw Dp.Error("thrift i16 value " + Dp.N(value) + " is out of range");
+        }
+
+        return (short)value;
+    }
+
+    public ushort U16() => unchecked((ushort)XtCompact.Unzigzag32(input.Varint()));
+
+    public int I32() => XtCompact.Unzigzag32(input.Varint());
+
+    public uint U32() => unchecked((uint)XtCompact.Unzigzag32(input.Varint()));
+
+    public long I64() => XtCompact.Unzigzag64(input.Varint64());
+
+    public ulong U64() => unchecked((ulong)XtCompact.Unzigzag64(input.Varint64()));
+
+    public float F32() => (float)input.F64(true);
+
+    public double F64() => input.F64(true);
+
+    public string String() => input.TakeUtf8(Length());
+
+    public byte[] Binary() => input.Take(Length());
+
+    public int ListBegin(int elementType)
+    {
+        int head = input.Byte();
+        long count = head >> 4;
+        if (count == 15) count = input.Varint();
+        int wanted = XtCompact.TypeOf(elementType);
+        if (XtCompact.BoolFolded(head & 15) != wanted)
+        {
+            throw Dp.TypeMismatch(wanted, head & 15);
+        }
+
+        return Dp.CheckCount(count);
+    }
+
+    public void ListEnd()
+    {
+    }
+
+    public int SetBegin(int elementType) => ListBegin(elementType);
+
+    public void SetEnd()
+    {
+    }
+
+    public int MapBegin(int keyType, int valueType)
+    {
+        int count = Dp.CheckCount(input.Varint());
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        int types = input.Byte();
+        if (XtCompact.BoolFolded(types >> 4) != XtCompact.TypeOf(keyType))
+        {
+            throw Dp.TypeMismatch(XtCompact.TypeOf(keyType), types >> 4);
+        }
+
+        if (XtCompact.BoolFolded(types & 15) != XtCompact.TypeOf(valueType))
+        {
+            throw Dp.TypeMismatch(XtCompact.TypeOf(valueType), types & 15);
+        }
+
+        return count;
+    }
+
+    public void MapEnd()
+    {
+    }
+}
+
+// ── dpjson (RFC 8259) ───────────────────────────────────────────────────
+
+internal sealed class DpJsonFrame
+{
+    public const int Top = 0;
+    public const int Object = 1;
+    public const int Array = 2;
+    public const int Map = 3;
+
+    public readonly int Kind;
+    public readonly DpFieldTable? Fields;
+    public int Index;
+
+    public DpJsonFrame(int kind, DpFieldTable? fields)
+    {
+        Kind = kind;
+        Fields = fields;
+    }
+}
+
+internal static class DpJsonText
+{
+    public static string Quote(string value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("string value is null");
+        }
+
+        var text = new StringBuilder(value.Length + 2);
+        text.Append('"');
+        foreach (char ch in value)
+        {
+            if (ch == '"') text.Append("\\\"");
+            else if (ch == '\\') text.Append("\\\\");
+            else if (ch == '\n') text.Append("\\n");
+            else if (ch == '\r') text.Append("\\r");
+            else if (ch == '\t') text.Append("\\t");
+            else if (ch < ' ') text.Append("\\u").Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+            else text.Append(ch);
+        }
+
+        return text.Append('"').ToString();
+    }
+}
+
+public sealed class DpJsonWriter : IDpWriter
+{
+    private readonly DpOutput output;
+    private readonly List<DpJsonFrame> frames = new() { new DpJsonFrame(DpJsonFrame.Top, null) };
+
+    public DpJsonWriter(DpOutput output)
+    {
+        this.output = output;
+    }
+
+    private bool Before()
+    {
+        DpJsonFrame frame = frames[frames.Count - 1];
+        if (frame.Kind == DpJsonFrame.Array)
+        {
+            if (frame.Index > 0) output.Byte(44);
+            frame.Index += 1;
+            return false;
+        }
+
+        if (frame.Kind == DpJsonFrame.Map)
+        {
+            bool isKey = frame.Index % 2 == 0;
+            if (isKey && frame.Index > 0) output.Byte(44);
+            if (!isKey) output.Byte(58);
+            frame.Index += 1;
+            return isKey;
+        }
+
+        return false;
+    }
+
+    private void Open(int kind, int bracket)
+    {
+        if (Before())
+        {
+            throw Dp.Error("a json map key must be a scalar");
+        }
+
+        output.Byte(bracket);
+        frames.Add(new DpJsonFrame(kind, null));
+        Dp.CheckDepth(frames.Count - 1);
+    }
+
+    private void Close(int bracket)
+    {
+        output.Byte(bracket);
+        frames.RemoveAt(frames.Count - 1);
+        if (frames.Count == 1)
+        {
+            output.Byte(10);
+            output.Flush();
+        }
+    }
+
+    private void Bare(string text)
+    {
+        if (Before()) output.Text("\"" + text + "\"");
+        else output.Text(text);
+    }
+
+    private void Quoted(string text)
+    {
+        Before();
+        output.Text(text);
+    }
+
+    public void StructBegin(DpFieldTable fields) => Open(DpJsonFrame.Object, 123);
+
+    public void StructEnd() => Close(125);
+
+    public void FieldBegin(int id, string name, int type)
+    {
+        DpJsonFrame frame = frames[frames.Count - 1];
+        if (frame.Index > 0) output.Byte(44);
+        frame.Index += 1;
+        output.Text(DpJsonText.Quote(name));
+        output.Byte(58);
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Bool(bool value) => Bare(value ? "true" : "false");
+
+    public void I8(sbyte value) => Bare(Dp.N(value));
+
+    public void U8(byte value) => Bare(Dp.N(value));
+
+    public void I16(short value) => Bare(Dp.N(value));
+
+    public void U16(ushort value) => Bare(Dp.N(value));
+
+    public void I32(int value) => Bare(Dp.N(value));
+
+    public void U32(uint value) => Bare(Dp.N(value));
+
+    public void I64(long value) => Quoted("\"" + Dp.N(value) + "\"");
+
+    public void U64(ulong value) => Quoted("\"" + value.ToString(CultureInfo.InvariantCulture) + "\"");
+
+    public void F32(float value) => F64(value);
+
+    public void F64(double value)
+    {
+        if (double.IsFinite(value)) Bare(Dp.FloatText(value));
+        else Quoted("\"" + Dp.FloatText(value) + "\"");
+    }
+
+    public void String(string value) => Quoted(DpJsonText.Quote(value));
+
+    public void Binary(byte[] value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("binary value is null");
+        }
+
+        Quoted("\"" + Dp.Base64Encode(value) + "\"");
+    }
+
+    public void ListBegin(int elementType, int count) => Open(DpJsonFrame.Array, 91);
+
+    public void ListEnd() => Close(93);
+
+    public void SetBegin(int elementType, int count) => Open(DpJsonFrame.Array, 91);
+
+    public void SetEnd() => Close(93);
+
+    public void MapBegin(int keyType, int valueType, int count) => Open(DpJsonFrame.Map, 123);
+
+    public void MapEnd() => Close(125);
+}
+
+public sealed class DpJsonReader : IDpReader
+{
+    private readonly DpInput input;
+    private readonly List<DpJsonFrame> frames = new() { new DpJsonFrame(DpJsonFrame.Top, null) };
+    private byte[] scratch = new byte[64];
+    private int scratchLength;
+
+    public DpJsonReader(DpInput input)
+    {
+        this.input = input;
+    }
+
+    private static bool IsSpace(int b) => b == 32 || b == 9 || b == 10 || b == 13;
+
+    private void Ws()
+    {
+        while (IsSpace(input.PeekAt(0))) input.Advance(1);
+    }
+
+    private void Want(int wanted)
+    {
+        Ws();
+        int actual = input.Byte();
+        if (actual != wanted)
+        {
+            throw Dp.Error("json expected '" + (char)wanted + "' but found '" + (char)actual + "'");
+        }
+    }
+
+    public bool AbsentIsZero => false;
+
+    public bool AtEnd()
+    {
+        Ws();
+        return input.AtEnd();
+    }
+
+    private bool Before()
+    {
+        DpJsonFrame frame = frames[frames.Count - 1];
+        if (frame.Kind == DpJsonFrame.Array)
+        {
+            if (frame.Index > 0) Want(44);
+            frame.Index += 1;
+            return false;
+        }
+
+        if (frame.Kind == DpJsonFrame.Map)
+        {
+            bool isKey = frame.Index % 2 == 0;
+            if (isKey && frame.Index > 0) Want(44);
+            if (!isKey) Want(58);
+            frame.Index += 1;
+            return isKey;
+        }
+
+        return false;
+    }
+
+    private int Hex4()
+    {
+        int code = 0;
+        for (int i = 0; i < 4; i += 1)
+        {
+            int b = input.Byte();
+            int digit = b >= 48 && b <= 57 ? b - 48
+                : b >= 97 && b <= 102 ? b - 87
+                : b >= 65 && b <= 70 ? b - 55
+                : -1;
+            if (digit < 0)
+            {
+                throw Dp.Error("invalid json unicode escape");
+            }
+
+            code = code * 16 + digit;
+        }
+
+        return code;
+    }
+
+    private void Push(int b)
+    {
+        if (scratchLength >= DpLimits.MaxLength)
+        {
+            throw Dp.Error("length exceeds limit " + Dp.N(DpLimits.MaxLength));
+        }
+
+        if (scratchLength == scratch.Length) Array.Resize(ref scratch, scratch.Length * 2);
+        scratch[scratchLength++] = (byte)b;
+    }
+
+    private void PushCodePoint(int code)
+    {
+        if (code < 0x80)
+        {
+            Push(code);
+        }
+        else if (code < 0x800)
+        {
+            Push(0xc0 | (code >> 6));
+            Push(0x80 | (code & 0x3f));
+        }
+        else if (code < 0x10000)
+        {
+            Push(0xe0 | (code >> 12));
+            Push(0x80 | ((code >> 6) & 0x3f));
+            Push(0x80 | (code & 0x3f));
+        }
+        else
+        {
+            Push(0xf0 | (code >> 18));
+            Push(0x80 | ((code >> 12) & 0x3f));
+            Push(0x80 | ((code >> 6) & 0x3f));
+            Push(0x80 | (code & 0x3f));
+        }
+    }
+
+    private string StringToken()
+    {
+        Want(34);
+        scratchLength = 0;
+        for (;;)
+        {
+            int b = input.Byte();
+            if (b == 34)
+            {
+                break;
+            }
+
+            if (b < 32)
+            {
+                throw Dp.Error("unescaped control character in json string");
+            }
+
+            if (b != 92)
+            {
+                Push(b);
+                continue;
+            }
+
+            int escape = input.Byte();
+            switch (escape)
+            {
+                case 34:
+                case 92:
+                case 47:
+                    Push(escape);
+                    break;
+                case 98:
+                    Push(8);
+                    break;
+                case 102:
+                    Push(12);
+                    break;
+                case 110:
+                    Push(10);
+                    break;
+                case 114:
+                    Push(13);
+                    break;
+                case 116:
+                    Push(9);
+                    break;
+                case 117:
+                {
+                    int code = Hex4();
+                    if (code >= 0xd800 && code <= 0xdbff)
+                    {
+                        if (input.Byte() != 92 || input.Byte() != 117)
+                        {
+                            throw Dp.Error("lone json surrogate");
+                        }
+
+                        int low = Hex4();
+                        if (low < 0xdc00 || low > 0xdfff)
+                        {
+                            throw Dp.Error("invalid json surrogate pair");
+                        }
+
+                        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                    }
+                    else if (code >= 0xdc00 && code <= 0xdfff)
+                    {
+                        throw Dp.Error("lone json surrogate");
+                    }
+
+                    PushCodePoint(code);
+                    break;
+                }
+
+                default:
+                    throw Dp.Error("invalid json escape");
+            }
+        }
+
+        return Dp.Utf8Decode(scratch, 0, scratchLength);
+    }
+
+    private string BareToken()
+    {
+        Ws();
+        var text = new StringBuilder();
+        for (;;)
+        {
+            int b = input.PeekAt(0);
+            bool isTokenByte = (b >= 48 && b <= 57) || (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+                || b == 43 || b == 45 || b == 46;
+            if (!isTokenByte)
+            {
+                break;
+            }
+
+            text.Append((char)b);
+            input.Advance(1);
+            if (text.Length > 64)
+            {
+                throw Dp.Error("json token too long");
+            }
+        }
+
+        if (text.Length == 0)
+        {
+            throw Dp.Error("json value expected");
+        }
+
+        return text.ToString();
+    }
+
+    private string ScalarText()
+    {
+        bool isKey = Before();
+        Ws();
+        if (isKey || input.PeekAt(0) == 34)
+        {
+            return StringToken();
+        }
+
+        return BareToken();
+    }
+
+    private void SkipValue(int level)
+    {
+        Dp.CheckDepth(level);
+        Ws();
+        int b = input.PeekAt(0);
+        if (b == 34)
+        {
+            StringToken();
+            return;
+        }
+
+        if (b == 123 || b == 91)
+        {
+            int close = b == 123 ? 125 : 93;
+            input.Advance(1);
+            Ws();
+            if (input.PeekAt(0) == close)
+            {
+                input.Advance(1);
+                return;
+            }
+
+            for (;;)
+            {
+                if (b == 123)
+                {
+                    StringToken();
+                    Want(58);
+                }
+
+                SkipValue(level + 1);
+                Ws();
+                int next = input.Byte();
+                if (next == close)
+                {
+                    return;
+                }
+
+                if (next != 44)
+                {
+                    throw Dp.Error("json expected , or a closing bracket");
+                }
+            }
+        }
+
+        BareToken();
+    }
+
+    private int CountAhead(int close)
+    {
+        int offset = 0;
+        while (IsSpace(input.PeekAt(offset))) offset += 1;
+        if (input.PeekAt(offset) == close)
+        {
+            return 0;
+        }
+
+        long count = 1;
+        int nested = 0;
+        for (;;)
+        {
+            int b = input.PeekAt(offset);
+            if (b < 0)
+            {
+                throw Dp.Error("unterminated json container");
+            }
+
+            offset += 1;
+            if (b == 34)
+            {
+                for (;;)
+                {
+                    int c = input.PeekAt(offset);
+                    if (c < 0)
+                    {
+                        throw Dp.Error("unterminated json string");
+                    }
+
+                    offset += 1;
+                    if (c == 92) offset += 1;
+                    else if (c == 34) break;
+                }
+            }
+            else if (b == 123 || b == 91)
+            {
+                nested += 1;
+            }
+            else if (b == 125 || b == 93)
+            {
+                if (nested == 0)
+                {
+                    return Dp.CheckCount(count);
+                }
+
+                nested -= 1;
+            }
+            else if (b == 44 && nested == 0)
+            {
+                count += 1;
+            }
+        }
+    }
+
+    private void Open(int kind, int bracket, DpFieldTable? fields)
+    {
+        if (Before())
+        {
+            throw Dp.Error("a json map key must be a scalar");
+        }
+
+        Want(bracket);
+        frames.Add(new DpJsonFrame(kind, fields));
+        Dp.CheckDepth(frames.Count - 1);
+    }
+
+    private void Pop(int bracket)
+    {
+        Want(bracket);
+        frames.RemoveAt(frames.Count - 1);
+    }
+
+    public void StructBegin(DpFieldTable fields) => Open(DpJsonFrame.Object, 123, fields);
+
+    public void StructEnd() => Pop(125);
+
+    public int FieldBegin()
+    {
+        DpJsonFrame frame = frames[frames.Count - 1];
+        for (;;)
+        {
+            Ws();
+            if (input.PeekAt(0) == 125)
+            {
+                return 0;
+            }
+
+            if (frame.Index > 0) Want(44);
+            frame.Index += 1;
+            string name = StringToken();
+            Want(58);
+            Ws();
+            if (frame.Fields is null || !frame.Fields.TryGetId(name, out int id))
+            {
+                SkipValue(frames.Count);
+            }
+            else if (input.PeekAt(0) == 110)
+            {
+                if (BareToken() != "null")
+                {
+                    throw Dp.Error("json value expected");
+                }
+            }
+            else
+            {
+                return id;
+            }
+        }
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Expect(int type)
+    {
+    }
+
+    public void Skip() => SkipValue(frames.Count);
+
+    public bool Bool() => Dp.ParseBoolText(ScalarText());
+
+    public sbyte I8() => (sbyte)Dp.ParseIntText(ScalarText(), sbyte.MinValue, sbyte.MaxValue);
+
+    public byte U8() => (byte)Dp.ParseIntText(ScalarText(), 0, byte.MaxValue);
+
+    public short I16() => (short)Dp.ParseIntText(ScalarText(), short.MinValue, short.MaxValue);
+
+    public ushort U16() => (ushort)Dp.ParseIntText(ScalarText(), 0, ushort.MaxValue);
+
+    public int I32() => (int)Dp.ParseIntText(ScalarText(), int.MinValue, int.MaxValue);
+
+    public uint U32() => (uint)Dp.ParseIntText(ScalarText(), 0, uint.MaxValue);
+
+    public long I64() => (long)Dp.ParseIntText(ScalarText(), long.MinValue, long.MaxValue);
+
+    public ulong U64() => (ulong)Dp.ParseIntText(ScalarText(), 0, ulong.MaxValue);
+
+    public float F32() => (float)Dp.ParseFloatText(ScalarText());
+
+    public double F64() => Dp.ParseFloatText(ScalarText());
+
+    public string String()
+    {
+        Before();
+        return StringToken();
+    }
+
+    public byte[] Binary()
+    {
+        Before();
+        return Dp.Base64Decode(StringToken());
+    }
+
+    public int ListBegin(int elementType)
+    {
+        Open(DpJsonFrame.Array, 91, null);
+        return CountAhead(93);
+    }
+
+    public void ListEnd() => Pop(93);
+
+    public int SetBegin(int elementType) => ListBegin(elementType);
+
+    public void SetEnd() => ListEnd();
+
+    public int MapBegin(int keyType, int valueType)
+    {
+        Open(DpJsonFrame.Map, 123, null);
+        return CountAhead(125);
+    }
+
+    public void MapEnd() => Pop(125);
+}
+
+// ── dpcsv (RFC 4180) ────────────────────────────────────────────────────
+
+internal static class DpCsvText
+{
+    public static string Quote(string value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("string value is null");
+        }
+
+        return "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    public static string HeaderCell(string name)
+    {
+        return name.IndexOfAny(new[] { '"', ',', '\r', '\n' }) >= 0 ? Quote(name) : name;
+    }
+}
+
+public sealed class DpCsvWriter : IDpWriter
+{
+    private readonly DpOutput output;
+    private bool headerWritten;
+    private bool open;
+    private string[] cells = Array.Empty<string>();
+    private DpFieldTable? table;
+    private int column = -1;
+
+    public DpCsvWriter(DpOutput output)
+    {
+        this.output = output;
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        if (open)
+        {
+            throw Dp.CsvFlatOnly();
+        }
+
+        open = true;
+        if (!headerWritten)
+        {
+            var header = new string[fields.Count];
+            for (int i = 0; i < header.Length; i += 1) header[i] = DpCsvText.HeaderCell(fields.NameAt(i));
+            output.Text(string.Join(",", header) + "\r\n");
+            headerWritten = true;
+        }
+
+        cells = new string[fields.Count];
+        Array.Fill(cells, "");
+        table = fields;
+    }
+
+    public void StructEnd()
+    {
+        output.Text(string.Join(",", cells) + "\r\n");
+        open = false;
+        output.Flush();
+    }
+
+    public void FieldBegin(int id, string name, int type)
+    {
+        if (table is null || !table.TryGetColumn(id, out column))
+        {
+            throw Dp.Error("csv field id " + Dp.N(id) + " has no column");
+        }
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    private void Cell(string text)
+    {
+        cells[column] = text;
+    }
+
+    public void Bool(bool value) => Cell(value ? "true" : "false");
+
+    public void I8(sbyte value) => Cell(Dp.N(value));
+
+    public void U8(byte value) => Cell(Dp.N(value));
+
+    public void I16(short value) => Cell(Dp.N(value));
+
+    public void U16(ushort value) => Cell(Dp.N(value));
+
+    public void I32(int value) => Cell(Dp.N(value));
+
+    public void U32(uint value) => Cell(Dp.N(value));
+
+    public void I64(long value) => Cell(Dp.N(value));
+
+    public void U64(ulong value) => Cell(value.ToString(CultureInfo.InvariantCulture));
+
+    public void F32(float value) => Cell(Dp.FloatText(value));
+
+    public void F64(double value) => Cell(Dp.FloatText(value));
+
+    public void String(string value) => Cell(DpCsvText.Quote(value));
+
+    public void Binary(byte[] value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("binary value is null");
+        }
+
+        Cell(value.Length == 0 ? "\"\"" : Dp.Base64Encode(value));
+    }
+
+    public void ListBegin(int elementType, int count) => throw Dp.CsvFlatOnly();
+
+    public void ListEnd()
+    {
+    }
+
+    public void SetBegin(int elementType, int count) => throw Dp.CsvFlatOnly();
+
+    public void SetEnd()
+    {
+    }
+
+    public void MapBegin(int keyType, int valueType, int count) => throw Dp.CsvFlatOnly();
+
+    public void MapEnd()
+    {
+    }
+}
+
+public sealed class DpCsvReader : IDpReader
+{
+    private readonly DpInput input;
+    private int[]? ids;
+    private readonly List<string> rowText = new();
+    private readonly List<bool> rowQuoted = new();
+    private byte[] scratch = new byte[64];
+    private int scratchLength;
+    private int column = -1;
+    private bool open;
+
+    public DpCsvReader(DpInput input)
+    {
+        this.input = input;
+    }
+
+    public bool AbsentIsZero => false;
+
+    public bool AtEnd() => input.AtEnd();
+
+    private void PushCell(bool quoted)
+    {
+        rowText.Add(Dp.Utf8Decode(scratch, 0, scratchLength));
+        rowQuoted.Add(quoted);
+        scratchLength = 0;
+    }
+
+    private void PushByte(int b)
+    {
+        if (scratchLength == scratch.Length) Array.Resize(ref scratch, scratch.Length * 2);
+        scratch[scratchLength++] = (byte)b;
+    }
+
+    private bool ReadRow()
+    {
+        if (input.AtEnd())
+        {
+            return false;
+        }
+
+        rowText.Clear();
+        rowQuoted.Clear();
+        scratchLength = 0;
+        bool quoted = false;
+        bool inQuotes = false;
+        int total = 0;
+        for (;;)
+        {
+            int b = input.PeekAt(0);
+            if (b < 0)
+            {
+                if (inQuotes)
+                {
+                    throw Dp.Error("unterminated csv quote");
+                }
+
+                PushCell(quoted);
+                return true;
+            }
+
+            input.Advance(1);
+            if ((total += 1) > DpLimits.MaxLength)
+            {
+                throw Dp.Error("csv row exceeds limit " + Dp.N(DpLimits.MaxLength));
+            }
+
+            if (inQuotes)
+            {
+                if (b != 34)
+                {
+                    PushByte(b);
+                }
+                else if (input.PeekAt(0) == 34)
+                {
+                    PushByte(34);
+                    input.Advance(1);
+                }
+                else
+                {
+                    inQuotes = false;
+                }
+            }
+            else if (b == 34)
+            {
+                if (scratchLength > 0 || quoted)
+                {
+                    throw Dp.Error("csv quote inside an unquoted cell");
+                }
+
+                inQuotes = true;
+                quoted = true;
+            }
+            else if (b == 44)
+            {
+                PushCell(quoted);
+                quoted = false;
+            }
+            else if (b == 10)
+            {
+                PushCell(quoted);
+                return true;
+            }
+            else if (b == 13)
+            {
+                if (input.PeekAt(0) == 10) input.Advance(1);
+                PushCell(quoted);
+                return true;
+            }
+            else
+            {
+                if (quoted)
+                {
+                    throw Dp.Error("csv text after a closing quote");
+                }
+
+                PushByte(b);
+            }
+        }
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        if (open)
+        {
+            throw Dp.CsvFlatOnly();
+        }
+
+        if (ids is null)
+        {
+            if (!ReadRow())
+            {
+                throw Dp.Error("csv header row missing");
+            }
+
+            var header = new int[rowText.Count];
+            for (int i = 0; i < header.Length; i += 1)
+            {
+                header[i] = fields.TryGetId(rowText[i], out int id) ? id : 0;
+            }
+
+            ids = header;
+        }
+
+        if (!ReadRow())
+        {
+            throw Dp.Error("csv row missing");
+        }
+
+        if (rowText.Count != ids.Length)
+        {
+            throw Dp.Error("csv row has " + Dp.N(rowText.Count) + " cell(s), header has " + Dp.N(ids.Length));
+        }
+
+        column = -1;
+        open = true;
+    }
+
+    public void StructEnd()
+    {
+        open = false;
+    }
+
+    public int FieldBegin()
+    {
+        for (column += 1; column < rowText.Count; column += 1)
+        {
+            int id = ids![column];
+            if (id == 0)
+            {
+                continue;
+            }
+
+            if (rowText[column].Length == 0 && !rowQuoted[column])
+            {
+                continue;
+            }
+
+            return id;
+        }
+
+        return 0;
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    public void Expect(int type)
+    {
+    }
+
+    public void Skip()
+    {
+    }
+
+    private string Cell()
+    {
+        if (column < 0 || column >= rowText.Count)
+        {
+            throw Dp.Error("csv cell read outside a field");
+        }
+
+        return rowText[column];
+    }
+
+    public bool Bool() => Dp.ParseBoolText(Cell());
+
+    public sbyte I8() => (sbyte)Dp.ParseIntText(Cell(), sbyte.MinValue, sbyte.MaxValue);
+
+    public byte U8() => (byte)Dp.ParseIntText(Cell(), 0, byte.MaxValue);
+
+    public short I16() => (short)Dp.ParseIntText(Cell(), short.MinValue, short.MaxValue);
+
+    public ushort U16() => (ushort)Dp.ParseIntText(Cell(), 0, ushort.MaxValue);
+
+    public int I32() => (int)Dp.ParseIntText(Cell(), int.MinValue, int.MaxValue);
+
+    public uint U32() => (uint)Dp.ParseIntText(Cell(), 0, uint.MaxValue);
+
+    public long I64() => (long)Dp.ParseIntText(Cell(), long.MinValue, long.MaxValue);
+
+    public ulong U64() => (ulong)Dp.ParseIntText(Cell(), 0, ulong.MaxValue);
+
+    public float F32() => (float)Dp.ParseFloatText(Cell());
+
+    public double F64() => Dp.ParseFloatText(Cell());
+
+    public string String() => Cell();
+
+    public byte[] Binary() => Dp.Base64Decode(Cell());
+
+    public int ListBegin(int elementType) => throw Dp.CsvFlatOnly();
+
+    public void ListEnd()
+    {
+    }
+
+    public int SetBegin(int elementType) => throw Dp.CsvFlatOnly();
+
+    public void SetEnd()
+    {
+    }
+
+    public int MapBegin(int keyType, int valueType) => throw Dp.CsvFlatOnly();
+
+    public void MapEnd()
+    {
+    }
+}
+
+// ── xpb (protobuf proto3 wire) ──────────────────────────────────────────
+
+internal static class DpXpb
+{
+    public const int WireVarint = 0;
+    public const int WireI64 = 1;
+    public const int WireLen = 2;
+    public const int WireI32 = 5;
+    public const int KindStruct = 0;
+    public const int KindList = 1;
+    public const int KindMap = 2;
+    public const int MaxFieldId = 536870911;
+
+    public static readonly byte[] Empty = new byte[0];
+
+    public static {{errorType}} NestedCollection() => Dp.Error("xpb cannot carry a collection directly inside a collection");
+
+    public static int Wire(int type)
+    {
+        switch (type)
+        {
+            case DpType.Bool:
+            case DpType.Byte:
+            case DpType.SByte:
+            case DpType.Int16:
+            case DpType.UInt16:
+            case DpType.Int32:
+            case DpType.UInt32:
+            case DpType.Int64:
+            case DpType.UInt64:
+                return WireVarint;
+            case DpType.Float:
+                return WireI32;
+            case DpType.Double:
+                return WireI64;
+            case DpType.String:
+            case DpType.Binary:
+            case DpType.Struct:
+                return WireLen;
+            default:
+                throw NestedCollection();
+        }
+    }
+}
+
+internal sealed class DpXpbWriteFrame
+{
+    public int Kind;
+    public int Id;
+    public bool Packed;
+    public int Stage;
+    public DpOutput? Saved;
+
+    public DpXpbWriteFrame(int kind, int id, bool packed, DpOutput? saved)
+    {
+        Init(kind, id, packed, saved);
+    }
+
+    public DpXpbWriteFrame Init(int kind, int id, bool packed, DpOutput? saved)
+    {
+        Kind = kind;
+        Id = id;
+        Packed = packed;
+        Stage = 0;
+        Saved = saved;
+        return this;
+    }
+}
+
+public sealed class DpXpbWriter : IDpWriter
+{
+    public bool DropsZero => true;
+
+    private readonly DpOutput sink;
+    private readonly List<DpXpbWriteFrame> frames = new(8);
+    private DpOutput cur;
+    private int pendingId;
+
+    public DpXpbWriter(DpOutput output)
+    {
+        sink = output;
+        cur = output;
+    }
+
+    private DpXpbWriteFrame? Top() => frames.Count == 0 ? null : frames[frames.Count - 1];
+
+    // A popped frame stays readable until the next one is opened, then it is reused. The spares are per
+    // thread, so a writer made for one call reuses the frames an earlier writer on the thread left.
+    [ThreadStatic] private static Stack<DpXpbWriteFrame>? threadSpare;
+    private readonly Stack<DpXpbWriteFrame> spareFrames = threadSpare ??= new Stack<DpXpbWriteFrame>();
+
+    private DpXpbWriteFrame Frame(int kind, int id, bool packed, DpOutput? saved) =>
+        spareFrames.Count > 0 ? spareFrames.Pop().Init(kind, id, packed, saved) : new DpXpbWriteFrame(kind, id, packed, saved);
+
+    private DpXpbWriteFrame Pop()
+    {
+        var frame = frames[frames.Count - 1];
+        frames.RemoveAt(frames.Count - 1);
+        spareFrames.Push(frame);
+        return frame;
+    }
+
+    private void Tag(int id, int wire) => cur.Varint((uint)id * 8 + (uint)wire);
+
+    // Emits whatever must precede a value in the current position: a field tag, an element tag, or a map
+    // entry's key / value tag.
+    private void Begin(int wire)
+    {
+        var frame = Top();
+        if (frame is null || frame.Kind == DpXpb.KindStruct)
+        {
+            Tag(pendingId, wire);
+        }
+        else if (frame.Kind == DpXpb.KindList)
+        {
+            if (!frame.Packed) Tag(frame.Id, wire);
+        }
+        else if (frame.Stage == 0)
+        {
+            frame.Saved = cur;
+            cur = Child();
+            Tag(1, wire);
+        }
+        else
+        {
+            Tag(2, wire);
+        }
+    }
+
+    private void End()
+    {
+        var frame = Top();
+        if (frame is null || frame.Kind != DpXpb.KindMap)
+        {
+            return;
+        }
+
+        if (frame.Stage == 0)
+        {
+            frame.Stage = 2;
+            return;
+        }
+
+        DpOutput body = cur;
+        cur = frame.Saved!;
+        Tag(frame.Id, DpXpb.WireLen);
+        cur.Varint((uint)body.Length);
+        cur.Append(body);
+        Spare(body);
+        frame.Stage = 0;
+    }
+
+    // Child bodies are reused: a closed one is emptied and handed to the next nested frame, also across the
+    // writers of one thread. A body grown past 64 KiB is dropped instead of kept.
+    [ThreadStatic] private static Stack<DpOutput>? threadBodies;
+    private readonly Stack<DpOutput> spare = threadBodies ??= new Stack<DpOutput>();
+
+    private DpOutput Child() => spare.Count > 0 ? spare.Pop() : new DpOutput();
+
+    private void Spare(DpOutput body)
+    {
+        if (body.Capacity > 65536) return;
+        body.Clear();
+        spare.Push(body);
+    }
+
+    private void ParentIsStruct()
+    {
+        var frame = Top();
+        if (frame is not null && frame.Kind != DpXpb.KindStruct)
+        {
+            throw DpXpb.NestedCollection();
+        }
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        if (frames.Count == 0)
+        {
+            frames.Add(Frame(DpXpb.KindStruct, 0, false, null));
+        }
+        else
+        {
+            Begin(DpXpb.WireLen);
+            frames.Add(Frame(DpXpb.KindStruct, 0, false, cur));
+            cur = Child();
+        }
+
+        Dp.CheckDepth(frames.Count);
+    }
+
+    public void StructEnd()
+    {
+        var frame = Pop();
+        if (frame.Saved is null)
+        {
+            sink.Flush();
+            return;
+        }
+
+        DpOutput body = cur;
+        cur = frame.Saved;
+        cur.Varint((uint)body.Length);
+        cur.Append(body);
+        Spare(body);
+        End();
+    }
+
+    public void FieldBegin(int id, string name, int type)
+    {
+        if (id < 0 || id > DpXpb.MaxFieldId)
+        {
+            throw Dp.Error("field id " + Dp.N(id) + " exceeds the protobuf range");
+        }
+
+        pendingId = id;
+    }
+
+    public void FieldEnd()
+    {
+    }
+
+    private void Signed(long value)
+    {
+        Begin(DpXpb.WireVarint);
+        cur.Varint64(unchecked((ulong)value));
+        End();
+    }
+
+    private void Unsigned(ulong value)
+    {
+        Begin(DpXpb.WireVarint);
+        cur.Varint64(value);
+        End();
+    }
+
+    public void Bool(bool value)
+    {
+        Begin(DpXpb.WireVarint);
+        cur.Byte(value ? 1 : 0);
+        End();
+    }
+
+    public void I8(sbyte value) => Signed(value);
+
+    public void U8(byte value) => Unsigned(value);
+
+    public void I16(short value) => Signed(value);
+
+    public void U16(ushort value) => Unsigned(value);
+
+    public void I32(int value) => Signed(value);
+
+    public void U32(uint value) => Unsigned(value);
+
+    public void I64(long value) => Signed(value);
+
+    public void U64(ulong value) => Unsigned(value);
+
+    public void F32(float value)
+    {
+        Begin(DpXpb.WireI32);
+        cur.F32(value, true);
+        End();
+    }
+
+    public void F64(double value)
+    {
+        Begin(DpXpb.WireI64);
+        cur.F64(value, true);
+        End();
+    }
+
+    public void String(string value)
+    {
+        int count = Dp.Utf8Count(value);
+        Begin(DpXpb.WireLen);
+        cur.Varint((uint)count);
+        cur.Utf8(value, count);
+        End();
+    }
+
+    public void Binary(byte[] value)
+    {
+        if (value is null)
+        {
+            throw Dp.Error("binary value is null");
+        }
+
+        Begin(DpXpb.WireLen);
+        cur.Varint((uint)value.Length);
+        cur.Bytes(value);
+        End();
+    }
+
+    private bool unpackedNext;
+
+    public void Unpacked() => unpackedNext = true;
+
+    public void ListBegin(int elementType, int count)
+    {
+        ParentIsStruct();
+        bool packed = !unpackedNext && DpXpb.Wire(elementType) != DpXpb.WireLen;
+        unpackedNext = false;
+        var frame = Frame(DpXpb.KindList, pendingId, packed, null);
+        if (packed && count > 0)
+        {
+            frame.Saved = cur;
+            cur = Child();
+        }
+
+        frames.Add(frame);
+    }
+
+    public void ListEnd()
+    {
+        var frame = Pop();
+        if (frame.Saved is null)
+        {
+            return;
+        }
+
+        DpOutput body = cur;
+        cur = frame.Saved;
+        Tag(frame.Id, DpXpb.WireLen);
+        cur.Varint((uint)body.Length);
+        cur.Append(body);
+        Spare(body);
+    }
+
+    public void SetBegin(int elementType, int count) => ListBegin(elementType, count);
+
+    public void SetEnd() => ListEnd();
+
+    public void MapBegin(int keyType, int valueType, int count)
+    {
+        ParentIsStruct();
+        DpXpb.Wire(keyType);
+        DpXpb.Wire(valueType);
+        frames.Add(Frame(DpXpb.KindMap, pendingId, false, null));
+    }
+
+    public void MapEnd()
+    {
+        Pop();
+    }
+}
+
+internal sealed class DpXpbReadFrame
+{
+    public int Kind;
+    public uint Id;
+
+    // Absolute end offset in the frame's input; -1 = runs to the end of input.
+    public long End;
+    public bool Packed;
+    public int Index;
+    public int Stage;
+    public DpInput? Outer;
+
+    // The current map entry and where its key and value sit in it; a start of -1 = not on the wire.
+    public byte[] Entry = DpXpb.Empty;
+    public int KeyStart = -1;
+    public int KeyEnd;
+    public int ValueStart = -1;
+    public int ValueEnd;
+
+    public DpXpbReadFrame(int kind, uint id, long end, bool packed)
+    {
+        Init(kind, id, end, packed);
+    }
+
+    public DpXpbReadFrame Init(int kind, uint id, long end, bool packed)
+    {
+        Kind = kind;
+        Id = id;
+        End = end;
+        Packed = packed;
+        Index = 0;
+        Stage = 0;
+        Outer = null;
+        Entry = DpXpb.Empty;
+        KeyStart = -1;
+        KeyEnd = 0;
+        ValueStart = -1;
+        ValueEnd = 0;
+        return this;
+    }
+}
+
+public sealed class DpXpbReader : IDpReader
+{
+    private readonly List<DpXpbReadFrame> frames = new(8);
+    private DpInput cur;
+    private int lastWire;
+    private uint lastId;
+    private bool missing;
+
+    public DpXpbReader(DpInput input)
+    {
+        cur = input;
+    }
+
+    public bool AbsentIsZero => true;
+
+    public bool AtEnd() => cur.AtEnd();
+
+    private DpXpbReadFrame? Top() => frames.Count == 0 ? null : frames[frames.Count - 1];
+
+    // A popped frame stays readable until the next one is opened, then it is reused. The spares are per
+    // thread, so a reader made for one call reuses the frames an earlier reader on the thread left.
+    [ThreadStatic] private static Stack<DpXpbReadFrame>? threadSpare;
+    private readonly Stack<DpXpbReadFrame> spareFrames = threadSpare ??= new Stack<DpXpbReadFrame>();
+
+    private DpXpbReadFrame Frame(int kind, uint id, long end, bool packed) =>
+        spareFrames.Count > 0 ? spareFrames.Pop().Init(kind, id, end, packed) : new DpXpbReadFrame(kind, id, end, packed);
+
+    private DpXpbReadFrame Pop()
+    {
+        var frame = frames[frames.Count - 1];
+        frames.RemoveAt(frames.Count - 1);
+        spareFrames.Push(frame);
+        return frame;
+    }
+
+    private int Length() => Dp.CheckLength(cur.Varint());
+
+    // The byte `offset` ahead of the cursor; -1 at end of input.
+    private int Peek(long offset)
+    {
+        return offset >= int.MaxValue ? -1 : cur.PeekAt((int)offset);
+    }
+
+    // Bytes of one value of the given wire kind, starting at `offset` ahead of the cursor; -1 at end of input.
+    private long SpanAt(long offset, int wire)
+    {
+        if (wire == DpXpb.WireI64) return 8;
+        if (wire == DpXpb.WireI32) return 4;
+        int size = 0;
+        long value = 0;
+        for (;;)
+        {
+            int b = Peek(offset + size);
+            if (b < 0) return -1;
+            if (size < 5) value += (long)(b & 0x7f) << (7 * size);
+            size += 1;
+            if ((b & 0x80) == 0) break;
+            if (size >= 10)
+            {
+                throw Dp.Error("varint exceeds 10 bytes");
+            }
+        }
+
+        if (wire == DpXpb.WireVarint) return size;
+        if (wire == DpXpb.WireLen) return size + Dp.CheckLength(value);
+        throw Dp.Error("unsupported proto wire code " + Dp.N(wire));
+    }
+
+    // How many more occurrences of the current field's tag follow back to back after the current value.
+    private int RepeatsAhead(long tag, int wire, long limit)
+    {
+        long offset = SpanAt(0, wire);
+        int count = 0;
+        while (offset >= 0 && (limit < 0 || offset < limit))
+        {
+            long tagSize = SpanAt(offset, DpXpb.WireVarint);
+            if (tagSize < 0) break;
+            long next = 0;
+            for (int i = 0; i < tagSize && i < 5; i += 1)
+            {
+                next += (long)(Peek(offset + i) & 0x7f) << (7 * i);
+            }
+
+            if (next != tag) break;
+            long span = SpanAt(offset + tagSize, wire);
+            if (span < 0) break;
+            count += 1;
+            offset += tagSize + span;
+            Dp.CheckCount(count);
+        }
+
+        return count;
+    }
+
+    private long Remaining()
+    {
+        var frame = Top();
+        return frame is null || frame.End < 0 ? -1 : frame.End - cur.Offset();
+    }
+
+    // Positions the cursor on the next value of the current frame.
+    private void Enter()
+    {
+        var frame = Top();
+        if (frame is null || frame.Kind == DpXpb.KindStruct)
+        {
+            return;
+        }
+
+        if (frame.Kind == DpXpb.KindList)
+        {
+            if (!frame.Packed && frame.Index > 0 && cur.Varint() >> 3 != frame.Id)
+            {
+                throw Dp.Error("repeated field tag mismatch");
+            }
+
+            frame.Index += 1;
+            return;
+        }
+
+        if (frame.Stage == 0)
+        {
+            if (frame.Index > 0 && cur.Varint() >> 3 != frame.Id)
+            {
+                throw Dp.Error("map entry tag mismatch");
+            }
+
+            byte[] entry = cur.Take(Length());
+            frame.Entry = entry;
+            frame.KeyStart = -1;
+            frame.ValueStart = -1;
+            var scan = new DpInput(entry);
+            while (!scan.AtEnd())
+            {
+                uint tag = scan.Varint();
+                int start = (int)scan.Offset();
+                int wire = (int)(tag & 7);
+                if (wire == DpXpb.WireVarint) scan.Varint64();
+                else if (wire == DpXpb.WireI64) scan.Advance(8);
+                else if (wire == DpXpb.WireI32) scan.Advance(4);
+                else if (wire == DpXpb.WireLen) scan.Advance(Dp.CheckLength(scan.Varint()));
+                else throw Dp.Error("unsupported proto wire code " + Dp.N(wire));
+                int stop = (int)scan.Offset();
+                if (tag >> 3 == 1)
+                {
+                    frame.KeyStart = start;
+                    frame.KeyEnd = stop;
+                }
+                else if (tag >> 3 == 2)
+                {
+                    frame.ValueStart = start;
+                    frame.ValueEnd = stop;
+                }
+            }
+
+            frame.Outer = cur;
+        }
+
+        int from = frame.Stage == 0 ? frame.KeyStart : frame.ValueStart;
+        int to = frame.Stage == 0 ? frame.KeyEnd : frame.ValueEnd;
+        missing = from < 0;
+        cur = missing ? new DpInput(DpXpb.Empty) : new DpInput(frame.Entry, from, to - from);
+    }
+
+    private void Leave()
+    {
+        var frame = Top();
+        if (frame is null || frame.Kind != DpXpb.KindMap)
+        {
+            return;
+        }
+
+        cur = frame.Outer!;
+        if (frame.Stage == 0)
+        {
+            frame.Stage = 2;
+        }
+        else
+        {
+            frame.Stage = 0;
+            frame.Index += 1;
+        }
+    }
+
+    // Enters the next value; false when it is not on the wire, so the caller yields the zero value.
+    private bool Present()
+    {
+        Enter();
+        if (missing)
+        {
+            missing = false;
+            return false;
+        }
+
+        return true;
+    }
+
+    private ulong Varint()
+    {
+        ulong value = Present() ? cur.Varint64() : 0;
+        Leave();
+        return value;
+    }
+
+    public void StructBegin(DpFieldTable fields)
+    {
+        if (frames.Count == 0)
+        {
+            frames.Add(Frame(DpXpb.KindStruct, 0, -1, false));
+        }
+        else
+        {
+            bool present = Present();
+            long end = cur.Offset();
+            if (present)
+            {
+                int length = Length();
+                end = length + cur.Offset();
+            }
+
+            frames.Add(Frame(DpXpb.KindStruct, 0, end, false));
+        }
+
+        Dp.CheckDepth(frames.Count);
+    }
+
+    public void StructEnd()
+    {
+        var frame = Pop();
+        if (frame.End >= 0)
+        {
+            if (cur.Offset() != frame.End)
+            {
+                throw Dp.Error("message frame misaligned");
+            }
+
+            Leave();
+        }
+    }
+
+    public int FieldBegin()
+    {
+        var frame = Top()!;
+        if (frame.End < 0 ? cur.AtEnd() : cur.Offset() >= frame.End)
+        {
+            if (frame.End >= 0 && cur.Offset() > frame.End)
+            {
+                throw Dp.Error("message frame overrun");
+            }
+
+            return 0;
+        }
+
+        uint tag = cur.Varint();
+        lastWire = (int)(tag & 7);
+        lastId = tag >> 3;
+        if (lastId == 0)
+        {
+            throw Dp.Error("field id 0 is reserved");
+        }
+
+        return (int)lastId;
+    }
+
+    public void FieldEnd()
+    {
+        var frame = Top();
+        if (frame is not null && frame.End >= 0 && cur.Offset() > frame.End)
+        {
+            throw Dp.Error("field overruns its message frame");
+        }
+    }
+
+    public void Expect(int type)
+    {
+        if (type == DpType.List || type == DpType.Set)
+        {
+            return;
+        }
+
+        int wanted = type == DpType.Map ? DpXpb.WireLen : DpXpb.Wire(type);
+        if (lastWire != wanted)
+        {
+            throw Dp.TypeMismatch(wanted, lastWire);
+        }
+    }
+
+    public void Skip()
+    {
+        long span = SpanAt(0, lastWire);
+        if (span < 0)
+        {
+            throw Dp.Error("unexpected end of input while skipping a field");
+        }
+
+        cur.Advance((int)span);
+    }
+
+    public bool Bool() => Varint() != 0;
+
+    public sbyte I8() => unchecked((sbyte)Varint());
+
+    public byte U8() => unchecked((byte)Varint());
+
+    public short I16() => unchecked((short)Varint());
+
+    public ushort U16() => unchecked((ushort)Varint());
+
+    public int I32() => unchecked((int)Varint());
+
+    public uint U32() => unchecked((uint)Varint());
+
+    public long I64() => unchecked((long)Varint());
+
+    public ulong U64() => Varint();
+
+    public float F32()
+    {
+        float value = Present() ? cur.F32(true) : 0;
+        Leave();
+        return value;
+    }
+
+    public double F64()
+    {
+        double value = Present() ? cur.F64(true) : 0;
+        Leave();
+        return value;
+    }
+
+    public string String()
+    {
+        string value = Present() ? cur.TakeUtf8(Length()) : string.Empty;
+        Leave();
+        return value;
+    }
+
+    public byte[] Binary()
+    {
+        byte[] value = Present() ? cur.Take(Length()) : DpXpb.Empty;
+        Leave();
+        return value;
+    }
+
+    public int ListBegin(int elementType)
+    {
+        var parent = Top();
+        if (parent is not null && parent.Kind != DpXpb.KindStruct)
+        {
+            throw DpXpb.NestedCollection();
+        }
+
+        int wire = DpXpb.Wire(elementType);
+        if (wire != DpXpb.WireLen && lastWire == DpXpb.WireLen)
+        {
+            // packed: one LEN frame holding the element values back to back
+            int length = Length();
+            int packedCount = 0;
+            if (wire == DpXpb.WireVarint)
+            {
+                for (int i = 0; i < length; i += 1)
+                {
+                    int b = cur.PeekAt(i);
+                    if (b < 0)
+                    {
+                        throw Dp.Error("packed frame overruns the input");
+                    }
+
+                    if ((b & 0x80) == 0) packedCount += 1;
+                }
+            }
+            else
+            {
+                int width = wire == DpXpb.WireI32 ? 4 : 8;
+                if (length % width != 0)
+                {
+                    throw Dp.Error("packed frame length is not a multiple of the element width");
+                }
+
+                packedCount = length / width;
+            }
+
+            frames.Add(Frame(DpXpb.KindList, lastId, cur.Offset() + length, true));
+            return Dp.CheckCount(packedCount);
+        }
+
+        if (lastWire != wire)
+        {
+            throw Dp.TypeMismatch(wire, lastWire);
+        }
+
+        int count = 1 + RepeatsAhead((long)lastId * 8 + wire, wire, Remaining());
+        frames.Add(Frame(DpXpb.KindList, lastId, -1, false));
+        return Dp.CheckCount(count);
+    }
+
+    public void ListEnd()
+    {
+        var frame = Pop();
+        if (frame.Packed && cur.Offset() != frame.End)
+        {
+            throw Dp.Error("packed frame misaligned");
+        }
+    }
+
+    public int SetBegin(int elementType) => ListBegin(elementType);
+
+    public void SetEnd() => ListEnd();
+
+    public int MapBegin(int keyType, int valueType)
+    {
+        var parent = Top();
+        if (parent is not null && parent.Kind != DpXpb.KindStruct)
+        {
+            throw DpXpb.NestedCollection();
+        }
+
+        if (lastWire != DpXpb.WireLen)
+        {
+            throw Dp.TypeMismatch(DpXpb.WireLen, lastWire);
+        }
+
+        int count = 1 + RepeatsAhead((long)lastId * 8 + DpXpb.WireLen, DpXpb.WireLen, Remaining());
+        frames.Add(Frame(DpXpb.KindMap, lastId, -1, false));
+        return Dp.CheckCount(count);
+    }
+
+    public void MapEnd()
+    {
+        Pop();
+    }
+}
+
+// ── format selection ────────────────────────────────────────────────────
+
+public static class DpSerializer
+{
+    public static IDpWriter CreateWriter(string format, DpOutput output)
+    {
+        switch (format)
+        {
+            case DpFormat.DpPack:
+                return new DpPackWriter(output);
+            case DpFormat.XtBinary:
+                return new XtBinaryWriter(output);
+            case DpFormat.XtCompact:
+                return new XtCompactWriter(output);
+            case DpFormat.DpJson:
+                return new DpJsonWriter(output);
+            case DpFormat.DpCsv:
+                return new DpCsvWriter(output);
+            case DpFormat.Xpb:
+                return new DpXpbWriter(output);
+            default:
+                throw Dp.Error("unknown format " + format);
+        }
+    }
+
+    public static IDpReader CreateReader(string format, DpInput input)
+    {
+        switch (format)
+        {
+            case DpFormat.DpPack:
+                return new DpPackReader(input);
+            case DpFormat.XtBinary:
+                return new XtBinaryReader(input);
+            case DpFormat.XtCompact:
+                return new XtCompactReader(input);
+            case DpFormat.DpJson:
+                return new DpJsonReader(input);
+            case DpFormat.DpCsv:
+                return new DpCsvReader(input);
+            case DpFormat.Xpb:
+                return new DpXpbReader(input);
+            default:
+                throw Dp.Error("unknown format " + format);
+        }
+    }
+}
+// ── codec helpers ───────────────────────────────────────────────────────
+// A generated codec is one helper call per field. What a field does (presence, required, zero, expect, the loops
+// of a collection) lives here once per type shape; the codec names the shape with a codec instance it builds once.
+
+public interface IDpCodec<T>
+{
+    int Wire { get; }
+    // a collection: no presence, an optional empty one is not written
+    bool IsCollection { get; }
+    bool IsRecord { get; }
+    void Write(IDpWriter w, T value);
+    // `current`: the member being read into; a record or collection is filled in place when `reuse` is set
+    T Read(IDpReader r, T current, bool reuse);
+    bool IsZero(T value);
+    T Zero();
+}
+
+public abstract class DpScalarCodec<T> : IDpCodec<T>
+{
+    public abstract int Wire { get; }
+    public bool IsCollection => false;
+    public bool IsRecord => false;
+    public abstract void Write(IDpWriter w, T value);
+    public abstract T Read(IDpReader r, T current, bool reuse);
+    public abstract bool IsZero(T value);
+    public abstract T Zero();
+}
+
+public static class DpCodecs
+{
+    public static readonly IDpCodec<bool> Bool = new BoolCodec();
+    public static readonly IDpCodec<sbyte> I8 = new I8Codec();
+    public static readonly IDpCodec<byte> U8 = new U8Codec();
+    public static readonly IDpCodec<short> I16 = new I16Codec();
+    public static readonly IDpCodec<ushort> U16 = new U16Codec();
+    public static readonly IDpCodec<int> I32 = new I32Codec();
+    public static readonly IDpCodec<uint> U32 = new U32Codec();
+    public static readonly IDpCodec<long> I64 = new I64Codec();
+    public static readonly IDpCodec<ulong> U64 = new U64Codec();
+    public static readonly IDpCodec<float> F32 = new F32Codec();
+    public static readonly IDpCodec<double> F64 = new F64Codec();
+    public static readonly IDpCodec<string> String = new StringCodec();
+    public static readonly IDpCodec<byte[]> Binary = new BinaryCodec();
+
+    private sealed class BoolCodec : DpScalarCodec<bool>
+    {
+        public override int Wire => DpType.Bool;
+        public override void Write(IDpWriter w, bool value) => w.Bool(value);
+        public override bool Read(IDpReader r, bool current, bool reuse) => r.Bool();
+        public override bool IsZero(bool value) => !value;
+        public override bool Zero() => false;
+    }
+
+    private sealed class I8Codec : DpScalarCodec<sbyte>
+    {
+        public override int Wire => DpType.SByte;
+        public override void Write(IDpWriter w, sbyte value) => w.I8(value);
+        public override sbyte Read(IDpReader r, sbyte current, bool reuse) => r.I8();
+        public override bool IsZero(sbyte value) => value == 0;
+        public override sbyte Zero() => 0;
+    }
+
+    private sealed class U8Codec : DpScalarCodec<byte>
+    {
+        public override int Wire => DpType.Byte;
+        public override void Write(IDpWriter w, byte value) => w.U8(value);
+        public override byte Read(IDpReader r, byte current, bool reuse) => r.U8();
+        public override bool IsZero(byte value) => value == 0;
+        public override byte Zero() => 0;
+    }
+
+    private sealed class I16Codec : DpScalarCodec<short>
+    {
+        public override int Wire => DpType.Int16;
+        public override void Write(IDpWriter w, short value) => w.I16(value);
+        public override short Read(IDpReader r, short current, bool reuse) => r.I16();
+        public override bool IsZero(short value) => value == 0;
+        public override short Zero() => 0;
+    }
+
+    private sealed class U16Codec : DpScalarCodec<ushort>
+    {
+        public override int Wire => DpType.UInt16;
+        public override void Write(IDpWriter w, ushort value) => w.U16(value);
+        public override ushort Read(IDpReader r, ushort current, bool reuse) => r.U16();
+        public override bool IsZero(ushort value) => value == 0;
+        public override ushort Zero() => 0;
+    }
+
+    private sealed class I32Codec : DpScalarCodec<int>
+    {
+        public override int Wire => DpType.Int32;
+        public override void Write(IDpWriter w, int value) => w.I32(value);
+        public override int Read(IDpReader r, int current, bool reuse) => r.I32();
+        public override bool IsZero(int value) => value == 0;
+        public override int Zero() => 0;
+    }
+
+    private sealed class U32Codec : DpScalarCodec<uint>
+    {
+        public override int Wire => DpType.UInt32;
+        public override void Write(IDpWriter w, uint value) => w.U32(value);
+        public override uint Read(IDpReader r, uint current, bool reuse) => r.U32();
+        public override bool IsZero(uint value) => value == 0;
+        public override uint Zero() => 0;
+    }
+
+    private sealed class I64Codec : DpScalarCodec<long>
+    {
+        public override int Wire => DpType.Int64;
+        public override void Write(IDpWriter w, long value) => w.I64(value);
+        public override long Read(IDpReader r, long current, bool reuse) => r.I64();
+        public override bool IsZero(long value) => value == 0;
+        public override long Zero() => 0;
+    }
+
+    private sealed class U64Codec : DpScalarCodec<ulong>
+    {
+        public override int Wire => DpType.UInt64;
+        public override void Write(IDpWriter w, ulong value) => w.U64(value);
+        public override ulong Read(IDpReader r, ulong current, bool reuse) => r.U64();
+        public override bool IsZero(ulong value) => value == 0;
+        public override ulong Zero() => 0;
+    }
+
+    private sealed class F32Codec : DpScalarCodec<float>
+    {
+        public override int Wire => DpType.Float;
+        public override void Write(IDpWriter w, float value) => w.F32(value);
+        public override float Read(IDpReader r, float current, bool reuse) => r.F32();
+        public override bool IsZero(float value) => value == 0;
+        public override float Zero() => 0;
+    }
+
+    private sealed class F64Codec : DpScalarCodec<double>
+    {
+        public override int Wire => DpType.Double;
+        public override void Write(IDpWriter w, double value) => w.F64(value);
+        public override double Read(IDpReader r, double current, bool reuse) => r.F64();
+        public override bool IsZero(double value) => value == 0;
+        public override double Zero() => 0;
+    }
+
+    private sealed class StringCodec : DpScalarCodec<string>
+    {
+        public override int Wire => DpType.String;
+        public override void Write(IDpWriter w, string value) => w.String(value);
+        public override string Read(IDpReader r, string current, bool reuse) => r.String();
+        public override bool IsZero(string value) => value.Length == 0;
+        public override string Zero() => "";
+    }
+
+    private sealed class BinaryCodec : DpScalarCodec<byte[]>
+    {
+        public override int Wire => DpType.Binary;
+        public override void Write(IDpWriter w, byte[] value) => w.Binary(value);
+        public override byte[] Read(IDpReader r, byte[] current, bool reuse) => r.Binary();
+        public override bool IsZero(byte[] value) => value.Length == 0;
+        public override byte[] Zero() => System.Array.Empty<byte>();
+    }
+}
+
+// An enum rides as i32 through its own checked conversion both ways: a value naming no member fails.
+public sealed class DpEnumCodec<E> : DpScalarCodec<E> where E : struct, Enum
+{
+    private readonly Func<int, E> fromWire;
+    private readonly Func<E, int> toWire;
+    private readonly E initial;
+
+    // `first`: the wire value of the first member the definition declares, the enum's default
+    public DpEnumCodec(Func<int, E> fromWire, Func<E, int> toWire, int first)
+    {
+        this.fromWire = fromWire;
+        this.toWire = toWire;
+        initial = fromWire(first);
+    }
+
+    public override int Wire => DpType.Int32;
+    public override void Write(IDpWriter w, E value) => w.I32(toWire(value));
+    public override E Read(IDpReader r, E current, bool reuse) => fromWire(r.I32());
+    public override bool IsZero(E value) => EqualityComparer<E>.Default.Equals(value, initial);
+    public override E Zero() => initial;
+}
+
+public sealed class DpRecordCodec<R> : IDpCodec<R> where R : class, new()
+{
+    private readonly Action<R, IDpWriter> write;
+    private readonly Func<R, IDpReader, R> read;
+    private readonly Func<R> zero;
+
+    public DpRecordCodec(Action<R, IDpWriter> write, Func<R, IDpReader, R> read, Func<R> zero)
+    {
+        this.write = write;
+        this.read = read;
+        this.zero = zero;
+    }
+
+    public int Wire => DpType.Struct;
+    public bool IsCollection => false;
+    public bool IsRecord => true;
+    public void Write(IDpWriter w, R value) => write(value, w);
+    public R Read(IDpReader r, R current, bool reuse) => read(reuse && current is not null ? current : new R(), r);
+    public bool IsZero(R value) => false;
+    public R Zero() => zero();
+}
+
+public sealed class DpListCodec<T> : IDpCodec<List<T>>
+{
+    private readonly IDpCodec<T> element;
+
+    public DpListCodec(IDpCodec<T> element) => this.element = element;
+
+    public int Wire => DpType.List;
+    public bool IsCollection => true;
+    public bool IsRecord => false;
+
+    public void Write(IDpWriter w, List<T> value)
+    {
+        w.ListBegin(element.Wire, value.Count);
+        foreach (var item in value) element.Write(w, item);
+        w.ListEnd();
+    }
+
+    public List<T> Read(IDpReader r, List<T> current, bool reuse)
+    {
+        int count = r.ListBegin(element.Wire);
+        var output = reuse && current is not null ? current : new List<T>();
+        output.Clear();
+        for (int i = 0; i < count; i += 1) output.Add(element.Read(r, default!, false));
+        r.ListEnd();
+        return output;
+    }
+
+    public bool IsZero(List<T> value) => value.Count == 0;
+    public List<T> Zero() => new List<T>();
+}
+
+public sealed class DpSetCodec<T> : IDpCodec<HashSet<T>>
+{
+    private readonly IDpCodec<T> element;
+
+    public DpSetCodec(IDpCodec<T> element) => this.element = element;
+
+    public int Wire => DpType.Set;
+    public bool IsCollection => true;
+    public bool IsRecord => false;
+
+    public void Write(IDpWriter w, HashSet<T> value)
+    {
+        w.SetBegin(element.Wire, value.Count);
+        foreach (var item in value) element.Write(w, item);
+        w.SetEnd();
+    }
+
+    public HashSet<T> Read(IDpReader r, HashSet<T> current, bool reuse)
+    {
+        int count = r.SetBegin(element.Wire);
+        var output = reuse && current is not null ? current : new HashSet<T>();
+        output.Clear();
+        for (int i = 0; i < count; i += 1) output.Add(element.Read(r, default!, false));
+        r.SetEnd();
+        return output;
+    }
+
+    public bool IsZero(HashSet<T> value) => value.Count == 0;
+    public HashSet<T> Zero() => new HashSet<T>();
+}
+
+public sealed class DpMapCodec<K, V> : IDpCodec<Dictionary<K, V>> where K : notnull
+{
+    private readonly IDpCodec<K> key;
+    private readonly IDpCodec<V> value;
+
+    public DpMapCodec(IDpCodec<K> key, IDpCodec<V> value)
+    {
+        this.key = key;
+        this.value = value;
+    }
+
+    public int Wire => DpType.Map;
+    public bool IsCollection => true;
+    public bool IsRecord => false;
+
+    public void Write(IDpWriter w, Dictionary<K, V> map)
+    {
+        w.MapBegin(key.Wire, value.Wire, map.Count);
+        foreach (var entry in map)
+        {
+            key.Write(w, entry.Key);
+            value.Write(w, entry.Value);
+        }
+
+        w.MapEnd();
+    }
+
+    public Dictionary<K, V> Read(IDpReader r, Dictionary<K, V> current, bool reuse)
+    {
+        int count = r.MapBegin(key.Wire, value.Wire);
+        var output = reuse && current is not null ? current : new Dictionary<K, V>();
+        output.Clear();
+        for (int i = 0; i < count; i += 1)
+        {
+            var k = key.Read(r, default!, false);
+            output[k] = value.Read(r, default!, false);
+        }
+
+        r.MapEnd();
+        return output;
+    }
+
+    public bool IsZero(Dictionary<K, V> map) => map.Count == 0;
+    public Dictionary<K, V> Zero() => new Dictionary<K, V>();
+}
+
+// Field-level rules, once: presence, required, the zero of a format that drops zero values.
+public static class DpField
+{
+    private static void Put<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool unpacked)
+    {
+        w.FieldBegin(id, name, codec.Wire);
+        if (unpacked) w.Unpacked();
+        codec.Write(w, value);
+        w.FieldEnd();
+    }
+
+    // required: an unset reference is an error
+    public static void Required<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, string field, bool unpacked = false)
+    {
+        if (value is null) throw new {{errorType}}("required field " + field + " is unset");
+        Put(w, id, name, codec, value, unpacked);
+    }
+
+    // optional reference: unset is not written, nor an empty collection
+    public static void Optional<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T? value, bool unpacked = false) where T : class
+    {
+        if (value is null || (codec.IsCollection && codec.IsZero(value))) return;
+        Put(w, id, name, codec, value, unpacked);
+    }
+
+    // optional value type
+    public static void Optional<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T? value, bool unpacked = false) where T : struct
+    {
+        if (value is { } set) Put(w, id, name, codec, set, unpacked);
+    }
+
+    // implicit (no presence): a format that drops zero values leaves the zero off unless a default is declared
+    public static void Implicit<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool hasDefault, bool unpacked = false)
+    {
+        if (value is null) return;
+        if (!hasDefault && !codec.IsRecord && w.DropsZero && codec.IsZero(value)) return;
+        Put(w, id, name, codec, value, unpacked);
+    }
+
+    public static T Read<T>(IDpReader r, IDpCodec<T> codec, T current, bool reuse)
+    {
+        r.Expect(codec.Wire);
+        return codec.Read(r, current, reuse);
+    }
+
+    // a required field that was not on the wire: an error unless the format reads it as zero
+    public static T Missing<T>(IDpReader r, bool seen, IDpCodec<T> codec, T current, string field)
+    {
+        if (seen) return current;
+        if (!r.AbsentIsZero) throw new {{errorType}}("required field " + field + " is missing");
+        return codec.Zero();
+    }
+
+    // a required record that requires itself has no finite zero value: absent is always an error
+    public static void MissingSelf(bool seen, string field)
+    {
+        if (!seen) throw new {{errorType}}("required field " + field + " is missing");
+    }
+
+    // an implicit field not on the wire of a format that drops zero values is zero there
+    public static T Absent<T>(IDpReader r, bool seen, IDpCodec<T> codec, T current) => !seen && r.AbsentIsZero ? codec.Zero() : current;
+}
+// Pack / Unpack of every record codec, once.
+public static class DpRecordIo
+{
+    public static byte[] Pack<R>(IDpCodec<R> codec, R record, string format)
+    {
+        var output = DpOutput.Rent();
+        try
+        {
+            codec.Write(DpSerializer.CreateWriter(format, output), record);
+            return output.ToBytes();
+        }
+        finally
+        {
+            output.Return();
+        }
+    }
+
+    public static R Unpack<R>(IDpCodec<R> codec, byte[] data, string format, string name)
+    {
+        var reader = DpSerializer.CreateReader(format, new DpInput(data));
+        var record = codec.Read(reader, default!, false);
+        if (!reader.AtEnd())
+        {
+            throw new {{errorType}}("trailing bytes after record " + name);
+        }
+
+        return record;
+    }
+}
+}

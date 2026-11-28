@@ -1,0 +1,19 @@
+// Gate only: field-by-field comparison of two records in memory. Not part of the shipped codec.
+{{#each diffImports}}
+import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
+{{/each}}
+
+function dpBytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+{{#each records}}
+// The path of the first difference, or undefined.
+export function {{recordName}}Equals(a, b) {
+{{{equalsBody}}}
+  return undefined;
+}
+
+{{/each}}

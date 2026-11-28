@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package tri;
+
+message Bundles {
+  repeated int32 numbers = 1;
+  map<string, int32> counters = 2;
+  repeated Point path = 3;
+}
+
+message Nested {
+  Point origin = 1;
+  Grade grade = 2;
+}

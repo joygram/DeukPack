@@ -1,0 +1,157 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { {{errorType}}, DpOutput, DpInput, createWriter, createReader } from './{{runtimeModule}}';
+import type { DpWriter, DpReader, DpFormatName } from './{{runtimeModule}}';
+import { DpFileSink, DpFileSource } from './dp_file';
+{{#each modules}}
+import { {{#each records}}{{recordName}}Codec{{#unless @last}}, {{/unless}}{{/each}} } from './{{module}}.codec';
+import { {{#each records}}{{recordName}}Equals{{#unless @last}}, {{/unless}}{{/each}} } from './{{module}}.diff';
+{{/each}}
+{{#each imports}}
+import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
+{{/each}}
+
+const FORMATS: readonly DpFormatName[] = [{{#each formats}}'{{this}}'{{#unless @last}}, {{/unless}}{{/each}}];
+const STREAM_COUNT = 3;
+
+// The record's cases: every <name>.<case>.seed the gate wrote (filled, sparse, and any data cases).
+function casesOf(oracle: string, name: string): string[] {
+  const prefix = `${name}.`;
+  return fs.readdirSync(oracle)
+    .filter((file) => file.startsWith(prefix) && file.endsWith('.seed'))
+    .map((file) => file.slice(prefix.length, -'.seed'.length))
+    .filter((caseName) => !caseName.includes('.'))
+    .sort();
+}
+
+interface Codec<T> {
+  readonly flat: boolean;
+  readonly proto: boolean;
+  equals(a: T, b: T): string | undefined;
+  write(record: T, w: DpWriter): void;
+  read(record: T, r: DpReader): T;
+}
+
+function runRecord<T>(stage: string, name: string, codec: Codec<T>, make: () => T): number {
+  const oracle = path.join(stage, 'oracle');
+  const out = path.join(stage, 'out');
+  let steps = 0;
+
+  // Control: the two seeded cases hold different values, so the comparison must name a field here.
+  const controlA = codec.read(make(), createReader('dppack', new DpInput(fs.readFileSync(path.join(oracle, `${name}.filled.seed`)))));
+  const controlB = codec.read(make(), createReader('dppack', new DpInput(fs.readFileSync(path.join(oracle, `${name}.sparse.seed`)))));
+  console.log(`control\t${name}\t${codec.equals(controlA, controlB) ?? 'ok'}`);
+
+  for (const caseName of casesOf(oracle, name)) {
+    // The record under test is read from the native format; nothing below goes back through a text form.
+    const seed = fs.readFileSync(path.join(oracle, `${name}.${caseName}.seed`));
+    const record = codec.read(make(), createReader('dppack', new DpInput(seed)));
+
+    for (const format of FORMATS) {
+      if (format === 'dpcsv' && !codec.flat) continue;
+      if (format === 'xpb' && !codec.proto) continue;
+      const stem = `${name}.${caseName}.${format}`;
+      // a format that cannot carry the record (thrift field ids past i16): the gate wrote no oracle for it
+      if (!fs.existsSync(path.join(oracle, stem))) continue;
+
+      const packed = new DpOutput();
+      codec.write(record, createWriter(format, packed));
+      fs.writeFileSync(path.join(out, stem), packed.toBytes());
+
+      // foreign bytes -> object, compared field by field in memory with the record under test
+      const foreign = fs.readFileSync(path.join(oracle, stem));
+      const back = codec.read(make(), createReader(format, new DpInput(foreign)));
+      console.log(`read\t${stem}\t${codec.equals(record, back) ?? 'ok'}`);
+
+      steps += 2;
+      // A protobuf message has no boundary of its own, so xpb carries one record per input.
+      if (format === 'xpb') continue;
+
+      const streamPath = path.join(out, `${stem}.stream`);
+      const sink = new DpFileSink(streamPath);
+      const streamWriter = createWriter(format, new DpOutput(sink));
+      for (let i = 0; i < STREAM_COUNT; i += 1) codec.write(record, streamWriter);
+      sink.close();
+
+      const source = new DpFileSource(streamPath);
+      const streamReader = createReader(format, new DpInput(source));
+      let streamCount = 0;
+      let streamDiff = 'ok';
+      while (!streamReader.atEnd()) {
+        const difference = codec.equals(record, codec.read(make(), streamReader));
+        if (difference !== undefined && streamDiff === 'ok') streamDiff = difference;
+        streamCount += 1;
+      }
+      source.close();
+      console.log(`stream\t${stem}\t${streamCount}\t${streamDiff}`);
+      steps += 1;
+    }
+  }
+
+  const malformedDir = path.join(oracle, 'malformed');
+  for (const entry of fs.readdirSync(malformedDir).sort()) {
+    if (!entry.startsWith(`${name}.`)) continue;
+    const format = entry.slice(entry.lastIndexOf('.') + 1) as DpFormatName;
+    let verdict = 'accepted';
+    try {
+      const reader = createReader(format, new DpInput(fs.readFileSync(path.join(malformedDir, entry))));
+      codec.read(make(), reader);
+    } catch (error) {
+      verdict = error instanceof {{errorType}} ? 'protocol-error' : `other-error ${String(error)}`;
+    }
+    console.log(`malformed\t${entry}\t${verdict}`);
+  }
+  return steps;
+}
+
+// Operations per second: median of five timed rounds after one warm-up round.
+function rate(work: () => void, budgetMs: number): number {
+  const round = (): number => {
+    let count = 0;
+    const start = process.hrtime.bigint();
+    let elapsed = 0n;
+    do {
+      for (let i = 0; i < 64; i += 1) work();
+      count += 64;
+      elapsed = process.hrtime.bigint() - start;
+    } while (elapsed < BigInt(Math.round(budgetMs * 1e6)));
+    return (count * 1e9) / Number(elapsed);
+  };
+  round();
+  return [round(), round(), round(), round(), round()].sort((a, b) => a - b)[2]!;
+}
+
+function benchRecord<T>(stage: string, name: string, codec: Codec<T>, make: () => T, budgetMs: number): void {
+  const seed = fs.readFileSync(path.join(stage, 'oracle', `${name}.filled.seed`));
+  const record = codec.read(make(), createReader('dppack', new DpInput(seed)));
+  for (const format of FORMATS) {
+    if (format === 'dpcsv' && !codec.flat) continue;
+    if (format === 'xpb' && !codec.proto) continue;
+    const pack = (): Uint8Array => {
+      const packed = new DpOutput();
+      codec.write(record, createWriter(format, packed));
+      return packed.toBytes();
+    };
+    const data = pack();
+    const packRate = rate(pack, budgetMs);
+    const unpackRate = rate(() => codec.read(make(), createReader(format, new DpInput(data))), budgetMs);
+    console.log(`bench\t${name}\t${format}\t${data.length}\t${Math.round(packRate)}\t${Math.round(unpackRate)}`);
+  }
+}
+
+const stage = process.argv[2]!;
+fs.mkdirSync(path.join(stage, 'out'), { recursive: true });
+const benchFile = path.join(stage, 'bench.ms');
+if (fs.existsSync(benchFile)) {
+  const budgetMs = Number(fs.readFileSync(benchFile, 'utf8').trim());
+{{#each records}}
+  benchRecord(stage, '{{canonicalName}}', { ...{{recordName}}Codec, equals: {{recordName}}Equals }, () => new {{recordName}}(), budgetMs);
+{{/each}}
+  console.log('done\t0');
+} else {
+  let total = 0;
+{{#each records}}
+  total += runRecord(stage, '{{canonicalName}}', { ...{{recordName}}Codec, equals: {{recordName}}Equals }, () => new {{recordName}}());
+{{/each}}
+  console.log(`done\t${total}`);
+}

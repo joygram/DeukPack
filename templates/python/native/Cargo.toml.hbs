@@ -1,0 +1,16 @@
+# DeukPack python.native crate. Generated: edit the schema, not this file.
+# build: cargo build --release, then the library as dp_native_ext.<python extension suffix> beside dp_native.py
+[package]
+name = "dp_native_ext"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+name = "dp_native_ext"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py39"] }
+
+[profile.release]
+opt-level = 3

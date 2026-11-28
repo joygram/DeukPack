@@ -1,0 +1,73 @@
+{{#each attributes}}
+// {{this}}
+{{/each}}
+export enum {{enumName}} {
+{{#each members}}
+  {{memberName}} = {{wireValue}},
+{{/each}}
+}
+
+// The member table as plain numbers and names: a numeric enum member is its wire value. A literal list of
+// thousands of member references would make tsc infer a union too large to represent (TS2590). Named after the
+// enum: several enums share one module file.
+const {{enumName}}_WIRE_VALUES: readonly number[] = [
+{{#each members}}
+  {{wireValue}},
+{{/each}}
+];
+
+const {{enumName}}_SCHEMA_NAMES: readonly string[] = [
+{{#each members}}
+  "{{schemaName}}",
+{{/each}}
+];
+
+const {{enumName}}_WIRE_TO_MEMBER = new Map<number, {{enumName}}>();
+const {{enumName}}_SCHEMA_TO_MEMBER = new Map<string, {{enumName}}>();
+const {{enumName}}_MEMBER_TO_SCHEMA = new Map<{{enumName}}, string>();
+for (let index = 0; index < {{enumName}}_WIRE_VALUES.length; index += 1) {
+  const member = {{enumName}}_WIRE_VALUES[index]! as {{enumName}};
+  {{enumName}}_WIRE_TO_MEMBER.set({{enumName}}_WIRE_VALUES[index]!, member);
+  {{enumName}}_SCHEMA_TO_MEMBER.set({{enumName}}_SCHEMA_NAMES[index]!, member);
+  {{enumName}}_MEMBER_TO_SCHEMA.set(member, {{enumName}}_SCHEMA_NAMES[index]!);
+}
+
+export class {{enumName}}ConversionError extends Error {
+  constructor(message: string) {
+    super(`[{{enumName}}] ${message}`);
+    this.name = '{{enumName}}ConversionError';
+  }
+}
+
+export function {{enumName}}ToWire(member: {{enumName}}): number {
+  return member as number;
+}
+
+export function {{enumName}}FromWire(wire: number): {{enumName}} {
+  const member = {{enumName}}_WIRE_TO_MEMBER.get(wire);
+  if (member === undefined) {
+    throw new {{enumName}}ConversionError(`unknown wire value ${wire}`);
+  }
+  return member;
+}
+
+export function {{enumName}}ToSchemaName(member: {{enumName}}): string {
+  const name = {{enumName}}_MEMBER_TO_SCHEMA.get(member);
+  if (name === undefined) {
+    throw new {{enumName}}ConversionError(`unknown member ${String(member)}`);
+  }
+  return name;
+}
+
+export function {{enumName}}FromSchemaName(name: string): {{enumName}} {
+  const member = {{enumName}}_SCHEMA_TO_MEMBER.get(name);
+  if (member === undefined) {
+    throw new {{enumName}}ConversionError(`unknown schema name ${name}`);
+  }
+  return member;
+}
+
+export function {{enumName}}DumpName(wire: number): string {
+  const name = {{enumName}}_MEMBER_TO_SCHEMA.get(wire as {{enumName}});
+  return name === undefined ? `<unknown enum ${wire}>` : name;
+}

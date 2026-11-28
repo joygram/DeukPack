@@ -1,0 +1,139 @@
+import base64
+import sys
+from typing import Any
+
+{{#each imports}}
+from {{module}} import {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+{{/each}}
+
+details: list = []
+schema_observed = True
+shapes_observed = True
+fail_first = True
+
+
+def canonical(value: Any) -> str:
+    if value is None:
+        return "absent"
+    if isinstance(value, bool):
+        return f"bool:{value}"
+    if isinstance(value, int):
+        return f"int:{int(value)}"
+    if isinstance(value, float):
+        return f"float:{value}"
+    if isinstance(value, str):
+        return f"str:{value}"
+    if isinstance(value, (bytes, bytearray)):
+        return "bytes:" + ",".join(str(b) for b in value)
+    if isinstance(value, list):
+        return "list:[" + ",".join(canonical(v) for v in value) + "]"
+    if isinstance(value, (set, frozenset)):
+        return "set:[" + ",".join(sorted(canonical(v) for v in value)) + "]"
+    if isinstance(value, dict):
+        return "map:[" + ",".join(sorted(f"{canonical(k)}=>{canonical(v)}" for k, v in value.items())) + "]"
+    dump = getattr(value, "dp_dump", None)
+    if callable(dump):
+        return f"record:{dump()}"
+    return f"other:{value!r}"
+
+
+def throws(action) -> bool:
+    try:
+        action()
+        return False
+    except Exception:
+        return True
+
+
+{{#each records}}
+def observe_{{recordName}}() -> None:
+    global schema_observed, shapes_observed, fail_first
+    subject = {{recordName}}()
+    schema = subject.dp_schema
+    if schema["record_name"] != "{{recordName}}" or len(schema["fields"]) != {{fieldCount}}:
+        schema_observed = False
+        details.append("schema {{recordName}}: descriptor head mismatch")
+{{#each fields}}
+    field_{{id}} = schema["fields"][{{@index}}]
+    if (
+        field_{{id}}["id"] != {{id}}
+        or field_{{id}}["schema_name"] != "{{schemaName}}"
+        or field_{{id}}["cardinality"] != "{{cardinality}}"
+        or field_{{id}}["type"]["schema_kind"] != "{{schemaKind}}"
+        or field_{{id}}["has_default"] != {{#if hasDefault}}True{{else}}False{{/if}}
+    ):
+        schema_observed = False
+        details.append("schema {{../recordName}}.{{schemaName}}: descriptor mismatch")
+{{/each}}
+{{#each fields}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+    declared_{{../id}} = {{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}[{{#each values}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}}]{{/if}}{{#if isSet}}{ {{#each values}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}{ {{#each entries}}{{#with key}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}: {{#with value}}{{#if isBool}}{{#if boolValue}}True{{else}}False{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{/each}} }{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}
+    if canonical(subject.dp_get({{../id}})) != canonical(declared_{{../id}}):
+        shapes_observed = False
+        details.append("shapes {{../../recordName}}.{{../schemaName}}: declared default not observed")
+{{/with}}
+{{/if}}
+{{#if isOptional}}
+    if subject.dp_get({{id}}) is not None:
+        shapes_observed = False
+        details.append("shapes {{../recordName}}.{{schemaName}}: optional field not absent initially")
+{{/if}}
+{{/each}}
+{{#each fields}}
+{{#with sample}}
+    sample_{{../id}} = {{#if isBool}}True{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}base64.b64decode({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{recordType}}(){{/if}}{{#if isList}}[{{#each values}}{{#if isBool}}True{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{recordType}}(){{/if}}, {{/each}}]{{/if}}{{#if isSet}}{ {{#each values}}{{#if isBool}}True{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}{ {{#each entries}}{{#with key}}{{#if isBool}}True{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}: {{#with value}}{{#if isBool}}True{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{recordType}}(){{/if}}{{/with}}, {{/each}} }{{/if}}
+{{/with}}
+    subject.dp_set({{id}}, sample_{{id}})
+    if canonical(subject.dp_get({{id}})) != canonical(sample_{{id}}):
+        shapes_observed = False
+        details.append("shapes {{../recordName}}.{{schemaName}}: dp_set/dp_get round trip mismatch")
+{{#with mismatch}}
+    if not throws(lambda: subject.dp_set({{../id}}, {{#if isBool}}True{{/if}}{{#if isString}}{{{quoted}}}{{/if}})):
+        fail_first = False
+        details.append("failFirst {{../../recordName}}.{{../schemaName}}: wrong-kind value was accepted")
+{{/with}}
+{{/each}}
+    if not throws(lambda: subject.dp_get(9999)):
+        fail_first = False
+        details.append("failFirst {{recordName}}: dp_get unknown field id was accepted")
+    if not throws(lambda: subject.dp_set(9999, "anything")):
+        fail_first = False
+        details.append("failFirst {{recordName}}: dp_set unknown field id was accepted")
+
+
+{{/each}}
+{{#each enums}}
+def observe_enum_{{enumName}}() -> None:
+    global shapes_observed, fail_first
+    if {{enumName}}_from_wire({{firstWireValue}}) != {{enumName}}.{{firstMemberName}}:
+        shapes_observed = False
+        details.append("shapes {{enumName}}: wire to member conversion mismatch")
+    if {{enumName}}_to_schema_name({{enumName}}.{{firstMemberName}}) != "{{firstSchemaName}}":
+        shapes_observed = False
+        details.append("shapes {{enumName}}: member to schema name mismatch")
+    if {{enumName}}_from_schema_name("{{firstSchemaName}}") != {{enumName}}.{{firstMemberName}}:
+        shapes_observed = False
+        details.append("shapes {{enumName}}: schema name to member mismatch")
+    if not throws(lambda: {{enumName}}_from_wire({{unknownWireValue}})):
+        fail_first = False
+        details.append("failFirst {{enumName}}: unknown wire value was accepted")
+    if not throws(lambda: {{enumName}}_from_schema_name("{{unknownSchemaName}}")):
+        fail_first = False
+        details.append("failFirst {{enumName}}: unknown schema name was accepted")
+
+
+{{/each}}
+{{#each records}}
+observe_{{recordName}}()
+{{/each}}
+{{#each enums}}
+observe_enum_{{enumName}}()
+{{/each}}
+
+for detail in details:
+    print(f"[dp-observe] detail {detail}", file=sys.stderr)
+print(f"[dp-observe] schemaObserved {'ok' if schema_observed else 'fail'}")
+print(f"[dp-observe] shapesObserved {'ok' if shapes_observed else 'fail'}")
+print(f"[dp-observe] failFirst {'ok' if fail_first else 'fail'}")
+sys.exit(0 if schema_observed and shapes_observed and fail_first else 1)

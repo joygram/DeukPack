@@ -1,0 +1,125 @@
+// DeukPack object surface shared by every generated record: descriptor shapes, dpSet type checks, dump, clone.
+// Generated: edit the schema, not this file.
+
+export interface DpTypeDescriptor {
+  readonly schemaKind: string;
+  readonly recordType?: string;
+  readonly enumType?: string;
+  readonly element?: DpTypeDescriptor;
+  readonly key?: DpTypeDescriptor;
+  readonly value?: DpTypeDescriptor;
+}
+
+export interface DpSchemaFieldDescriptor {
+  readonly id: number;
+  readonly schemaName: string;
+  readonly memberName: string;
+  readonly cardinality: 'required' | 'optional' | 'implicit';
+  readonly type: DpTypeDescriptor;
+  readonly hasDefault: boolean;
+}
+
+export interface DpRecordSchemaDescriptor {
+  readonly recordName: string;
+  readonly qualifiedName: string;
+  readonly declarationKind: string;
+  readonly fields: readonly DpSchemaFieldDescriptor[];
+}
+
+export class DpTypeError extends Error {
+  constructor(record: string, message: string) {
+    super(`[${record}] ${message}`);
+    this.name = 'DpTypeError';
+  }
+}
+
+// A descriptor field in one line: dpF(id, schemaName, memberName, cardinality, hasDefault, type).
+export function dpF(
+  id: number,
+  schemaName: string,
+  memberName: string,
+  cardinality: 'required' | 'optional' | 'implicit',
+  hasDefault: boolean,
+  type: DpTypeDescriptor,
+): DpSchemaFieldDescriptor {
+  return { id, schemaName, memberName, cardinality, hasDefault, type };
+}
+
+export const dpT = {
+  of: (schemaKind: string): DpTypeDescriptor => ({ schemaKind }),
+  record: (recordType: string): DpTypeDescriptor => ({ schemaKind: 'record', recordType }),
+  enum: (enumType: string): DpTypeDescriptor => ({ schemaKind: 'enum', enumType }),
+  list: (element: DpTypeDescriptor): DpTypeDescriptor => ({ schemaKind: 'list', element }),
+  set: (element: DpTypeDescriptor): DpTypeDescriptor => ({ schemaKind: 'set', element }),
+  map: (key: DpTypeDescriptor, value: DpTypeDescriptor): DpTypeDescriptor => ({ schemaKind: 'map', key, value }),
+};
+
+function reject(record: string, fieldId: number, schemaName: string, expected: string, value: unknown): never {
+  throw new DpTypeError(record, `field ${fieldId} (${schemaName}) expects ${expected}, received ${typeof value}`);
+}
+
+// dpSet: the value must already be the member's kind; nothing is converted.
+const DP_KIND_CHECK: Readonly<Record<string, (value: unknown) => boolean>> = {
+  bool: (value) => typeof value === 'boolean',
+  integer: (value) => typeof value === 'number' && Number.isInteger(value),
+  float: (value) => typeof value === 'number',
+  bigint: (value) => typeof value === 'bigint',
+  string: (value) => typeof value === 'string',
+  binary: (value) => value instanceof Uint8Array,
+  enum: (value) => typeof value === 'number' && Number.isInteger(value),
+  record: (value) => typeof value === 'object' && value !== null,
+  list: (value) => Array.isArray(value),
+  set: (value) => value instanceof Set,
+  map: (value) => value instanceof Map,
+};
+
+export function dpExpect<T>(check: string, label: string, value: unknown, record: string, fieldId: number, schemaName: string): T {
+  if (!DP_KIND_CHECK[check]!(value)) reject(record, fieldId, schemaName, label, value);
+  return value as T;
+}
+
+export type DpDumpValue = unknown;
+
+function dpDumpScalar(value: unknown): DpDumpValue {
+  if (typeof value === 'bigint') return `${value.toString()}n`;
+  if (value instanceof Uint8Array) return `<binary ${value.length}B>`;
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    return value;
+  }
+  return `<unsupported ${typeof value}>`;
+}
+
+export function dpDumpAny(value: unknown, seen: Set<object>): DpDumpValue {
+  if (value === null || value === undefined) return '<absent>';
+  if (typeof value === 'object') {
+    const record = value as { dpDump?: (seen: Set<object>) => DpDumpValue };
+    if (typeof record.dpDump === 'function') return record.dpDump(seen);
+    if (Array.isArray(value)) return value.map((entry) => dpDumpAny(entry, seen));
+    if (value instanceof Set) return [...value].map((entry) => dpDumpAny(entry, seen));
+    if (value instanceof Map) {
+      const out: Record<string, DpDumpValue> = {};
+      for (const [key, entry] of value) out[String(key)] = dpDumpAny(entry, seen);
+      return out;
+    }
+  }
+  return dpDumpScalar(value);
+}
+
+export function dpDumpEnum(value: unknown, dumpName: (wire: number) => string): DpDumpValue {
+  return value === null || value === undefined ? '<absent>' : dumpName(value as number);
+}
+
+export function dpCloneAny(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'object') {
+    const record = value as { dpClone?: () => unknown };
+    if (typeof record.dpClone === 'function') return record.dpClone();
+    if (value instanceof Uint8Array) return value.slice();
+    if (Array.isArray(value)) return value.map(dpCloneAny);
+    if (value instanceof Set) return new Set([...value].map(dpCloneAny));
+    if (value instanceof Map) {
+      return new Map([...value].map(([key, entry]) => [key, dpCloneAny(entry)]));
+    }
+  }
+  return value;
+}

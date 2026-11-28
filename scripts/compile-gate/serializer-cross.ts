@@ -1,0 +1,202 @@
+// Cross-language data integrity. Every language packs every record in every format; every other language
+// unpacks those bytes; what it read must equal the values the schema-driven sampler started from.
+//
+//   npx tsx scripts/compile-gate/serializer-cross.ts [language ...]      (default: all five)
+import * as fs from 'fs';
+import * as path from 'path';
+import { generate, type GeneratorLanguage } from '../../src/idl-codegen/Generator';
+import { formatsFor, SERIALIZER_FORMATS, type SerRecord } from '../../src/idl-codegen/serializer/SerializerPlan';
+import { hostPlatform, loadLanguageSpec, SERIALIZER_LANGUAGES, type GeneratedSource, type LanguageSpec, type Platform } from './serializer-languages';
+import {
+  bindSchema,
+  carries,
+  CATALOG,
+  cppAllocatorFromEnv,
+  convertedInput,
+  errors,
+  fileInput,
+  fuzzInput,
+  oracleEncode,
+  sampleRecord,
+  stageNameOf,
+  type RecordValue,
+  type SchemaInput,
+} from './serializer-gate';
+
+const ROOT = path.join(__dirname, '..', '..');
+const TEMPLATE_ROOT = path.join(ROOT, 'templates');
+const CASES = ['filled', 'sparse'] as const;
+
+const INPUTS: readonly SchemaInput[] = [
+  fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')),
+  convertedInput(CATALOG, 'proto'),
+  fuzzInput(7),
+  fuzzInput(3, true),
+];
+
+interface Side {
+  readonly language: GeneratorLanguage;
+  readonly spec: LanguageSpec;
+  readonly platform: Platform;
+  readonly stage: string;
+  readonly sources: GeneratedSource[];
+}
+
+function clearDir(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function runHost(side: Side, what: string): Map<string, string> {
+  fs.rmSync(path.join(side.stage, 'out'), { recursive: true, force: true });
+  const run = side.spec.buildAndRun(side.stage, side.sources, ROOT, side.platform);
+  if (run.status !== 0 || !/^done\t/m.test(run.stdout)) {
+    throw new Error(`${side.language} host failed while ${what} (exit ${run.status}):\n${run.stdout}\n${run.stderr}`);
+  }
+  // read\t<stem>\t<ok | path of the first differing field>: the host's in-memory comparison
+  const reads = new Map<string, string>();
+  for (const line of run.stdout.split('\n')) {
+    const [channel, stem, verdict] = line.trimEnd().split('\t');
+    if (channel === 'read') reads.set(stem!, verdict ?? 'missing');
+  }
+  return reads;
+}
+
+function writeSeeds(side: Side, plans: readonly SerRecord[], expected: Map<string, RecordValue>): void {
+  for (const plan of plans) {
+    for (const caseName of CASES) {
+      fs.writeFileSync(
+        path.join(side.stage, 'oracle', `${plan.name}.${caseName}.seed`),
+        oracleEncode('dppack', plan, expected.get(`${plan.name}.${caseName}`)!),
+      );
+    }
+  }
+}
+
+function main(): void {
+  // [language ...] [--idl <file>]...: --idl replaces the schema list
+  const argv = process.argv.slice(2);
+  const idls: SchemaInput[] = [];
+  const chosen: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--idl') idls.push(fileInput(path.resolve(argv[++i]!)));
+    else chosen.push(argv[i]!);
+  }
+  const inputs = idls.length > 0 ? idls : INPUTS;
+  const languages = (chosen.length > 0 ? chosen : [...SERIALIZER_LANGUAGES]) as GeneratorLanguage[];
+  if (languages.length < 2) throw new Error('cross check needs at least two languages');
+
+  // pair -> format -> ok
+  const verdict = new Map<string, Map<string, boolean>>();
+  let files = 0;
+  let fields = 0;
+
+  for (const input of inputs) {
+    const schema = input.load();
+    const plans: readonly SerRecord[] = bindSchema(schema);
+    const expected = new Map<string, RecordValue>();
+    for (const plan of plans) {
+      for (const caseName of CASES) expected.set(`${plan.name}.${caseName}`, sampleRecord(plan, plan.name.length, caseName === 'sparse', 0));
+    }
+
+    const sides: Side[] = languages.map((language) => {
+      const spec = loadLanguageSpec(language);
+      const platform = (spec.platforms ? spec.platforms(ROOT) : [hostPlatform()])[0]!;
+      const stage = path.join(ROOT, 'test-output', 'generated', 'serializer-cross', input.label, stageNameOf(language));
+      // A fresh stage: sources left by an earlier run (an output path that has since changed) would compile too.
+      clearDir(stage);
+      const sources = generate(schema, language, {
+        templateRoot: TEMPLATE_ROOT,
+        serializer: true,
+        gateArtifacts: true,
+        cppAllocator: cppAllocatorFromEnv(),
+      });
+      return { language, spec, platform, stage, sources };
+    });
+
+    // 1. every language packs from the same seed values
+    const packed = new Map<string, string>();
+    for (const side of sides) {
+      clearDir(path.join(side.stage, 'oracle'));
+      fs.mkdirSync(path.join(side.stage, 'oracle', 'malformed'), { recursive: true });
+      writeSeeds(side, plans, expected);
+      for (const plan of plans) {
+        for (const caseName of CASES) {
+          for (const format of formatsFor(side.language)) {
+            if (!carries(plan, format)) continue;
+            fs.writeFileSync(
+              path.join(side.stage, 'oracle', `${plan.name}.${caseName}.${format}`),
+              oracleEncode(format, plan, expected.get(`${plan.name}.${caseName}`)!),
+            );
+          }
+        }
+      }
+      runHost(side, 'packing');
+      const keep = path.join(side.stage, 'packed');
+      clearDir(keep);
+      for (const name of fs.readdirSync(path.join(side.stage, 'out'))) {
+        // the packed file itself: <Record>.<case>.<format>, no .back / .stream suffix (the record name may hold dots: ns.Record)
+        const format = name.slice(name.lastIndexOf('.') + 1);
+        if ((SERIALIZER_FORMATS as readonly string[]).includes(format)) fs.copyFileSync(path.join(side.stage, 'out', name), path.join(keep, name));
+      }
+      packed.set(side.language, keep);
+    }
+
+    // 2. every other language unpacks those bytes
+    for (const producer of sides) {
+      for (const consumer of sides) {
+        if (producer === consumer) continue;
+        const pair = `${producer.language} -> ${consumer.language}`;
+        const byFormat = verdict.get(pair) ?? new Map<string, boolean>();
+        verdict.set(pair, byFormat);
+
+        clearDir(path.join(consumer.stage, 'oracle'));
+        fs.mkdirSync(path.join(consumer.stage, 'oracle', 'malformed'), { recursive: true });
+        for (const name of fs.readdirSync(packed.get(producer.language)!)) {
+          fs.copyFileSync(path.join(packed.get(producer.language)!, name), path.join(consumer.stage, 'oracle', name));
+        }
+        writeSeeds(consumer, plans, expected);
+        const reads = runHost(consumer, `unpacking what ${producer.language} packed`);
+
+        for (const plan of plans) {
+          for (const caseName of CASES) {
+            for (const format of formatsFor(consumer.language)) {
+              if (!carries(plan, format)) continue;
+              const stem = `${plan.name}.${caseName}.${format}`;
+              const where = `${input.label}/${pair}/${stem}`;
+              const before = errors.length;
+              // The consumer compared, in memory and field by field, what it unpacked against its own record.
+              const found = reads.get(stem) ?? 'missing';
+              if (found !== 'ok') errors.push(`${where}: unpacked record differs at ${found}`);
+              fields += plan.fields.length;
+              files += 1;
+              byFormat.set(format, (byFormat.get(format) ?? true) && errors.length === before);
+            }
+          }
+        }
+      }
+    }
+    console.log(`[cross] ${input.label}: ${plans.length} records, ${languages.length} languages packed and cross-unpacked`);
+  }
+
+  const formats = formatsFor(languages[0]!);
+  console.log(`[cross] ${'packed by -> unpacked by'.padEnd(26)} | ${formats.map((f) => f.padEnd(9)).join(' | ')}`);
+  for (const [pair, byFormat] of verdict) {
+    console.log(`[cross] ${pair.padEnd(26)} | ${formats.map((f) => (byFormat.get(f) === false ? 'X' : 'O').padEnd(9)).join(' | ')}`);
+  }
+  if (errors.length > 0) {
+    for (const line of errors.slice(0, 60)) console.error(`[cross] FAIL ${line}`);
+    console.error(`[cross] ${errors.length} mismatch(es) across ${fields} field comparisons`);
+    process.exit(1);
+  }
+  console.log(
+    `[cross] ok — ${languages.length} languages, ${verdict.size} directed pairs, ${inputs.length} schemas, ${files} packed files unpacked and compared in memory (${fields} field comparisons)`,
+  );
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(`[cross] FAIL ${String((error as Error)?.stack ?? error)}`);
+  process.exit(1);
+}

@@ -1,0 +1,18 @@
+#ifndef DEUKPACK_DP_GATE_DIFF_HPP
+#define DEUKPACK_DP_GATE_DIFF_HPP
+
+// Gate only: compares two records field by field in memory. Returns the path of the first difference, or an
+// empty string. The bodies are in <record>.diff.cpp, not part of the shipped codec.
+#include <string>
+
+#include "{{codecHeader}}"
+
+namespace {{namespaceName}} {
+
+{{#each records}}
+std::string DpDiff(const {{qualifiedType}}& a, const {{qualifiedType}}& b);
+{{/each}}
+
+}  // namespace {{namespaceName}}
+
+#endif  // DEUKPACK_DP_GATE_DIFF_HPP

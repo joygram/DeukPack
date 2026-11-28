@@ -1,0 +1,99 @@
+// DeukPack python.native: the Rust codec over the caller's pydantic models. Generated: edit the schema, not this file.
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::*;
+use std::collections::HashMap;
+
+mod dp_serializer;
+mod dp_model;
+mod dp_codec;
+mod bridge_rt;
+mod bridge;
+
+use bridge_rt::{err, Ctx};
+
+static CTX: PyOnceLock<Ctx> = PyOnceLock::new();
+
+// classes: {record: model class}, fields: {record: [(python attribute, containers)]}, enums: {enum: {wire: member}}
+#[pyfunction]
+fn init(py: Python<'_>, classes: &Bound<'_, PyDict>, fields: &Bound<'_, PyDict>, enums: &Bound<'_, PyDict>) -> PyResult<()> {
+    let by_class = PyDict::new(py);
+    let mut class_rows = Vec::new();
+    let mut keys = Vec::new();
+    let mut names = Vec::new();
+    let mut shapes = Vec::new();
+    for (k, name) in bridge::RECORDS.iter().enumerate() {
+        // a scalar choice has no class: its python form is the one value it holds
+        if bridge::CHOICE[k] {
+            class_rows.push(py.get_type::<PyAny>().unbind());
+            keys.push(Vec::new());
+            names.push(PyFrozenSet::empty(py)?.unbind());
+            shapes.push(Vec::new());
+            continue;
+        }
+        let cls =classes.get_item(name)?.ok_or_else(|| err(&format!("bound model {name} missing")))?.cast_into::<PyType>()?;
+        by_class.set_item(&cls, k)?;
+        class_rows.push(cls.unbind());
+        let row: Vec<(String, String)> = fields.get_item(name)?.ok_or_else(|| err(&format!("{name}: no field table")))?.extract()?;
+        if row.len() != bridge::FIELDS[k].len() {
+            return Err(err(&format!("{name}: {} python fields for {} schema fields", row.len(), bridge::FIELDS[k].len())));
+        }
+        keys.push(row.iter().map(|(a, _)| PyString::intern(py, a).unbind()).collect());
+        names.push(PyFrozenSet::new(py, row.iter().map(|(a, _)| PyString::intern(py, a)))?.unbind());
+        shapes.push(row.into_iter().map(|(_, s)| s).collect());
+    }
+    let mut enum_rows = Vec::new();
+    let mut enum_wire = Vec::new();
+    for name in bridge::ENUMS {
+        let map = enums.get_item(name)?.ok_or_else(|| err(&format!("bound enum {name} missing")))?.cast_into::<PyDict>()?;
+        let mut row = HashMap::new();
+        let inverse = PyDict::new(py);
+        for (wire, member) in map.iter() {
+            inverse.set_item(&member, &wire)?;
+            row.insert(wire.extract::<i64>()?, member.unbind());
+        }
+        enum_rows.push(row);
+        enum_wire.push(inverse.unbind());
+    }
+    let object = py.import("builtins")?.getattr("object")?;
+    let ctx = Ctx {
+        classes: class_rows, keys, names, shapes, enums: enum_rows, enum_wire,
+        by_class: by_class.unbind(),
+        new_: object.getattr("__new__")?.unbind(),
+        setattr: object.getattr("__setattr__")?.unbind(),
+        k_dict: PyString::intern(py, "__dict__").unbind(),
+        k_set: PyString::intern(py, "__pydantic_fields_set__").unbind(),
+        k_extra: PyString::intern(py, "__pydantic_extra__").unbind(),
+        k_private: PyString::intern(py, "__pydantic_private__").unbind(),
+    };
+    CTX.set(py, ctx).map_err(|_| err("init twice"))?;
+    Ok(())
+}
+
+fn ctx(py: Python<'_>) -> PyResult<&Ctx> {
+    CTX.get(py).ok_or_else(|| err("dp_native: init first"))
+}
+
+// a bound model → bytes in the format
+#[pyfunction]
+fn pack<'py>(py: Python<'py>, record: &Bound<'py, PyAny>, format: &str) -> PyResult<Bound<'py, PyBytes>> {
+    let c = ctx(py)?;
+    let k: usize = c.by_class.bind(py).get_item(record.get_type())?.ok_or_else(|| err("not a bound record"))?.extract()?;
+    Ok(PyBytes::new(py, &bridge::pack_record(c, k, record, format)?))
+}
+
+// bytes in the format → a model of the class
+#[pyfunction]
+fn unpack<'py>(py: Python<'py>, model: &Bound<'py, PyType>, data: &[u8], format: &str) -> PyResult<Bound<'py, PyAny>> {
+    let c = ctx(py)?;
+    let k: usize = c.by_class.bind(py).get_item(model)?.ok_or_else(|| err("not a bound record"))?.extract()?;
+    bridge::unpack_record(py, c, k, data.to_vec(), format)
+}
+
+#[pymodule]
+fn dp_native_ext(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(init, m)?)?;
+    m.add_function(wrap_pyfunction!(pack, m)?)?;
+    m.add_function(wrap_pyfunction!(unpack, m)?)?;
+    Ok(())
+}

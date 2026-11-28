@@ -1,0 +1,68 @@
+from enum import IntEnum
+
+{{#each attributes}}
+# {{this}}
+{{/each}}
+class {{enumName}}(IntEnum):
+{{#each members}}
+    {{memberName}} = {{wireValue}}
+{{/each}}
+
+
+# the default value: the first member the definition declares
+{{#each members}}{{#if @first}}{{../enumName}}_FIRST = {{../enumName}}.{{memberName}}{{/if}}{{/each}}
+
+
+# named after the enum: several enums share one module file
+_{{enumName}}_SCHEMA_TO_MEMBER = {
+{{#each members}}
+    "{{schemaName}}": {{../enumName}}.{{memberName}},
+{{/each}}
+}
+
+_{{enumName}}_MEMBER_TO_SCHEMA = {
+{{#each members}}
+    {{../enumName}}.{{memberName}}: "{{schemaName}}",
+{{/each}}
+}
+
+
+class {{enumName}}ConversionError(Exception):
+    """Raised when a wire value or schema name does not name a declared member."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(f"[{{enumName}}] {message}")
+
+
+def {{enumName}}_to_wire(member: "{{enumName}}") -> int:
+    if not isinstance(member, {{enumName}}):
+        raise {{enumName}}ConversionError(f"unknown member {member!r}")
+    return int(member)
+
+
+def {{enumName}}_from_wire(wire: int) -> "{{enumName}}":
+    try:
+        return {{enumName}}(wire)
+    except ValueError:
+        raise {{enumName}}ConversionError(f"unknown wire value {wire}") from None
+
+
+def {{enumName}}_to_schema_name(member: "{{enumName}}") -> str:
+    name = _{{enumName}}_MEMBER_TO_SCHEMA.get(member)
+    if name is None:
+        raise {{enumName}}ConversionError(f"unknown member {member!r}")
+    return name
+
+
+def {{enumName}}_from_schema_name(name: str) -> "{{enumName}}":
+    member = _{{enumName}}_SCHEMA_TO_MEMBER.get(name)
+    if member is None:
+        raise {{enumName}}ConversionError(f"unknown schema name {name}")
+    return member
+
+
+def {{enumName}}_dump_name(wire: int) -> str:
+    try:
+        return _{{enumName}}_MEMBER_TO_SCHEMA[{{enumName}}(wire)]
+    except (ValueError, KeyError):
+        return f"<unknown enum {wire}>"

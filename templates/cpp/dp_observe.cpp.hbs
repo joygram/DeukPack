@@ -1,0 +1,127 @@
+{{#each includes}}
+{{#if isSystem}}
+#include <{{header}}>
+{{else}}
+#include "{{header}}"
+{{/if}}
+{{/each}}
+
+using namespace {{namespaceName}};
+
+namespace {
+
+std::vector<std::string> details;
+bool schema_observed = true;
+bool shapes_observed = true;
+bool fail_first = true;
+
+template <typename Action>
+bool throws_on(Action&& action) {
+    try {
+        action();
+        return false;
+    } catch (...) {
+        return true;
+    }
+}
+
+{{#each records}}
+void observe_{{recordName}}() {
+    {{qualifiedType}} subject;
+    const auto& schema = {{qualifiedType}}::dp_schema();
+    if (std::string({{qualifiedType}}::kRecordName) != "{{recordName}}" ||
+        schema.size() != static_cast<std::size_t>({{fieldCount}})) {
+        schema_observed = false;
+        details.push_back("schema {{recordName}}: descriptor head mismatch");
+    }
+{{#each fields}}
+    {
+        const auto& field = schema[{{@index}}];
+        if (field.id != {{id}} ||
+            std::string(field.schema_name) != "{{schemaName}}" ||
+            std::string(field.cardinality) != "{{cardinality}}" ||
+            std::string(field.type.schema_kind) != "{{schemaKind}}" ||
+            field.has_default != {{#if hasDefault}}true{{else}}false{{/if}}) {
+            schema_observed = false;
+            details.push_back("schema {{../recordName}}.{{schemaName}}: descriptor mismatch");
+        }
+    }
+{{/each}}
+{{#each fields}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+    if (!(subject.dp_get<{{../id}}>() == {{{../declaredType}}}{ {{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isList}}{{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}{{#if isSet}}{{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}{{#if isMap}}{{#each entries}}{ {{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{/with}} }{{#unless @last}}, {{/unless}}{{/each}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}} })) {
+        shapes_observed = false;
+        details.push_back("shapes {{../../recordName}}.{{../schemaName}}: declared default not observed");
+    }
+{{/with}}
+{{/if}}
+{{#if isOptional}}
+    if (subject.dp_get<{{id}}>().has_value()) {
+        shapes_observed = false;
+        details.push_back("shapes {{../recordName}}.{{schemaName}}: optional field not absent initially");
+    }
+{{/if}}
+{{/each}}
+{{#each fields}}
+    {
+{{#with sample}}
+        {{{../declaredType}}} sample = {{{../declaredType}}}{ {{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isRecord}}{{recordType}}{}{{/if}}{{#if isList}}{{#each values}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isRecord}}{{recordType}}{}{{/if}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}{{#if isSet}}{{#each values}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}{{#if isMap}}{{#each entries}}{ {{#with key}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}true{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isEnum}}{{enumType}}::{{memberName}}{{/if}}{{#if isRecord}}{{recordType}}{}{{/if}}{{/with}} }{{#unless @last}}, {{/unless}}{{/each}}{{/if}} };
+{{/with}}
+        subject.dp_set<{{id}}>(sample);
+        if (!(subject.dp_get<{{id}}>() == sample)) {
+            shapes_observed = false;
+            details.push_back("shapes {{../recordName}}.{{schemaName}}: dp_set/dp_get round trip mismatch");
+        }
+    }
+{{/each}}
+    if (!throws_on([&]() { (void)subject.dp_field(9999); })) {
+        fail_first = false;
+        details.push_back("failFirst {{recordName}}: dp_field unknown field id was accepted");
+    }
+}
+
+{{/each}}
+{{#each enums}}
+void observe_enum_{{enumName}}() {
+    if ({{qualifiedEnum}}FromWire({{firstWireValue}}) != {{qualifiedEnum}}::{{firstMemberName}}) {
+        shapes_observed = false;
+        details.push_back("shapes {{enumName}}: wire to member conversion mismatch");
+    }
+    if ({{qualifiedEnum}}ToSchemaName({{qualifiedEnum}}::{{firstMemberName}}) != "{{firstSchemaName}}") {
+        shapes_observed = false;
+        details.push_back("shapes {{enumName}}: member to schema name mismatch");
+    }
+    if ({{qualifiedEnum}}FromSchemaName("{{firstSchemaName}}") != {{qualifiedEnum}}::{{firstMemberName}}) {
+        shapes_observed = false;
+        details.push_back("shapes {{enumName}}: schema name to member mismatch");
+    }
+    if (!throws_on([]() { (void){{qualifiedEnum}}FromWire({{unknownWireValue}}); })) {
+        fail_first = false;
+        details.push_back("failFirst {{enumName}}: unknown wire value was accepted");
+    }
+    if (!throws_on([]() { (void){{qualifiedEnum}}FromSchemaName("{{unknownSchemaName}}"); })) {
+        fail_first = false;
+        details.push_back("failFirst {{enumName}}: unknown schema name was accepted");
+    }
+}
+
+{{/each}}
+}  // namespace
+
+int main() {
+{{#each records}}
+    observe_{{recordName}}();
+{{/each}}
+{{#each enums}}
+    observe_enum_{{enumName}}();
+{{/each}}
+
+    for (const auto& detail : details) {
+        std::cerr << "[dp-observe] detail " << detail << "\n";
+    }
+    std::cout << "[dp-observe] schemaObserved " << (schema_observed ? "ok" : "fail") << "\n";
+    std::cout << "[dp-observe] shapesObserved " << (shapes_observed ? "ok" : "fail") << "\n";
+    std::cout << "[dp-observe] failFirst " << (fail_first ? "ok" : "fail") << "\n";
+    return schema_observed && shapes_observed && fail_first ? 0 : 1;
+}

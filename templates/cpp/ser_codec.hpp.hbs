@@ -1,0 +1,10 @@
+#ifndef {{guardMacro}}
+#define {{guardMacro}}
+
+// Every IDL file's codec at once, for a caller that wants the whole schema. A caller that needs one IDL file's
+// records includes its <module>.codec.hpp instead and builds its <module>.codec.cpp.
+{{#each records}}
+#include "{{codecFile}}.hpp"
+{{/each}}
+
+#endif  // {{guardMacro}}

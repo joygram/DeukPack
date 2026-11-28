@@ -1,0 +1,65 @@
+// The codec bodies of {{record.recordName}}. Includes only the codecs of the records its fields reach.
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "{{record.codecFile}}.hpp"
+{{#each record.codecIncludes}}
+#include "{{this}}"
+{{/each}}
+
+namespace {{namespaceName}} {
+
+void DpZero({{record.qualifiedType}}& record) {
+    {{{record.resetStatement}}}
+{{{record.zeroBody}}}
+}
+
+void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpWriter& w) {
+    (void)record;
+    w.StructBegin(k{{record.recordName}}DpFields);
+{{{record.writeBody}}}
+    w.StructEnd();
+}
+
+void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r) {
+    (void)record;
+{{{record.seenDeclarations}}}
+    r.StructBegin(k{{record.recordName}}DpFields);
+    for (;;) {
+        const std::int32_t id = r.FieldBegin();
+        if (id == 0) break;
+        switch (id) {
+{{{record.readCases}}}
+            default:
+                r.Skip();
+        }
+        r.FieldEnd();
+    }
+    r.StructEnd();
+{{{record.requiredChecks}}}
+}
+
+std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::string_view format) {
+    {{runtimeNamespace}}::DpOutput out;
+    DpWrite(record, *{{runtimeNamespace}}::DpCreateWriter(format, out));
+    return out.Release();
+}
+
+void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>& data, std::string_view format) {
+    {{runtimeNamespace}}::DpInput input(data.data(), data.size());
+    const auto reader = {{runtimeNamespace}}::DpCreateReader(format, input);
+    DpRead(record, *reader);
+    if (!reader->AtEnd()) {
+        throw {{runtimeNamespace}}::{{errorType}}("trailing bytes after record {{record.recordName}}");
+    }
+}
+
+}  // namespace {{namespaceName}}

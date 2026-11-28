@@ -1,0 +1,48 @@
+#ifndef {{record.codecGuard}}
+#define {{record.codecGuard}}
+
+// The codec of one record: what a caller needs to pack and unpack {{record.recordName}}. The bodies are in
+// {{record.codecFile}}.cpp, built on their own; only the record's own header is included here.
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "{{runtimeHeader}}"
+#include "{{record.recordHeader}}"
+
+namespace {{namespaceName}} {
+
+inline constexpr std::array<{{runtimeNamespace}}::DpFieldEntry, {{record.fieldCount}}> k{{record.recordName}}DpFields = {
+{{#each record.fields}}
+    {{../runtimeNamespace}}::DpFieldEntry{ {{id}}, "{{schemaName}}" },
+{{/each}}
+};
+
+inline constexpr bool k{{record.recordName}}DpFlat = {{#if record.flat}}true{{else}}false{{/if}};
+inline constexpr bool k{{record.recordName}}DpProto = {{#if record.proto}}true{{else}}false{{/if}};
+
+// Resets the record to one whose required fields hold their zero values.
+void DpZero({{record.qualifiedType}}& record);
+
+// One body for every format: the writer / reader of the chosen format sits behind the abstract interface
+// (DpCreateWriter / DpCreateReader), compiled once in the runtime source.
+void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpWriter& w);
+void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r);
+
+// The format is picked once per call.
+std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::string_view format);
+void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>& data, std::string_view format);
+
+}  // namespace {{namespaceName}}
+
+// What the runtime field helpers call for a field holding this record.
+template <>
+struct {{runtimeNamespace}}::DpCodec<{{record.qualifiedType}}> {
+    static void Write(const {{record.qualifiedType}}& record, DpWriter& w) { ::{{namespaceName}}::DpWrite(record, w); }
+    static void Read({{record.qualifiedType}}& record, DpReader& r) { ::{{namespaceName}}::DpRead(record, r); }
+    static void Zero({{record.qualifiedType}}& record) { ::{{namespaceName}}::DpZero(record); }
+};
+
+#endif  // {{record.codecGuard}}

@@ -1,0 +1,124 @@
+# DeukPack codecs of one IDL file: one helper call per field. Generated: edit the schema, not this file.
+from .{{runtimeModule}} import (
+    DpFieldTable, {{errorType}},
+    dp_bool, dp_i8, dp_u8, dp_i16, dp_u16, dp_i32, dp_u32, dp_i64, dp_u64, dp_f32, dp_f64, dp_string, dp_binary,
+    dp_enum, dp_record, dp_choice, dp_list_of, dp_set_of, dp_map_of,
+    dp_write_required, dp_write_optional, dp_write_implicit, dp_read, dp_missing, dp_missing_self, dp_absent,
+    dp_pack, dp_unpack, dp_blank, dp_bound, dp_bound_enum, dp_bound_shape, DP_UNSET,
+)
+{{#each imports}}
+from {{module}} import {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+{{/each}}
+{{#if bound}}
+# records and enums are the caller's own pydantic models (deukpack.json python.models)
+{{#each bound.modules}}
+import {{this}} as _dp_models{{@index}}
+{{/each}}
+_DP_MODELS = ({{#each bound.modules}}_dp_models{{@index}}, {{/each}})
+{{#each bound.records}}
+{{this}} = dp_bound(_DP_MODELS, '{{this}}')
+{{/each}}
+{{#each bound.enums}}
+{{name}}_from_wire, {{name}}_to_wire = dp_bound_enum(dp_bound(_DP_MODELS, '{{name}}'), ({{#each pairs}}('{{name}}', {{wire}}), {{/each}}))
+{{/each}}
+{{/if}}
+{{#each codecModules}}
+from . import {{this}} as _{{this}}
+{{/each}}
+
+{{#each choices}}
+
+_{{recordName}}_FIELDS = DpFieldTable((
+{{#each fields}}
+    ({{id}}, '{{schemaName}}'),
+{{/each}}
+))
+
+
+class {{recordName}}Choice:
+    # {{canonicalName}} bound to the one value it holds: the member of that value's type is the one written
+    fields = _{{recordName}}_FIELDS
+
+    @staticmethod
+    def write(value, w) -> None:
+        w.struct_begin(_{{recordName}}_FIELDS)
+{{{writeBody}}}
+        else:
+            raise {{../errorType}}("{{canonicalName}}: no member holds " + type(value).__name__)
+        w.struct_end()
+
+    @staticmethod
+    def read(r):
+        r.struct_begin(_{{recordName}}_FIELDS)
+        value = None
+        while True:
+            field_id = r.field_begin()
+            if field_id == 0:
+                break
+            match field_id:
+{{{readCases}}}
+                case _:
+                    r.skip()
+            r.field_end()
+        r.struct_end()
+        return value
+
+{{/each}}
+{{#each records}}
+
+_{{recordName}}_FIELDS = DpFieldTable((
+{{#each fields}}
+    ({{id}}, '{{schemaName}}'),
+{{/each}}
+))
+{{{codecConsts}}}
+
+
+class {{recordName}}Codec:
+    fields = _{{recordName}}_FIELDS
+    flat = {{#if flat}}True{{else}}False{{/if}}
+    proto = {{#if proto}}True{{else}}False{{/if}}
+
+    @staticmethod
+    def zero() -> {{recordName}}:
+        # a record whose required fields hold their zero values
+        record = dp_blank({{recordName}})
+        held = record.__dict__
+        marked = record.__pydantic_fields_set__
+{{{zeroBody}}}
+        return record
+
+    @staticmethod
+    def write(record: {{recordName}}, w) -> None:
+        w.struct_begin(_{{recordName}}_FIELDS)
+{{{writeBody}}}
+        w.struct_end()
+
+    @staticmethod
+    def read(record: {{recordName}}, r) -> {{recordName}}:
+        r.struct_begin(_{{recordName}}_FIELDS)
+        held = record.__dict__
+        marked = record.__pydantic_fields_set__
+{{{seenDeclarations}}}
+        while True:
+            field_id = r.field_begin()
+            if field_id == 0:
+                break
+            match field_id:
+{{{readCases}}}
+                case _:
+                    r.skip()
+            r.field_end()
+        r.struct_end()
+{{{requiredChecks}}}
+        return record
+
+    @staticmethod
+    def pack(record: {{recordName}}, format_name: str) -> bytes:
+        return dp_pack({{recordName}}Codec, record, format_name)
+
+    @staticmethod
+    def unpack(data: bytes, format_name: str) -> {{recordName}}:
+        return dp_unpack({{recordName}}Codec, {{recordName}}, data, format_name, '{{canonicalName}}')
+
+{{/each}}

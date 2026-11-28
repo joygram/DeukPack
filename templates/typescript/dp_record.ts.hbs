@@ -1,0 +1,88 @@
+{{#each imports}}
+import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
+{{/each}}
+import { DpTypeError, dpF, dpT, dpExpect, dpDumpAny, dpDumpEnum, dpCloneAny } from './dp_shared';
+import type { DpRecordSchemaDescriptor, DpDumpValue } from './dp_shared';
+
+{{#each attributes}}
+// {{this}}
+{{/each}}
+export class {{recordName}} {
+  static readonly dpSchema: DpRecordSchemaDescriptor = {
+    recordName: '{{recordName}}',
+    qualifiedName: '{{qualifiedName}}',
+    declarationKind: '{{declarationKind}}',
+    fields: [
+{{#each fields}}
+      dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+{{/each}}
+    ],
+  };
+
+{{#each fields}}
+{{#each attributes}}
+  // {{this}}
+{{/each}}
+{{#if hasDefault}}
+{{#with defaultValue}}
+  {{../memberName}}: {{{../declaredType}}} = {{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}[{{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}}]{{/if}}{{#if isSet}}new Set([{{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}}]){{/if}}{{#if isMap}}new Map([{{#each entries}}[{{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isBigint}}{{decimal}}n{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}Uint8Array.from(atob({{{quoted}}}), (c) => c.charCodeAt(0)){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}], {{/each}}]){{/if}}{{#if isRecord}}{{{literal}}}{{/if}};
+{{/with}}
+{{else}}
+{{#if isCollection}}
+  {{memberName}}: {{{declaredType}}} = {{#if isList}}[]{{/if}}{{#if isSet}}new Set(){{/if}}{{#if isMap}}new Map(){{/if}};
+{{else}}
+  {{memberName}}!: {{{declaredType}}};
+{{/if}}
+{{/if}}
+{{/each}}
+
+  dpSchema(): DpRecordSchemaDescriptor {
+    return {{recordName}}.dpSchema;
+  }
+
+  dpGet(fieldId: number): unknown {
+    switch (fieldId) {
+{{#each fields}}
+      case {{id}}: return this.{{memberName}};
+{{/each}}
+      default:
+        throw new DpTypeError('{{recordName}}', `dpGet: unknown field id ${fieldId}`);
+    }
+  }
+
+  dpSet(fieldId: number, value: unknown): void {
+    switch (fieldId) {
+{{#each fields}}
+      case {{id}}: this.{{memberName}} = dpExpect<{{{declaredType}}}>('{{schemaKind}}', '{{schemaKind}}', value, '{{@root.recordName}}', {{id}}, '{{schemaName}}'); return;
+{{/each}}
+      default:
+        throw new DpTypeError('{{recordName}}', `dpSet: unknown field id ${fieldId}`);
+    }
+  }
+
+  dpDump(seen?: Set<object>): Record<string, DpDumpValue> {
+    const visited = seen ?? new Set<object>();
+    if (visited.has(this)) {
+      return { '<cycle>': '{{recordName}}' };
+    }
+    visited.add(this);
+    const out: Record<string, DpDumpValue> = {};
+    try {
+{{#each fields}}
+      out['{{schemaName}}'] = {{#if enumType}}dpDumpEnum(this.{{memberName}}, {{enumType}}DumpName){{else}}dpDumpAny(this.{{memberName}}, visited){{/if}};
+{{/each}}
+    } catch (error) {
+      out['<dump error>'] = String(error);
+    }
+    visited.delete(this);
+    return out;
+  }
+
+  dpClone(): {{recordName}} {
+    const copy = new {{recordName}}();
+{{#each fields}}
+    copy.{{memberName}} = dpCloneAny(this.{{memberName}}) as {{{declaredType}}};
+{{/each}}
+    return copy;
+  }
+}

@@ -1,0 +1,21 @@
+using System;
+using System.Collections.Generic;
+
+// Gate only: field-by-field comparison of two records in memory. Not part of the shipped codec.
+{{#each records}}
+namespace {{namespaceName}}
+{
+using {{../namespaceName}};
+
+public static partial class {{recordName}}Codec
+{
+    // Returns the path of the first difference, or null.
+    public static string? Diff({{recordName}} a, {{recordName}} b)
+    {
+{{{diffBody}}}
+        return null;
+    }
+}
+}
+
+{{/each}}
