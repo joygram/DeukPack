@@ -247,7 +247,7 @@ export function formatsFor(_language: string): readonly SerializerFormat[] {
 export type SerializerFormat = (typeof SERIALIZER_FORMATS)[number];
 
 export interface SerializerGeneratedFile {
-  readonly artifact: 'ser-runtime' | 'ser-file' | 'ser-codec' | 'ser-gate-host';
+  readonly artifact: 'ser-runtime' | 'ser-file' | 'ser-codec' | 'ser-gate-host' | 'ser-bench-host';
   readonly path: string;
   readonly content: string;
 }

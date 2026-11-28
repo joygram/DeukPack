@@ -136,6 +136,7 @@ public static class Program
                 + row.packBytes.ToString(invariant) + "\t" + row.unpackBytes.ToString(invariant) + "\n");
         }
 
+        log.Write("tool\tBenchmarkDotNet " + typeof(BenchmarkRunner).Assembly.GetName().Version + "\t.NET " + Environment.Version + "\n");
         log.Write("done\t0\n");
         log.Flush();
         return 0;

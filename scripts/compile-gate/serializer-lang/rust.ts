@@ -61,7 +61,13 @@ export const spec: LanguageSpec = {
     const build = runWith(cargo, ['build', '--release', '--quiet', '--manifest-path', manifestPath], root, env);
     if (build.status !== 0) return failed('cargo build', build);
     const binary = path.join(target, 'release', process.platform === 'win32' ? `${bin}.exe` : bin);
-    return run(binary, [stage], root);
+    const result = run(binary, [stage], root);
+    if (!bench || result.status !== 0) return result;
+    // the resolved criterion (Cargo.lock) and the compiler, reported like the other benchmark hosts
+    const lock = fs.readFileSync(path.join(crate, 'Cargo.lock'), 'utf8');
+    const criterion = /name = "criterion"\r?\nversion = "([^"]+)"/.exec(lock)?.[1] ?? 'unknown';
+    const rustc = runWith(process.platform === 'win32' ? 'rustc.exe' : 'rustc', ['--version'], root, process.env).stdout.trim();
+    return { ...result, stdout: `${result.stdout}tool\tcriterion ${criterion}\t${rustc}\n` };
   },
   platforms(root) {
     // linux on the build agent when one is configured (DEUKPACK_LINUX_AGENT)

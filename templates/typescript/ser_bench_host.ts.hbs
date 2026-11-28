@@ -81,6 +81,11 @@ async function main(): Promise<void> {
 {{#each records}}
   await benchRecord(stage, '{{canonicalName}}', {{recordName}}Codec, () => new {{recordName}}(), budgetMs);
 {{/each}}
+  // tinybench exports no ./package.json: its manifest sits above the resolved entry
+  let dir = path.dirname(require.resolve('tinybench'));
+  while (!fs.existsSync(path.join(dir, 'package.json'))) dir = path.dirname(dir);
+  const tinybench = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version: string };
+  console.log(`tool\ttinybench ${tinybench.version}\tNode.js ${process.version}`);
   console.log('done\t0');
 }
 

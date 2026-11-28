@@ -163,6 +163,13 @@ int main(int argc, char** argv) {
             std::printf("bench\t%s\t%s\t%zu\t%.0f\t%.0f\t%zu\t%zu\n", entry.record.c_str(), entry.format.c_str(), entry.bytes,
                         entry.pack_rate, entry.unpack_rate, entry.pack_bytes, entry.unpack_bytes);
         }
+#if defined(_MSC_FULL_VER)
+        std::printf("tool\tGoogle Benchmark %s\tMSVC %d\n", GOOGLE_BENCHMARK_VERSION, _MSC_FULL_VER);
+#elif defined(__clang__)
+        std::printf("tool\tGoogle Benchmark %s\tclang %s\n", GOOGLE_BENCHMARK_VERSION, __clang_version__);
+#else
+        std::printf("tool\tGoogle Benchmark %s\tg++ %s\n", GOOGLE_BENCHMARK_VERSION, __VERSION__);
+#endif
         std::printf("done\t0\n");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "ser_bench_host failed: %s\n", error.what());

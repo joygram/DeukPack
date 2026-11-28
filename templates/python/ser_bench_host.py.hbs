@@ -75,6 +75,8 @@ def main():
     bench_record(runner, args.stage, '{{canonicalName}}', {{recordName}}Codec, {{recordName}})
 {{/each}}
     if not args.worker:
+        import platform
+        emit('tool\tpyperf %s\tCPython %s' % (pyperf.__version__, platform.python_version()))
         emit('done\t0')
 
 

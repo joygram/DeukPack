@@ -43,29 +43,38 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 한 기기 한 실행. `npm run bench -- --write-doc` 가 씀.
 
 <!-- bench:begin -->
-언어별 표준 벤치마크 도구로 측정: TS, JS = tinybench / Python = pyperf / C++ = Google Benchmark / C# = BenchmarkDotNet / Rust = criterion.
+**측정 도구**: 언어별 표준 벤치마크 도구, 이 실행이 쓴 버전
+
+| language | harness | runtime | memory |
+|---|---|---|---|
+| typescript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | heapUsed growth after gc |
+| javascript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | heapUsed growth after gc |
+| python | [pyperf 2.11.0](https://github.com/psf/pyperf) | CPython 3.14.5 | tracemalloc peak |
+| cpp | [Google Benchmark 1.9.1](https://github.com/google/benchmark) | MSVC 195136260 | operator new counter |
+| csharp | [BenchmarkDotNet 0.15.8.0](https://github.com/dotnet/BenchmarkDotNet) | .NET 11.0.0 | MemoryDiagnoser |
+| rust | [criterion 0.5.1](https://github.com/bheisler/criterion.rs) | rustc 1.96.0 (ac68faa20 2026-05-25) | GlobalAlloc counter |
 
 **1. 속도**: dppack 초당 횟수, pack / unpack. 클수록 빠름
 
 | dppack, ops/s (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 2.38M / 6.51M | 526K / 809K | 164K / 238K | 16K / 27K |
-| javascript | 2.65M / 11.3M | 724K / 1.33M | 190K / 311K | 21K / 37K |
-| python | 614K / 379K | 104K / 65K | 26K / 17K | 5K / 2K |
-| cpp | 16.8M / 20.2M | 7.48M / 4.05M | 2.58M / 444K | 375K / 120K |
-| csharp | 23.8M / 20.0M | 5.02M / 3.11M | 1.19M / 658K | 156K / 74K |
-| rust | 7.40M / 12.7M | 2.91M / 2.46M | 1.42M / 524K | 275K / 73K |
+| typescript | 2.36M / 6.07M | 540K / 775K | 154K / 236K | 16K / 26K |
+| javascript | 2.81M / 11.5M | 697K / 1.30M | 183K / 301K | 19K / 38K |
+| python | 604K / 374K | 103K / 65K | 26K / 17K | 4K / 2K |
+| cpp | 16.4M / 20.1M | 7.15M / 2.53M | 2.46M / 462K | 357K / 133K |
+| csharp | 24.4M / 18.2M | 4.77M / 2.77M | 1.19M / 623K | 167K / 76K |
+| rust | 7.49M / 12.8M | 2.89M / 2.52M | 1.39M / 530K | 274K / 73K |
 
 **2. 다른 포맷 대비 배수**: ×N = dppack 이 N배 빠름 (record 기하평균). ×1 미만 = 느림
 
 | dppack speed vs (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×2.2 / ×2.6 | ×1.0 / ×1.0 | ×1.3 / ×1.7 | ×4.7 / ×6.0 |
-| javascript | ×2.7 / ×3.6 | ×1.1 / ×1.0 | ×1.4 / ×2.0 | ×5.5 / ×8.0 |
-| python | ×1.7 / ×1.8 | ×1.2 / ×1.2 | ×1.4 / ×1.2 | ×2.4 / ×6.3 |
-| cpp | ×1.5 / ×1.5 | ×1.3 / ×1.0 | ×1.4 / ×1.1 | ×3.3 / ×4.8 |
-| csharp | ×1.5 / ×1.4 | ×1.3 / ×1.0 | ×1.3 / ×1.1 | ×4.0 / ×6.6 |
-| rust | ×1.7 / ×1.3 | ×1.0 / ×1.0 | ×1.1 / ×1.1 | ×3.5 / ×6.9 |
+| typescript | ×2.3 / ×2.5 | ×1.0 / ×1.0 | ×1.3 / ×1.6 | ×4.8 / ×5.7 |
+| javascript | ×2.7 / ×3.8 | ×1.0 / ×1.0 | ×1.3 / ×2.0 | ×5.4 / ×8.2 |
+| python | ×1.7 / ×1.9 | ×1.2 / ×1.2 | ×1.4 / ×1.2 | ×2.4 / ×6.4 |
+| cpp | ×1.5 / ×1.4 | ×1.2 / ×1.0 | ×1.3 / ×1.1 | ×3.2 / ×4.7 |
+| csharp | ×1.5 / ×1.3 | ×1.2 / ×1.0 | ×1.3 / ×1.1 | ×4.0 / ×6.1 |
+| rust | ×1.7 / ×1.4 | ×1.0 / ×1.0 | ×1.2 / ×1.1 | ×3.4 / ×6.2 |
 
 **3. 인코딩 크기**: record 하나의 바이트. 작을수록 네트워크, 디스크 절약
 
@@ -80,8 +89,8 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 
 | dppack heap bytes per call (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 715 / 318 | 1K / 1K | 12K / 11K | 47K / 66K |
-| javascript | 715 / 316 | 1K / 2K | 12K / 11K | 43K / 67K |
+| typescript | 715 / 334 | 1K / 1K | 12K / 12K | 41K / 66K |
+| javascript | 810 / 316 | 1K / 2K | 12K / 11K | 41K / 66K |
 | python | 767 / 1K | 702 / 4K | 1K / 8K | 7K / 105K |
 | cpp | 41 / 32 | 154 / 37 | 620 / 2K | 6K / 13K |
 | csharp | 400 / 104 | 512 / 312 | 3K / 4K | 12K / 23K |
@@ -89,8 +98,8 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 
 | dppack uses N× less memory than (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×3.1 / ×5.4 | ×1.0 / ×1.0 | ×1.4 / ×1.8 | ×2.0 / ×3.7 |
-| javascript | ×3.2 / ×5.2 | ×1.0 / ×1.0 | ×1.5 / ×1.8 | ×5.1 / ×3.5 |
+| typescript | ×3.2 / ×5.2 | ×1.1 / ×1.0 | ×1.4 / ×1.7 | ×5.1 / ×3.7 |
+| javascript | ×3.1 / ×5.2 | ×1.0 / ×1.0 | ×1.4 / ×1.8 | ×1.8 / ×3.5 |
 | python | ×0.9 / ×1.0 | ×1.1 / ×1.0 | ×0.9 / ×1.0 | ×1.6 / ×1.2 |
 | cpp | ×8.3 / ×39 | ×1.3 / ×1.0 | ×2.2 / ×3.1 | ×7.4 / ×11 |
 | csharp | ×1.2 / ×1.6 | ×1.2 / ×1.0 | ×0.9 / ×1.2 | ×6.4 / ×5.4 |

@@ -33,8 +33,40 @@ function arg(name: string, fallback: string): string {
   return index >= 0 && process.argv[index + 1] ? process.argv[index + 1]! : fallback;
 }
 
-// each language's host times with its ecosystem's benchmark harness (templates/*/ser_bench_host.*)
-const BENCH_TOOLS = 'TS, JS = tinybench / Python = pyperf / C++ = Google Benchmark / C# = BenchmarkDotNet / Rust = criterion';
+// each language's host times with its ecosystem's benchmark harness (templates/*/ser_bench_host.*) and reports
+// the harness and runtime it ran on: `tool\t<harness version>\t<runtime>`
+const TOOL_LINKS: Record<string, string> = {
+  tinybench: 'https://github.com/tinylibs/tinybench',
+  pyperf: 'https://github.com/psf/pyperf',
+  'Google Benchmark': 'https://github.com/google/benchmark',
+  BenchmarkDotNet: 'https://github.com/dotnet/BenchmarkDotNet',
+  criterion: 'https://github.com/bheisler/criterion.rs',
+};
+const MEMORY_METHOD: Record<string, string> = {
+  typescript: 'heapUsed growth after gc',
+  javascript: 'heapUsed growth after gc',
+  python: 'tracemalloc peak',
+  cpp: 'operator new counter',
+  csharp: 'MemoryDiagnoser',
+  rust: 'GlobalAlloc counter',
+};
+interface Tool {
+  language: string;
+  harness: string;
+  runtime: string;
+}
+
+function toolTable(tools: readonly Tool[]): string[] {
+  return [
+    '| language | harness | runtime | memory |',
+    '|---|---|---|---|',
+    ...tools.map((tool) => {
+      const name = Object.keys(TOOL_LINKS).find((key) => tool.harness.startsWith(key));
+      const harness = name ? `[${tool.harness}](${TOOL_LINKS[name]})` : tool.harness;
+      return `| ${tool.language} | ${harness} | ${tool.runtime} | ${MEMORY_METHOD[tool.language] ?? ''} |`;
+    }),
+  ];
+}
 
 const fmt = (n: number): string => Math.round(n).toLocaleString('en-US');
 // README 표 = 줄임 표기 (12.1M, 358K)
@@ -107,17 +139,18 @@ function allocTable(rows: readonly Row[], records: readonly string[], names: rea
 }
 
 // README 성능 표: 줄 = 언어, 칸 = record, 값 = dppack pack / unpack 초당 횟수 (그 실행 값 그대로)
-function writeReadmeSummary(rows: readonly Row[], languages: readonly string[], records: readonly string[]): void {
+function writeReadmeSummary(rows: readonly Row[], languages: readonly string[], records: readonly string[], tools: readonly Tool[]): void {
   const names = records.map((record) => record.split('.').pop()!);
+  const tooling = toolTable(tools).join('\n');
   const caption = {
     'README.md': [
-      `Measured with each language's standard harness: ${BENCH_TOOLS}.\n\n**1. Speed**: dppack operations per second, pack / unpack. Higher = faster`,
+      `**Tools**: each language's standard benchmark harness, the version this run used\n\n${tooling}\n\n**1. Speed**: dppack operations per second, pack / unpack. Higher = faster`,
       '**2. dppack vs other formats**: ×N = dppack is N times as fast (geometric mean over records). Below ×1 = slower',
       '**3. Encoded size**: bytes per record. Smaller = less network and disk',
       '**4. Memory**: heap bytes per call, pack / unpack, and how many times less than other formats. Smaller = less GC. Python = peak held during the call, others = total allocated',
     ],
     'README.ko.md': [
-      `언어별 표준 벤치마크 도구로 측정: ${BENCH_TOOLS}.\n\n**1. 속도**: dppack 초당 횟수, pack / unpack. 클수록 빠름`,
+      `**측정 도구**: 언어별 표준 벤치마크 도구, 이 실행이 쓴 버전\n\n${tooling}\n\n**1. 속도**: dppack 초당 횟수, pack / unpack. 클수록 빠름`,
       '**2. 다른 포맷 대비 배수**: ×N = dppack 이 N배 빠름 (record 기하평균). ×1 미만 = 느림',
       '**3. 인코딩 크기**: record 하나의 바이트. 작을수록 네트워크, 디스크 절약',
       '**4. 메모리**: 호출당 힙 바이트 pack / unpack, 다른 포맷보다 몇 배 덜 쓰는지. 작을수록 GC 부담 적음. Python = 호출 중 최대 점유, 나머지 = 총 할당',
@@ -156,10 +189,10 @@ function main(): void {
   // --summary-only <result.json>: 다시 재지 않고 그 실행 결과로 README 표만 씀
   const summaryOnly = arg('--summary-only', '');
   if (summaryOnly) {
-    const saved = JSON.parse(fs.readFileSync(path.resolve(summaryOnly), 'utf8')) as { rows: Row[] };
+    const saved = JSON.parse(fs.readFileSync(path.resolve(summaryOnly), 'utf8')) as { rows: Row[]; tools?: Tool[] };
     const languages = [...new Set(saved.rows.map((row) => row.language))];
     const records = [...new Set(saved.rows.map((row) => row.record))];
-    writeReadmeSummary(saved.rows, languages, records);
+    writeReadmeSummary(saved.rows, languages, records, saved.tools ?? []);
     return;
   }
   const idl = path.resolve(arg('--idl', path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')));
@@ -183,6 +216,7 @@ function main(): void {
   );
   const fromData = new Set(dataFile ? plans.filter((plan) => dataCases(plan).length > 0).map((plan) => plan.name) : []);
   const rows: Row[] = [];
+  const tools: Tool[] = [];
   const toolchains: string[] = [];
 
   for (const language of languages) {
@@ -209,12 +243,17 @@ function main(): void {
     toolchains.push(`${stageNameOf(language)} on ${platform.name}`);
     for (const line of run.stdout.split('\n')) {
       const [channel, record, format, bytes, pack, unpack, packAlloc, unpackAlloc] = line.trim().split('\t');
+      if (channel === 'tool') {
+        tools.push({ language, harness: record!, runtime: format! });
+        continue;
+      }
       if (channel !== 'bench') continue;
       rows.push({
         language, record: record!, format: format!, bytes: Number(bytes), packPerSec: Number(pack), unpackPerSec: Number(unpack),
         ...(packAlloc !== undefined ? { packAlloc: Number(packAlloc), unpackAlloc: Number(unpackAlloc) } : {}),
       });
     }
+    if (!tools.some((tool) => tool.language === language)) throw new Error(`${language} bench host reported no tool line`);
     console.log(`[bench] ${language}: ${rows.filter((row) => row.language === language).length} measurements`);
   }
 
@@ -230,9 +269,12 @@ function main(): void {
     `- 기기: ${machine}`,
     `- 실행: ${toolchains.join(', ')}`,
     `- 방법: 값 = 초당 횟수 = 1 / 중앙 지연. 측정 시간 기준 ${budgetMs}ms. pack = 객체 → 바이트, unpack = 바이트 → 새 객체`,
-    `- 측정 도구: ${BENCH_TOOLS}`,
     '- 언어 사이 비교는 같은 기기에서만 뜻이 있음. 다른 기기 수치와 섞지 않음',
     '- C++ = Release 빌드, C# = Release 빌드',
+    '',
+    '## 측정 도구',
+    '',
+    ...toolTable(tools),
     '',
   ];
   // with --data: only the records the data fills (the tables), each timed on its largest real row
@@ -253,13 +295,13 @@ function main(): void {
 
   // the cpp pmr mode keeps its own result beside the std one
   const resultFile = path.join(ROOT, 'test-output', 'bench', label, cppAllocatorFromEnv() === 'std' ? 'result.json' : `result-${cppAllocatorFromEnv()}.json`);
-  fs.writeFileSync(resultFile, JSON.stringify({ idl: idlRel, machine, toolchains, budgetMs, rows }, null, 2));
+  fs.writeFileSync(resultFile, JSON.stringify({ idl: idlRel, machine, toolchains, tools, budgetMs, rows }, null, 2));
   console.log(`[bench] result: ${path.relative(ROOT, resultFile).replace(/\\/g, '/')}`);
   if (process.argv.includes('--write-doc')) {
     fs.writeFileSync(DOC, `${doc.join('\n')}\n`, 'utf8');
     console.log(`[bench] wrote ${path.relative(ROOT, DOC).replace(/\\/g, '/')}`);
     const shown = fromData.size > 0 ? plans.filter((entry) => fromData.has(entry.name)) : plans;
-    writeReadmeSummary(rows, languages, shown.map((plan) => plan.name));
+    writeReadmeSummary(rows, languages, shown.map((plan) => plan.name), tools);
   }
 }
 

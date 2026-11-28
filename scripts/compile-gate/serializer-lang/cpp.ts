@@ -97,6 +97,7 @@ export const spec: LanguageSpec = {
             'FetchContent_MakeAvailable(googlebenchmark)',
             `add_executable(${BENCH_HOST} ${BENCH_HOST}.cpp ${codecSources.join(' ')})`,
             `target_link_libraries(${BENCH_HOST} benchmark::benchmark)`,
+            `target_compile_definitions(${BENCH_HOST} PRIVATE GOOGLE_BENCHMARK_VERSION="${GOOGLE_BENCHMARK}")`,
           ]
           : [`add_executable(${HOST} ${HOST}.cpp ${codecSources.join(' ')})`]),
       ].join('\n'),
