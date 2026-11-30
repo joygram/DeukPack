@@ -12,7 +12,7 @@
 <p align="center">protobuf 호환보다 <b>최대 21배</b> 빠름 | JSON 보다 <b>최대 37배</b> 빠름 | 6언어 × 6포맷 교차 검증 | 런타임 의존 0</p>
 
 
-[![DeukPack 스킬의 타입·코덱 생성, 스키마 입력, 포맷 호환성과 dppack 성능](https://raw.githubusercontent.com/joygram/deuklab/74606cdc32ef160da72fc7fed9e36babc1ff1320/docs/assets/deukpack-readme-ko.png)](https://deuklab.com/deukpack/)
+[![DeukPack 스킬의 타입·코덱 생성, 스키마 입력, 포맷 호환성과 dppack 성능](https://raw.githubusercontent.com/joygram/deuklab/63da22786e9c169040f599db7823a2418db3a72a/docs/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
 
 ## AI 시대에 왜 득팩인가
 
