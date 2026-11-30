@@ -12,6 +12,9 @@ However many languages, whoever writes the code: one set of bytes.</p>
 <p align="center">Up to <b>21× faster</b> than protobuf-compatible | up to <b>37× faster</b> than JSON<br>
 6 languages × 6 formats cross-checked | zero runtime dependencies</p>
 
+
+[![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://raw.githubusercontent.com/joygram/deuklab/74606cdc32ef160da72fc7fed9e36babc1ff1320/docs/assets/deukpack-readme-en.png)](https://deuklab.com/deukpack/)
+
 ## Why DeukPack in the AI era
 
 - The more code AI writes, the more drift piles up at language and service boundaries
