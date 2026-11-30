@@ -92,6 +92,15 @@ export const {{recordName}}Codec = {
   unpack: (data: Uint8Array, format: DpFormatName): {{recordName}} => (format === 'dppack'
     ? dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}')
     : dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}')),
+
+  // the plain object of the json shape (what JSON.parse gives for the json format), with no text between
+  toPlain: (record: {{recordName}}): unknown => dpRuntime.dpToPlain({{recordName}}Codec, record),
+  fromPlain: (plain: unknown): {{recordName}} => dpRuntime.dpFromPlain({{recordName}}Codec, () => new {{recordName}}(), plain),
+  // dppack bytes <-> that plain object: for code that holds JSON-shaped objects
+  packPlain: (plain: unknown): Uint8Array =>
+    dpxPack({{recordName}}_dpw, dpRuntime.dpFromPlain({{recordName}}Codec, () => new {{recordName}}(), plain)),
+  unpackPlain: (data: Uint8Array): unknown =>
+    dpRuntime.dpToPlain({{recordName}}Codec, dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}')),
 };
 
 {{/each}}

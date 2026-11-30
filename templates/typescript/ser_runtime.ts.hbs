@@ -2099,6 +2099,328 @@ export class DpJsonReader implements DpReader {
   }
 }
 
+// ── plain objects (the json shape with no text between) ─────────────────
+// What JSON.parse gives for the json format, and what JSON.stringify takes: an enum is its member text, a
+// 64-bit integer a number, binary base64, a record an object keyed by schema names. A codec that writes into
+// DpObjectWriter builds that object; one that reads from DpObjectReader walks it. With these a record goes
+// dppack <-> plain object, so code that holds JSON-shaped objects sends and receives dppack.
+
+interface ObjectWriteFrame {
+  kind: number;
+  into: Record<string, unknown> | unknown[];
+  key: string | undefined;
+}
+
+export class DpObjectWriter implements DpWriter {
+  root: unknown = undefined;
+  private readonly frames: ObjectWriteFrame[] = [];
+  readonly enumText = (text: string): void => this.put(text);
+
+  private put(value: unknown): void {
+    const top = this.frames[this.frames.length - 1];
+    if (!top) {
+      this.root = value;
+    } else if (top.kind === JSON_ARRAY) {
+      (top.into as unknown[]).push(value);
+    } else if (top.kind === JSON_MAP && top.key === undefined) {
+      top.key = String(value);
+    } else {
+      (top.into as Record<string, unknown>)[top.key!] = value;
+      top.key = undefined;
+    }
+  }
+
+  private open(kind: number, into: Record<string, unknown> | unknown[]): void {
+    const top = this.frames[this.frames.length - 1];
+    if (top && top.kind === JSON_MAP && top.key === undefined) fail('a map key must be a scalar');
+    this.put(into);
+    this.frames.push({ kind, into, key: undefined });
+    checkDepth(this.frames.length);
+  }
+
+  structBegin(_fields: DpFieldTable): void {
+    this.open(JSON_OBJECT, {});
+  }
+
+  structEnd(): void {
+    this.frames.pop();
+  }
+
+  fieldBegin(_id: number, name: string, _type: number): void {
+    this.frames[this.frames.length - 1]!.key = name;
+  }
+
+  fieldEnd(): void {}
+
+  bool(value: boolean): void {
+    this.put(value);
+  }
+
+  i8(value: number): void {
+    this.put(value);
+  }
+
+  u8(value: number): void {
+    this.put(value);
+  }
+
+  i16(value: number): void {
+    this.put(value);
+  }
+
+  u16(value: number): void {
+    this.put(value);
+  }
+
+  i32(value: number): void {
+    this.put(value);
+  }
+
+  u32(value: number): void {
+    this.put(value);
+  }
+
+  i64(value: bigint): void {
+    this.put(Number(value));
+  }
+
+  u64(value: bigint): void {
+    this.put(Number(value));
+  }
+
+  f32(value: number): void {
+    this.f64(Math.fround(value));
+  }
+
+  f64(value: number): void {
+    this.put(Number.isFinite(value) ? value : floatText(value));
+  }
+
+  string(value: string): void {
+    this.put(value);
+  }
+
+  binary(value: Uint8Array): void {
+    this.put(base64Encode(value));
+  }
+
+  listBegin(_elementType: number, _count: number): void {
+    this.open(JSON_ARRAY, []);
+  }
+
+  listEnd(): void {
+    this.frames.pop();
+  }
+
+  setBegin(_elementType: number, _count: number): void {
+    this.open(JSON_ARRAY, []);
+  }
+
+  setEnd(): void {
+    this.frames.pop();
+  }
+
+  mapBegin(_keyType: number, _valueType: number, _count: number): void {
+    this.open(JSON_MAP, {});
+  }
+
+  mapEnd(): void {
+    this.frames.pop();
+  }
+}
+
+interface ObjectReadFrame {
+  kind: number;
+  // an object: its keys and the value of the field at hand; an array: its elements; a map: its entries
+  held: unknown;
+  keys: string[];
+  ids: Map<string, number> | undefined;
+  index: number;
+  value: unknown;
+}
+
+export class DpObjectReader implements DpReader {
+  readonly absentIsZero = false;
+  readonly fillsDefaults = true;
+  private readonly frames: ObjectReadFrame[] = [];
+  private rootTaken = false;
+  readonly enumWire = (byText: ReadonlyMap<string, number>): number => {
+    const value = this.take();
+    if (typeof value === 'number') return value;
+    const wire = byText.get(String(value));
+    return wire === undefined ? parseIntNumber(String(value), -2147483648, 2147483647) : wire;
+  };
+
+  constructor(private readonly root: unknown) {}
+
+  // the next value where the codec stands: the root, a field's value, the next element, the next key or value
+  private take(): unknown {
+    const top = this.frames[this.frames.length - 1];
+    if (!top) {
+      if (this.rootTaken) fail('one value expected');
+      this.rootTaken = true;
+      return this.root;
+    }
+    if (top.kind === JSON_OBJECT) return top.value;
+    if (top.kind === JSON_ARRAY) return (top.held as unknown[])[top.index++];
+    const entry = (top.held as [string, unknown][])[top.index >> 1]!;
+    const part = entry[top.index & 1];
+    top.index += 1;
+    return part;
+  }
+
+  private push(kind: number, held: unknown, keys: string[], ids: Map<string, number> | undefined): void {
+    this.frames.push({ kind, held, keys, ids, index: 0, value: undefined });
+    checkDepth(this.frames.length);
+  }
+
+  atEnd(): boolean {
+    return this.rootTaken && this.frames.length === 0;
+  }
+
+  structBegin(fields: DpFieldTable): void {
+    const value = this.take();
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) fail('an object expected');
+    this.push(JSON_OBJECT, value, Object.keys(value as object), idsByName(fields));
+  }
+
+  structEnd(): void {
+    this.frames.pop();
+  }
+
+  fieldBegin(): number {
+    const top = this.frames[this.frames.length - 1]!;
+    const held = top.held as Record<string, unknown>;
+    while (top.index < top.keys.length) {
+      const name = top.keys[top.index++]!;
+      const id = top.ids!.get(name);
+      const value = held[name];
+      // a key the schema does not know is passed over; null is an absent field
+      if (id === undefined || value === null || value === undefined) continue;
+      top.value = value;
+      return id;
+    }
+    return 0;
+  }
+
+  fieldEnd(): void {}
+
+  expect(_type: number): void {}
+
+  skip(): void {}
+
+  bool(): boolean {
+    const value = this.take();
+    return typeof value === 'boolean' ? value : parseBoolText(String(value));
+  }
+
+  private int(min: number, max: number): number {
+    const value = this.take();
+    if (typeof value === 'number') {
+      if (!Number.isInteger(value) || value < min || value > max) fail(`integer ${value} is out of range [${min}, ${max}]`);
+      return value;
+    }
+    return parseIntNumber(String(value), min, max);
+  }
+
+  i8(): number {
+    return this.int(-128, 127);
+  }
+
+  u8(): number {
+    return this.int(0, 255);
+  }
+
+  i16(): number {
+    return this.int(-32768, 32767);
+  }
+
+  u16(): number {
+    return this.int(0, 65535);
+  }
+
+  i32(): number {
+    return this.int(-2147483648, 2147483647);
+  }
+
+  u32(): number {
+    return this.int(0, 4294967295);
+  }
+
+  i64(): bigint {
+    const value = this.take();
+    if (typeof value === 'number' && !Number.isInteger(value)) fail(`${value} is not an integer`);
+    return parseIntText(String(value), I64_MIN, I64_MAX);
+  }
+
+  u64(): bigint {
+    const value = this.take();
+    if (typeof value === 'number' && !Number.isInteger(value)) fail(`${value} is not an integer`);
+    return parseIntText(String(value), 0n, U64_MAX);
+  }
+
+  f32(): number {
+    return Math.fround(this.f64());
+  }
+
+  f64(): number {
+    const value = this.take();
+    return typeof value === 'number' ? value : parseFloatText(String(value));
+  }
+
+  string(): string {
+    const value = this.take();
+    if (typeof value !== 'string') fail('a string expected');
+    return value as string;
+  }
+
+  binary(): Uint8Array {
+    return base64Decode(this.string());
+  }
+
+  listBegin(_elementType: number): number {
+    const value = this.take();
+    if (!Array.isArray(value)) fail('an array expected');
+    this.push(JSON_ARRAY, value, [], undefined);
+    return checkCount((value as unknown[]).length);
+  }
+
+  listEnd(): void {
+    this.frames.pop();
+  }
+
+  setBegin(elementType: number): number {
+    return this.listBegin(elementType);
+  }
+
+  setEnd(): void {
+    this.frames.pop();
+  }
+
+  mapBegin(_keyType: number, _valueType: number): number {
+    const value = this.take();
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) fail('an object expected');
+    const entries = Object.entries(value as object);
+    this.push(JSON_MAP, entries, [], undefined);
+    return checkCount(entries.length);
+  }
+
+  mapEnd(): void {
+    this.frames.pop();
+  }
+}
+
+// A record as the plain object of the json shape, and back.
+export function dpToPlain<R>(codec: { write(record: R, w: DpWriter): void }, record: R): unknown {
+  const writer = new DpObjectWriter();
+  codec.write(record, writer);
+  return writer.root;
+}
+
+export function dpFromPlain<R>(codec: { read(record: R, r: DpReader): R }, make: () => R, plain: unknown): R {
+  return codec.read(make(), new DpObjectReader(plain));
+}
+
 // ── dpcsv (RFC 4180) ────────────────────────────────────────────────────
 
 function csvQuote(value: string): string {

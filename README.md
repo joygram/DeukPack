@@ -144,6 +144,7 @@ const bytes = HeroCodec.pack(hero, 'dppack');      // Uint8Array
 const back = HeroCodec.unpack(bytes, 'dppack');    // Hero
 ```
 
+- AI agent skill: installed with the package for Claude Code, Codex and Gemini CLI. [AI agents](#ai-agents)
 - Node.js 18 or later, for the CLI only
 - `generated/` = objects, codecs and their runtime. The app installs nothing else
 - Other languages: `--lang csharp,python,cpp,rust,javascript`
@@ -268,7 +269,7 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 - `npm i deukpack` (global or project) registers the DeukPack skill for three agents
 - Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
 - Agents present in your home get it; none found = all three
-- Agents that read Agent Skills (Claude Code and others) then know how to write IDL, generate and call codecs
+- Agents that read Agent Skills (Claude Code, Codex, Gemini CLI) then know how to write IDL, generate and call codecs
 - Register again: `deukpack skill`. Skip at install: `DEUKPACK_NO_SKILL=1`
 - Skill source: [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
 
@@ -384,4 +385,11 @@ Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Not an Apache Thr
 
 ---
 
-Made by deuklab, built together with AI (Claude Code).
+Made by deuklab, built together with AI.
+
+<sub><b>Keywords</b>: IDL code generator, schema-first, contract-first, serialization, serializer, binary serialization,
+protobuf alternative, Protocol Buffers compatible, Thrift compatible, Apache Thrift, MessagePack alternative,
+FlatBuffers alternative, cross-language, polyglot, TypeScript serializer, Python serializer, C# serializer,
+C++ serializer, Rust serializer, JavaScript serializer, pydantic, Unity, game server, packet, DTO,
+type-safe, codegen, AI agent, agent skills, Claude Code, Codex, Gemini CLI, LLM, structured output, JSON Schema,
+data contract, wire format, deukpack</sub>

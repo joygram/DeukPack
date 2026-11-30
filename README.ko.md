@@ -143,6 +143,7 @@ const bytes = HeroCodec.pack(hero, 'dppack');      // Uint8Array
 const back = HeroCodec.unpack(bytes, 'dppack');    // Hero
 ```
 
+- AI 에이전트 스킬 = 설치 때 Claude Code, Codex, Gemini CLI 에 자동 등록. [AI 에이전트](#ai-에이전트)
 - Node.js 18 이상. CLI 에만 필요
 - `generated/` = 객체 + 코덱 + 런타임. 앱에 따로 설치할 것 없음
 - 다른 언어 = `--lang csharp,python,cpp,rust,javascript`
@@ -267,7 +268,7 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 - `npm i deukpack` (전역, 프로젝트 모두) = 득팩 스킬을 세 에이전트에 자동 등록
 - Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
 - 대상 = 홈에 있는 에이전트. 하나도 없으면 셋 모두
-- Agent Skills 를 읽는 에이전트(Claude Code 등) = IDL 쓰기, 생성, 코덱 호출법을 앎
+- Agent Skills 를 읽는 에이전트(Claude Code, Codex, Gemini CLI) = IDL 쓰기, 생성, 코덱 호출법을 앎
 - 다시 등록 = `deukpack skill`. 설치 때 건너뜀 = `DEUKPACK_NO_SKILL=1`
 - 스킬 원본 = [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
 
@@ -382,4 +383,10 @@ Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Apache Thrift의 
 
 ---
 
-deuklab 이 만들고, AI(Claude Code)와 함께 만듦.
+deuklab 이 만들고, AI 와 함께 만듦.
+
+<sub><b>검색 키워드</b>: 득팩, IDL 코드 생성기, 스키마 우선, 직렬화, 시리얼라이저, 바이너리 직렬화,
+protobuf 대안, 프로토콜 버퍼 호환, Thrift 호환, MessagePack 대안, FlatBuffers 대안, 다언어, 크로스 언어,
+TypeScript 직렬화, Python 직렬화, C# 직렬화, C++ 직렬화, Rust 직렬화, pydantic, 유니티, 게임 서버, 패킷,
+DTO 자동 생성, 타입 안전, 코드 생성, AI 에이전트, 에이전트 스킬, Claude Code, Codex, Gemini CLI, LLM,
+데이터 계약, deukpack</sub>
