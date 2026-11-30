@@ -13,7 +13,7 @@ However many languages, whoever writes the code: one set of bytes.</p>
 6 languages × 6 formats cross-checked | zero runtime dependencies</p>
 
 
-[![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://raw.githubusercontent.com/joygram/deuklab/74606cdc32ef160da72fc7fed9e36babc1ff1320/docs/assets/deukpack-readme-en.png)](https://deuklab.com/deukpack/)
+[![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://raw.githubusercontent.com/joygram/deuklab/63da22786e9c169040f599db7823a2418db3a72a/docs/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
 
 ## Why DeukPack in the AI era
 
