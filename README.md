@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/public/assets/deuki.png" alt="Deuki, the DeukPack mascot" width="160"></p>
 
+<p align="center"><b>English</b> | <a href="README.ko.md">한국어</a></p>
+
 <h1 align="center">DeukPack</h1>
 
 <p align="center"><b>Shape your data once. Let the generator, not people and not AI, keep every language in line.</b></p>
@@ -107,8 +109,6 @@ However many languages, whoever writes the code: one set of bytes.</p>
 - Messages between services in different languages (queues, RPC, sockets)
 - Save files, caches, logs: data kept as bytes
 - DTOs that frontend and backend used to sync by hand
-
-**Languages:** [English](README.md) · [한국어](README.ko.md)
 
 Made by deuklab. Homepage and manual: [deuklab.com/deukpack](https://deuklab.com/deukpack). npm: `deukpack`.
 

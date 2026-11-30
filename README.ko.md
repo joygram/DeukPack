@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/public/assets/deuki.png" alt="득팩 마스코트 득이" width="160"></p>
 
+<p align="center"><a href="README.md">English</a> | <b>한국어</b></p>
+
 <h1 align="center">DeukPack</h1>
 
 <p align="center"><b>데이터의 모양은 한 번만 정한다. 맞추는 일은 사람도 AI도 아닌, 생성기가 한다.</b></p>
@@ -106,8 +108,6 @@
 - 언어가 다른 서비스 사이 메시지 (큐, RPC, 소켓)
 - 저장 파일, 캐시, 로그처럼 바이트로 남기는 데이터
 - 프론트와 백엔드가 손으로 맞추던 DTO
-
-**언어 / Languages:** [English](README.md) · [한국어](README.ko.md)
 
 제작 = deuklab. 홈페이지와 매뉴얼 = [deuklab.com/deukpack](https://deuklab.com/deukpack). npm = `deukpack`.
 
