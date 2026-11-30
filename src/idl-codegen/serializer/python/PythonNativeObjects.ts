@@ -387,9 +387,15 @@ fn ${PY_NATIVE_OBJECTS_MODULE}(m: &Bound<'_, PyModule>) -> PyResult<()> {
     .replace('DeukPack python.native crate', 'DeukPack python native objects crate')
     .replace(/(\npyo3 = [^\n]*\n)/, '$1mimalloc = { version = "0.1", default-features = false }\n');
   if (!cargo.includes('mimalloc')) throw new Error('[python native objects] the crate manifest has no pyo3 dependency line');
+  // the wheel build of the same crate, under this crate's own name
+  const pyproject = fs
+    .readFileSync(path.join(templateRoot, 'python', 'native', 'pyproject.toml.hbs'), 'utf8')
+    .replace(/dp_native_ext/g, PY_NATIVE_OBJECTS_MODULE)
+    .replace('DeukPack python.native crate', 'DeukPack python native objects crate');
   return [
     ...rust.map((file) => ({ artifact: 'python-native-objects', path: `native/src/${file.path}`, content: file.content })),
     { artifact: 'python-native-objects', path: 'native/Cargo.toml', content: cargo },
+    { artifact: 'python-native-objects', path: 'native/pyproject.toml', content: pyproject },
     { artifact: 'python-native-objects', path: 'native/src/lib.rs', content: lib },
     {
       artifact: 'python-native-objects',

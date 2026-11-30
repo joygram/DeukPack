@@ -13,14 +13,14 @@ import type {
   CanonicalRecord,
 } from './CanonicalObjectSchema';
 import { translateFieldDefault, translateFieldType, type RecordFieldLookup } from './translateAstSchema';
-import { fqnNamespaceSegments, fqnShortName } from '../lang/NamingConvention';
+import { fqnNamespaceSegments, fqnShortName, toSnakeCase } from '../lang/NamingConvention';
 
-// The declaring IDL file as a module name (hero.deuk -> hero). Generated code is grouped one file per module.
-function sourceModuleOf(sourceFile: string | undefined, where: string): string {
-  if (!sourceFile) throw new CanonicalProjectionError(`${where}: no source file`);
-  const base = sourceFile.replace(/\\/g, '/').split('/').pop()!;
-  const dot = base.lastIndexOf('.');
-  return dot > 0 ? base.slice(0, dot) : base;
+// The generation unit is the namespace (SERIALIZER_CONTRACT "생성 단위"): MyGame.Dto → my_game_dto.
+// The IDL file name plays no part, so the module is an identifier in every language.
+function sourceModuleOf(namespace: readonly string[], where: string): string {
+  const parts = namespace.flatMap((part) => part.split(/::|\./)).filter((part) => part.length > 0);
+  if (parts.length === 0) throw new CanonicalProjectionError(`${where}: no namespace to name its module`);
+  return parts.map((part) => toSnakeCase(part) || part).join('_').replace(/[^A-Za-z0-9_]/g, '_');
 }
 
 const DECLARATION_KINDS: readonly CanonicalDeclarationKind[] = [
@@ -190,7 +190,7 @@ export function projectRecord(
       record.deukBracketAttributes,
       `record ${record.name}`,
     ),
-    sourceModule: sourceModuleOf(record.sourceFile, `record ${record.name}`),
+    sourceModule: sourceModuleOf(namespace, `record ${record.name}`),
   });
 }
 
@@ -208,7 +208,7 @@ export function projectEnum(source: DeukPackEnum): CanonicalEnum {
       undefined,
       `enum ${source.name}`,
     ),
-    sourceModule: sourceModuleOf(source.sourceFile, `enum ${source.name}`),
+    sourceModule: sourceModuleOf(namespace, `enum ${source.name}`),
   });
 }
 
@@ -246,8 +246,17 @@ export function projectCanonicalSchema(ast: DeukPackAST): CanonicalObjectSchema 
       },
     };
   };
-  return Object.freeze({
-    records: Object.freeze(ast.records.map((record) => projectRecord(record, lookupFor(record)))),
-    enums: Object.freeze(ast.enums.map(projectEnum)),
-  });
+  const records = ast.records.map((record) => projectRecord(record, lookupFor(record)));
+  const enums = ast.enums.map(projectEnum);
+  // two namespaces, one module name (a.b_c and a_b.c) → their files would overwrite each other
+  const owner = new Map<string, string>();
+  for (const one of [...records, ...enums]) {
+    const namespace = one.namespace.join('.');
+    const taken = owner.get(one.sourceModule);
+    if (taken !== undefined && taken !== namespace) {
+      throw new CanonicalProjectionError(`namespaces ${taken} and ${namespace} both generate module ${one.sourceModule}; rename one`);
+    }
+    owner.set(one.sourceModule, namespace);
+  }
+  return Object.freeze({ records: Object.freeze(records), enums: Object.freeze(enums) });
 }

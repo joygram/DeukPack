@@ -39,6 +39,7 @@ if (require.main === module) {
   if (postinstall && process.env.INIT_CWD && path.resolve(process.env.INIT_CWD) === path.resolve(ROOT)) process.exit(0);
   try {
     for (const line of registerSkill()) console.log(`[deukpack] skill registered: ${line}`);
+    console.log('[deukpack] tell your agent: "use the deukpack skill" (it writes the IDL, runs deukpack gen, calls the codecs)');
   } catch (error) {
     console.warn(`[deukpack] skill not registered (${error.message}); run: deukpack skill`);
     if (!postinstall) process.exit(1);

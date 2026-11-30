@@ -5,6 +5,7 @@ import type {
   CanonicalValue,
 } from '../../contracts/CanonicalObjectSchema';
 import { formatsFor, planSchema, type SerField, type SerNode } from '../SerializerPlan';
+import { toSnakeCase } from '../../lang/NamingConvention';
 
 export const RUST_ERROR_TYPE = 'DpError';
 export const RUST_RUNTIME_MODULE = 'dp_serializer';
@@ -60,7 +61,8 @@ function rustVariantNames(members: readonly string[]): Map<string, string> {
 }
 
 function moduleSegments(namespace: readonly string[]): string[] {
-  return namespace.flatMap((part) => part.split(/::|\./)).filter((part) => part.length > 0).map(rustIdent);
+  // Rust module names = snake_case (namespace Dto → dto, MyGame.Net → my_game::net)
+  return namespace.flatMap((part) => part.split(/::|\./)).filter((part) => part.length > 0).map((part) => rustIdent(toSnakeCase(part) || part));
 }
 
 interface Declared {
@@ -431,14 +433,14 @@ export interface RustCodecContext {
   readonly records: readonly RustCodecRecord[];
 }
 
-// The module tree of dp_model.rs: each namespace includes, per IDL file, a file holding that file's items there.
+// The module tree of dp_model.rs: each namespace includes the one file holding its items (<module>.model.rs).
 function renderModules(module: RustModule, depth: number, segments: readonly string[], files: RustFile[]): string[] {
   const pad = '    '.repeat(depth);
   const lines: string[] = [];
   const byModule = new Map<string, string[]>();
   for (const item of module.items) byModule.set(item.module, [...(byModule.get(item.module) ?? []), item.text]);
   for (const [source, texts] of byModule) {
-    const path = `${[source, ...segments].join('.')}.model.rs`;
+    const path = `${source}.model.rs`;
     files.push({ path, content: `${texts.join('\n\n')}\n` });
     lines.push(`${pad}include!(${rustString(path)});`);
   }

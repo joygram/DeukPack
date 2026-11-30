@@ -1,11 +1,17 @@
 # DeukPack python.native: the Rust codec reads and writes the bound pydantic models directly. Generated: edit the schema, not this file.
-# dp_native_ext = the crate in native/ built (cargo build --release) and placed beside this file.
+# dp_native_ext = the crate in native/ built: the library placed beside this file (cargo build --release), or its
+# wheel installed (deukpack native: one wheel per platform, Pyodide included).
 import enum
 import importlib
+import importlib.util
 import types
 import typing
 
-from . import dp_native_ext as _ext
+# beside this file when it is there, the installed wheel otherwise; neither = the import fails
+if importlib.util.find_spec(__package__ + '.dp_native_ext') is not None:
+    _ext = importlib.import_module(__package__ + '.dp_native_ext')
+else:
+    _ext = importlib.import_module('dp_native_ext')
 
 _MODULES = tuple(importlib.import_module(name) for name in ({{#each modules}}'{{this}}', {{/each}}))
 _RECORDS = ({{#each records}}('{{name}}', ({{#each fields}}'{{this}}', {{/each}})), {{/each}})

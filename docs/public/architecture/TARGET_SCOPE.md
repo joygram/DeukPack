@@ -5,6 +5,9 @@
 ## 흐름
 
 - IDL(`.deuk` / `.proto` / `.thrift`) → canonical schema → 언어별 객체 + serializer
+- IDL 앞단 `deukpack schema` = 기존 자산 → `.deuk` 작성: `.ts`, JSON Schema, JSON 샘플, pydantic v2
+- 그 밖 언어 코드 → `.deuk` = 스킬 안내로 에이전트가 작성, `gen` 통과로 확정
+- 생성 단위, 모듈 이름 = namespace (`SERIALIZER_CONTRACT.md` 생성 단위)
 - serializer 출력 = 바이트 · 스트림 · 파일
 - 그 밖(DB·Excel·UPM·VSCode·MCP)은 ext → 보류
 

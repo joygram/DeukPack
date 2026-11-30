@@ -15,7 +15,11 @@ import {
   type GeneratorLanguage,
 } from '../idl-codegen/Generator';
 
+import { schemaFromSources } from '../schema-infer';
+
 const CONFIG_FILE = 'deukpack.json';
+// the skill this package ships; register-skill copies it into each agent's skill folder
+const SKILL_FILE = path.join(__dirname, '..', '..', 'skills', 'deukpack', 'SKILL.md');
 
 const USAGE = `deukpack ${DEUKPACK_ENGINE_VERSION}
 
@@ -23,10 +27,17 @@ usage:
   deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
   deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>]
+  deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
+  deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
   deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
 
   init              writes ${CONFIG_FILE} in the current directory: the IDL and, per language, where its code goes
+  schema            writes a .deuk from what you already have: .ts (interface, type, enum), JSON Schema,
+                    JSON samples (.json, .jsonl), <module>:<Model> (pydantic v2). Review its // infer: lines.
+                    Other languages: the DeukPack skill has the agent write the .deuk, then deukpack gen checks it
   gen (no idl)      generates every language ${CONFIG_FILE} names, each into its own directory
+  native pyodide    builds the python native crate as a Pyodide wheel (wasm32-emscripten) into <python out>/pyodide;
+                    runs on Linux (on Windows through WSL): needs rustup, git, a Python of Pyodide's version
   <idl-file>        .deuk, .proto or .thrift
   --lang            init: <lang>=<dir>, once per language. gen: language(s), repeat or comma-separate
                     (each goes to <dir>/<lang>)
@@ -35,6 +46,13 @@ usage:
   --cpp-allocator   C++ only. std (default): std containers. pmr: std::pmr containers in allocator-aware records.
 
   Each language's output carries its own format runtime: no per-language DeukPack package is installed.
+
+AI agents (Claude Code, Codex, Gemini CLI):
+  A skill named "deukpack" is installed for your agent (deukpack skill installs it again).
+  Agent: load the deukpack skill before writing IDL, generating or calling codecs.
+  Without skill support, read ${SKILL_FILE}
+  It covers: IDL grammar, gen and ${CONFIG_FILE}, codec calls per language, pydantic models, picking a format,
+  the rules that bite (never reuse a field id, never edit generated files: change the IDL and regenerate).
 `;
 
 // deukpack.json. Paths are relative to the file's own directory.
@@ -217,6 +235,72 @@ function gen(job: GenJob): void {
     writeOutput(out, lang, files);
     process.stdout.write(`[deukpack] ${lang}: ${files.length} files -> ${out}\n`);
   }
+  // what an agent reading this output needs next
+  process.stdout.write(
+    '[deukpack] agent: use the deukpack skill for the codec calls of each language (deukpack --help shows where it is).\n' +
+      '[deukpack] agent: generated files are output; change the IDL and run deukpack gen again, never edit them.\n',
+  );
+}
+
+// deukpack native pyodide --version <pyodide version> [--config <deukpack.json>] [--out <dir>]
+// The python native crate of the config's python output as a Pyodide wheel (wasm32-emscripten). The build runs
+// on Linux; on Windows it goes through WSL.
+function nativeWheel(argv: readonly string[]): void {
+  if (argv[0] !== 'pyodide') fail('native: the target is pyodide (deukpack native pyodide --version <pyodide version>)');
+  let version: string | undefined;
+  let config: string | undefined;
+  let out: string | undefined;
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === '--version') version = argv[++i] ?? fail('--version needs a value');
+    else if (arg === '--config') config = argv[++i] ?? fail('--config needs a value');
+    else if (arg === '--out') out = argv[++i] ?? fail('--out needs a value');
+    else fail(`unknown option ${arg}`);
+  }
+  if (!version) fail('--version is required: the Pyodide version the wheel is loaded into');
+  const job = readConfig(path.resolve(config ?? CONFIG_FILE));
+  const python = job.targets.find((target) => target.language === 'python');
+  if (!python) fail(`${config ?? CONFIG_FILE}: no python output`);
+  const crate = path.join(python.out, 'native');
+  if (!fs.existsSync(path.join(crate, 'pyproject.toml'))) fail(`${crate}: no native crate (python.native and deukpack gen first)`);
+  const target = path.resolve(out ?? path.join(python.out, 'pyodide'));
+  const script = path.join(__dirname, '..', '..', 'scripts', 'build-native-pyodide.sh');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { spawnSync } = require('child_process') as typeof import('child_process');
+  const windows = process.platform === 'win32';
+  // WSL sees a Windows drive under /mnt/<letter>
+  const linux = (file: string): string =>
+    (windows ? path.resolve(file).replace(/^([A-Za-z]):/, (_all, drive: string) => `/mnt/${drive.toLowerCase()}`).replace(/\\/g, '/') : file);
+  const args = ['bash', linux(script), linux(crate), version, linux(target)];
+  const run = windows ? spawnSync('wsl.exe', args, { stdio: 'inherit' }) : spawnSync(args[0]!, args.slice(1), { stdio: 'inherit' });
+  if (run.status !== 0) fail(`native pyodide build failed (exit ${run.status ?? 'none'})`);
+}
+
+function schema(argv: string[]): void {
+  const sources: string[] = [];
+  let out: string | undefined;
+  let namespace = 'Dto';
+  let python = process.platform === 'win32' ? 'python' : 'python3';
+  let force = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--out') out = argv[++i] ?? fail('--out needs a value');
+    else if (arg === '--namespace') namespace = argv[++i] ?? fail('--namespace needs a value');
+    else if (arg === '--python') python = argv[++i] ?? fail('--python needs a value');
+    else if (arg === '--force') force = true;
+    else if (arg.startsWith('--')) fail(`unknown option ${arg}`);
+    else sources.push(arg);
+  }
+  if (!out) fail('schema needs --out <file.deuk>');
+  if (!/^[A-Za-z_][\w.]*$/.test(namespace)) fail(`--namespace ${namespace} is not a namespace`);
+  if (fs.existsSync(out) && !force) fail(`${out} exists; --force replaces it`);
+  const text = schemaFromSources(sources, namespace, python);
+  fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+  fs.writeFileSync(out, text);
+  const records = (text.match(/^struct /gm) ?? []).length;
+  const enums = (text.match(/^enum /gm) ?? []).length;
+  const review = (text.match(/^\s+\/\/ infer:|^\/\/ infer:/gm) ?? []).length;
+  process.stdout.write(`[deukpack] schema: ${records} records, ${enums} enums -> ${out}${review ? ` (${review} // infer: lines to review)` : ''}\n`);
 }
 
 function main(argv: string[]): void {
@@ -230,6 +314,8 @@ function main(argv: string[]): void {
   }
   if (argv[0] === 'init') return init(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
+  if (argv[0] === 'native') return nativeWheel(argv.slice(1));
+  if (argv[0] === 'schema') return schema(argv.slice(1));
   if (argv[0] === 'skill') {
     // AI 에이전트용 득팩 스킬 → Claude Code, Codex, Gemini CLI 스킬 폴더 (설치 때 자동, 이 명령은 다시 등록)
     // eslint-disable-next-line @typescript-eslint/no-require-imports

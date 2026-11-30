@@ -1,0 +1,13 @@
+# DeukPack python.native crate as a wheel. Generated: edit the schema, not this file.
+# build: `deukpack native` (a wheel per platform; Pyodide: wasm32-emscripten), or maturin / pyodide build here
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "dp_native_ext"
+version = "0.0.0"
+requires-python = ">=3.9"
+
+[tool.maturin]
+module-name = "dp_native_ext"

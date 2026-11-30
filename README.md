@@ -134,8 +134,8 @@ struct Hero {
 `main.ts`:
 
 ```ts
-import { Hero } from './generated/hero';
-import { HeroCodec } from './generated/hero.codec';
+import { Hero } from './generated/dto';              // file = namespace (Dto → dto)
+import { HeroCodec } from './generated/dto.codec';
 
 const hero = new Hero();
 hero.id = 1;
@@ -144,10 +144,27 @@ const bytes = HeroCodec.pack(hero, 'dppack');      // Uint8Array
 const back = HeroCodec.unpack(bytes, 'dppack');    // Hero
 ```
 
+Python: `npx deukpack gen hero.deuk --lang python --out generated` (`pip install "pydantic>=2"`)
+
+```python
+from generated.dto import Hero
+from generated.dto_codec import HeroCodec
+
+hero = Hero(id=1, name="Deuki")
+data = HeroCodec.pack(hero, "dppack")         # bytes
+back = HeroCodec.unpack(data, "dppack")       # Hero
+```
+
+Other languages:
+
+- [JavaScript](docs/public/languages/javascript.md)
+- [C# (Unity)](docs/public/languages/csharp.md)
+- [C++](docs/public/languages/cpp.md)
+- [Rust](docs/public/languages/rust.md)
+
 - AI agent skill: installed with the package for Claude Code, Codex and Gemini CLI. [AI agents](#ai-agents)
 - Node.js 18 or later, for the CLI only
 - `generated/` = objects, codecs and their runtime. The app installs nothing else
-- Other languages: `--lang csharp,python,cpp,rust,javascript`
 - Calls per language: [Using the generated code](#using-the-generated-code)
 
 ## Update
@@ -272,6 +289,10 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 - Agents that read Agent Skills (Claude Code, Codex, Gemini CLI) then know how to write IDL, generate and call codecs
 - Register again: `deukpack skill`. Skip at install: `DEUKPACK_NO_SKILL=1`
 - Skill source: [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
+- The CLI tells the agent: `npm i` log, `deukpack --help`, and every `deukpack gen`
+- Ask: "Use the deukpack skill: define Hero, generate TypeScript and C#"
+- Ask: "Add a `level` field to Hero and regenerate every language"
+- Full guide: [docs/public/AGENT_SKILL.md](docs/public/AGENT_SKILL.md)
 
 ## IDL example
 
@@ -304,14 +325,31 @@ One codec per record. `format` = `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` 
 | TypeScript, JavaScript | `HeroCodec.pack(hero, 'dppack')` | `HeroCodec.unpack(bytes, 'dppack')` |
 | Python | `HeroCodec.pack(hero, 'dppack')` | `HeroCodec.unpack(data, 'dppack')` |
 | C# | `HeroCodec.Pack(hero, "dppack")` | `HeroCodec.Unpack(bytes, "dppack")` |
-| C++ | `Dto::DpPack(hero, "dppack")` | `Dto::DpUnpack(hero, bytes, "dppack")` |
+| C++ | `dto::DpPack(hero, "dppack")` | `dto::DpUnpack(hero, bytes, "dppack")` |
 | Rust | `hero.dp_pack("dppack")?` | `Hero::dp_unpack(bytes, "dppack")?` |
 
-- Files: `<idl>.codec.*` holds the codecs, `<idl>.*` the objects
-- Python: `<idl>_codec.py`, `<idl>.py`
+- Files are named by namespace, not by IDL file: `MyGame.Dto` → `my_game_dto`
+- `<ns>.codec.*` holds the codecs, `<ns>.*` the objects. Python: `<ns>_codec.py`, `<ns>.py`
+- IDL files sharing a namespace generate one set of files
 - C#: the namespace is PascalCase (`namespace Dto` → `Dto`)
-- C++: build `dp_serializer.cpp` and `<idl>.codec.cpp` with your sources
+- C++: build `dp_serializer.cpp` and `<ns>.codec.cpp` with your sources
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in your crate root
+
+### Schema from existing types and data
+
+```bash
+deukpack schema src/types.ts --out schema/app.deuk --namespace app        # TS interface, type, enum
+deukpack schema api.schema.json --out schema/api.deuk                       # JSON Schema
+deukpack schema samples/*.json events.jsonl --out schema/events.deuk        # JSON samples
+deukpack schema app.models:Order --out schema/order.deuk                    # pydantic v2 model
+```
+
+- Several sources → one `.deuk`. Field ids = declaration order
+- `// infer:` lines = choices to review: integer width, TS `number`, string unions, renamed keys
+- Stops on what `.deuk` cannot hold: unions, one key with two types across samples
+- String-valued JSON enums stay `string`: dpjson carries enums as integers
+- C#, C++, Rust and other code: the agent skill writes the `.deuk`, `deukpack gen` checks it
+- `.ts` needs `typescript` in your project; pydantic: `--python <exe>` picks the interpreter
 
 ### With a project config
 

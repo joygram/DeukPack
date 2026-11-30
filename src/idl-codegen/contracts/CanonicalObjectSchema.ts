@@ -98,7 +98,7 @@ export interface CanonicalRecord {
   readonly fields: readonly CanonicalField[];
   readonly keyFieldNames: readonly string[];
   readonly attributes: CanonicalAttributes;
-  // The IDL file that declares it, without directory or extension: the unit generated code is grouped by.
+  // Its namespace as a module name (MyGame.Dto → my_game_dto): the unit generated code is grouped by.
   readonly sourceModule: string;
 }
 

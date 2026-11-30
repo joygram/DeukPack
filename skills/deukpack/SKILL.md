@@ -7,6 +7,7 @@ description: One IDL to typed objects and serializers for TS, JS, Python, C#, C+
 
 - Use when: a schema shared across languages, a compact binary wire, protobuf or Thrift bytes
 - Use when: existing pydantic models read and written without JSON
+- Use when: types or JSON data already exist and need a schema (`deukpack schema`)
 - One IDL → objects + codecs per language. Formats: `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv`
 
 ## Install
@@ -46,6 +47,26 @@ struct Item {
 - Field ids are the wire identity: never reuse or renumber one
 - Full grammar: `docs/public/IDL.md` in the repository
 
+## Schema from what already exists
+
+```bash
+deukpack schema src/types.ts --out schema/app.deuk --namespace app          # interface, type, enum
+deukpack schema api.schema.json --out schema/api.deuk                         # JSON Schema
+deukpack schema samples/*.json events.jsonl --out schema/events.deuk          # JSON samples
+deukpack schema app.models:Order --out schema/order.deuk --python .venv/bin/python   # pydantic v2
+```
+
+- Several sources → one file; a name defined twice differently = error
+- Read every `// infer:` line: integer widths, TS `number`, literal unions, renamed keys
+- Then `deukpack gen`, and read real data back through `dpjson` to confirm
+- Stops on what .deuk cannot hold (unions, mixed sample types): fix the source or split the field
+- C#, C++, Rust, Java, Go and other code: no extractor. Write the .deuk yourself:
+  - one `struct` per class or struct, one `enum` per enum, fields in declaration order = ids 1..n
+  - nullable or `Option` = `optional`; collections carry no presence
+  - integer width as declared (`int` in C# = `int32`, `long` = `int64`)
+  - keep source field names when existing JSON uses them; dpjson keys = field names
+  - `deukpack gen` must pass; then compare one real object packed by old and new code
+
 ## Generate
 
 ```bash
@@ -66,9 +87,10 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 | C++ | `shop::DpPack(item, "dppack")` | `shop::DpUnpack(item, bytes, "dppack")` |
 | Rust | `item.dp_pack("dppack")?` | `Item::dp_unpack(bytes, "dppack")?` |
 
-- Files: `<idl>.codec.*` codecs, `<idl>.*` objects. Python: `<idl>_codec.py`, `<idl>.py`
+- Files are named by namespace, not by IDL file: `namespace MyGame.Dto` → `my_game_dto`
+- `<ns>.codec.*` codecs, `<ns>.*` objects. Python: `<ns>_codec.py`, `<ns>.py`
 - C# namespace is PascalCase (`shop` → `Shop`)
-- C++: compile `dp_serializer.cpp` and `<idl>.codec.cpp` with the app
+- C++: compile `dp_serializer.cpp` and `<ns>.codec.cpp` with the app
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in the crate root
 
 ## Existing pydantic models

@@ -1,0 +1,65 @@
+<p align="center"><b>English</b> | <a href="AGENT_SKILL.ko.md">한국어</a></p>
+
+# DeukPack agent skill
+
+- Name: `deukpack`. One skill, the same for every agent
+- Teaches the agent to write the IDL, run `deukpack gen` and call the generated codecs
+- Source: [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
+
+## Install
+
+| Agent | Folder |
+|---|---|
+| Claude Code | `~/.claude/skills/deukpack/` |
+| Codex | `~/.codex/skills/deukpack/` |
+| Gemini CLI | `~/.gemini/skills/deukpack/` |
+
+- `npm i deukpack`, global or project → registered automatically
+- Goes to the agents present in your home; none found = all three
+- Register again: `deukpack skill`
+- Skip at install: `DEUKPACK_NO_SKILL=1`
+
+## How the agent learns it is there
+
+| When | What it prints |
+|---|---|
+| `npm i deukpack` | folders, then `tell your agent: "use the deukpack skill"` |
+| `deukpack --help` | AI agents block: skill name, contents, SKILL.md path |
+| `deukpack gen` | use the skill for codec calls; never edit output |
+
+- An agent without skill support reads the SKILL.md path that `--help` prints
+
+## What the skill covers
+
+| Part | Content |
+|---|---|
+| When to use | shared schema, compact binary, protobuf or Thrift bytes |
+| IDL | fields, `required` `optional`, scalars, collections, enums |
+| Generate | `deukpack gen`, `deukpack.json`, `--no-serializer` |
+| Codec calls | pack and unpack: TS, JS, Python, C#, C++, Rust |
+| pydantic | `python.models`, `python.native` |
+| Formats | `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv` |
+| Rules that bite | field ids, generated files, `xpb` and `dpcsv` limits |
+
+## Ask your agent
+
+- "Use the deukpack skill: define Hero and Item, generate TypeScript and C#"
+- "Add a `level` field to Hero and regenerate every language"
+- "Generate Rust codecs from our existing `schema.proto` with deukpack"
+- "Serialize these pydantic models with deukpack dppack instead of JSON"
+- "Switch the save file format from dpjson to dppack"
+
+## How the agent works with it
+
+1. Request → the agent edits the `.deuk` (or reads your `.proto` `.thrift`)
+2. `deukpack gen` → types and codecs for every language
+3. The agent writes logic on the generated types only
+4. A wrong field name or type → compile error, not a runtime bug
+
+## Rules the agent keeps
+
+- A field id is the wire identity: never reused, never renumbered
+- Generated files are output: change the IDL, regenerate
+- Regenerate after every IDL change and every DeukPack update
+- `xpb`: records proto3 can express; enum starts at 0
+- `dpcsv`: flat records only

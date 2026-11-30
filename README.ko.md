@@ -133,8 +133,8 @@ struct Hero {
 `main.ts`:
 
 ```ts
-import { Hero } from './generated/hero';
-import { HeroCodec } from './generated/hero.codec';
+import { Hero } from './generated/dto';              // 파일 = namespace (Dto → dto)
+import { HeroCodec } from './generated/dto.codec';
 
 const hero = new Hero();
 hero.id = 1;
@@ -143,10 +143,27 @@ const bytes = HeroCodec.pack(hero, 'dppack');      // Uint8Array
 const back = HeroCodec.unpack(bytes, 'dppack');    // Hero
 ```
 
+Python = `npx deukpack gen hero.deuk --lang python --out generated` (`pip install "pydantic>=2"`)
+
+```python
+from generated.dto import Hero
+from generated.dto_codec import HeroCodec
+
+hero = Hero(id=1, name="Deuki")
+data = HeroCodec.pack(hero, "dppack")         # bytes
+back = HeroCodec.unpack(data, "dppack")       # Hero
+```
+
+다른 언어 안내:
+
+- [JavaScript](docs/public/languages/javascript.md)
+- [C# (Unity)](docs/public/languages/csharp.md)
+- [C++](docs/public/languages/cpp.md)
+- [Rust](docs/public/languages/rust.md)
+
 - AI 에이전트 스킬 = 설치 때 Claude Code, Codex, Gemini CLI 에 자동 등록. [AI 에이전트](#ai-에이전트)
 - Node.js 18 이상. CLI 에만 필요
 - `generated/` = 객체 + 코덱 + 런타임. 앱에 따로 설치할 것 없음
-- 다른 언어 = `--lang csharp,python,cpp,rust,javascript`
 - 언어별 호출 = [생성 코드 쓰기](#생성-코드-쓰기)
 
 ## 업데이트
@@ -271,6 +288,10 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 - Agent Skills 를 읽는 에이전트(Claude Code, Codex, Gemini CLI) = IDL 쓰기, 생성, 코덱 호출법을 앎
 - 다시 등록 = `deukpack skill`. 설치 때 건너뜀 = `DEUKPACK_NO_SKILL=1`
 - 스킬 원본 = [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
+- CLI 가 에이전트에게 알림 = `npm i` 로그, `deukpack --help`, 매 `deukpack gen`
+- 요청 예 = "deukpack 스킬로 Hero 정의하고 TypeScript, C# 코드 생성해줘"
+- 요청 예 = "Hero 에 level 필드 추가하고 모든 언어 다시 생성해줘"
+- 상세 가이드 = [docs/public/AGENT_SKILL.ko.md](docs/public/AGENT_SKILL.ko.md)
 
 ## IDL 예
 
@@ -303,14 +324,31 @@ record 마다 코덱 하나. `format` = `dppack` `xpb` `xtbinary` `xtcompact` `d
 | TypeScript, JavaScript | `HeroCodec.pack(hero, 'dppack')` | `HeroCodec.unpack(bytes, 'dppack')` |
 | Python | `HeroCodec.pack(hero, 'dppack')` | `HeroCodec.unpack(data, 'dppack')` |
 | C# | `HeroCodec.Pack(hero, "dppack")` | `HeroCodec.Unpack(bytes, "dppack")` |
-| C++ | `Dto::DpPack(hero, "dppack")` | `Dto::DpUnpack(hero, bytes, "dppack")` |
+| C++ | `dto::DpPack(hero, "dppack")` | `dto::DpUnpack(hero, bytes, "dppack")` |
 | Rust | `hero.dp_pack("dppack")?` | `Hero::dp_unpack(bytes, "dppack")?` |
 
-- 파일 = `<idl>.codec.*` 코덱, `<idl>.*` 객체
-- Python = `<idl>_codec.py`, `<idl>.py`
+- 파일 이름 = namespace 기준, IDL 파일 이름과 무관: `MyGame.Dto` → `my_game_dto`
+- `<ns>.codec.*` 코덱, `<ns>.*` 객체. Python = `<ns>_codec.py`, `<ns>.py`
+- 같은 namespace 의 IDL 파일 여럿 = 생성물 한 벌
 - C# 이름공간 = PascalCase (`namespace Dto` → `Dto`)
-- C++ = `dp_serializer.cpp`, `<idl>.codec.cpp` 를 함께 빌드
+- C++ = `dp_serializer.cpp`, `<ns>.codec.cpp` 를 함께 빌드
 - Rust = 크레이트 루트에 `mod dp_serializer; mod dp_model; mod dp_codec;`
+
+### 기존 타입, 데이터에서 스키마 만들기
+
+```bash
+deukpack schema src/types.ts --out schema/app.deuk --namespace app        # TS interface, type, enum
+deukpack schema api.schema.json --out schema/api.deuk                       # JSON Schema
+deukpack schema samples/*.json events.jsonl --out schema/events.deuk        # JSON 샘플
+deukpack schema app.models:Order --out schema/order.deuk                    # pydantic v2 모델
+```
+
+- 소스 여럿 → `.deuk` 하나. 필드 번호 = 선언 순서
+- `// infer:` 줄 = 검토할 판단: 정수 폭, TS `number`, 문자열 유니온, 바뀐 키 이름
+- `.deuk` 로 못 담는 것(유니온, 샘플마다 다른 타입) = 멈춤
+- 문자열 JSON enum = `string` 유지. dpjson enum = 정수
+- C#, C++, Rust 등 코드 = 에이전트 스킬이 `.deuk` 작성, `deukpack gen` 으로 확인
+- `.ts` = 프로젝트에 `typescript` 필요. pydantic = `--python <실행파일>` 로 인터프리터 지정
 
 ### 프로젝트 설정으로 쓰기
 

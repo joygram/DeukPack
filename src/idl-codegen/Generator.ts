@@ -366,6 +366,7 @@ function pythonNative(
   return [
     ...rust.map((file) => ({ artifact: 'python-native', path: `native/src/${file.path}`, content: file.content })),
     { artifact: 'python-native', path: 'native/Cargo.toml', content: render('native/Cargo.toml.hbs') },
+    { artifact: 'python-native', path: 'native/pyproject.toml', content: render('native/pyproject.toml.hbs') },
     { artifact: 'python-native', path: 'native/src/lib.rs', content: render('native/lib.rs.hbs') },
     { artifact: 'python-native', path: 'native/src/bridge_rt.rs', content: render('native/bridge_rt.rs.hbs') },
     { artifact: 'python-native', path: 'native/src/bridge.rs', content: bridge },

@@ -16,11 +16,14 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 ## 생성 단위
 
-- 단위 = IDL 원본 파일 하나 (`sourceModule`). protobuf의 `.proto` 하나 = 생성물 한 벌과 같음
-- 원본 파일 하나 → 언어마다 객체 파일 하나 + 코덱 파일 하나 (언어 관례상 헤더, 소스 쌍은 한 벌로 셈)
+- 단위 = namespace 하나 (`sourceModule`). IDL 파일 이름, 파일 나눔과 무관
+- 모듈 이름 = namespace 마디를 snake_case 로 바꿔 `_` 로 이음 (`MyGame.Dto` → `my_game_dto`)
+- namespace 하나 → 언어마다 객체 파일 하나 + 코덱 파일 하나 (언어 관례상 헤더, 소스 쌍은 한 벌로 셈)
+- 같은 namespace 를 쓰는 IDL 파일 여럿 = 한 모듈로 합침
+- 서로 다른 namespace 가 같은 모듈 이름이 되면 생성 실패
 - 런타임 = 스키마와 무관한 파일 하나 (C++ = 헤더, 소스 쌍)
-- record마다 파일 금지. 스키마 전체를 한 파일에 몰기 금지
-- 다른 원본 파일의 타입 = 그 파일의 생성물을 import
+- record마다 파일 금지
+- 다른 namespace 의 타입 = 그 namespace 의 생성물을 import
 
 ## 코덱 = 필드당 한 줄
 
@@ -56,6 +59,9 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - native 다리 = pydantic-core 방식 (`cls.__new__`, `__dict__`, fields_set). dict 경유, 재검증 없음
 - native 필드 키 = 묶은 모델 속성 이름. 컨테이너, enum 멤버 = `dp_native.py` import 시 한 번 넘김
 - native 빌드 = 사용 측 몫 (cargo). 확장 없으면 `dp_native` import 실패
+- native 휠 = `native/pyproject.toml` (maturin). 확장 자리 = `dp_native.py` 옆, 없으면 설치된 휠
+- Pyodide 휠 = `deukpack native pyodide --version <Pyodide 버전>` → `<python 출력>/pyodide/*.whl` (wasm32-emscripten)
+- Pyodide 휠 빌드 = Linux (Windows 는 WSL 경유). 도구 = rustup, git, Pyodide 와 같은 판의 Python. 나머지는 캐시에 설치
 - `python.models` 없는 `python.native` = native 객체 출력. `native/` 크레이트만, 모듈 `dp_native_obj`. pydantic 모델, Python 코덱 미생성
 - native 객체 = record마다 Rust 레코드를 든 클래스. 생성자 키워드 = 스키마 필드 이름, `pack(format)`, `unpack(data, format)`, `==`
 - native 객체 속성 = 읽을 때 변환. 컨테이너 = list, set, dict
