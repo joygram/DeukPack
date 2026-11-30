@@ -34,6 +34,8 @@ public static class Program
         bool proto,
         Action<T, IDpWriter> write,
         Func<T, IDpReader, T> read,
+        Func<T, string, byte[]> pack,
+        Func<byte[], string, T> unpack,
         Func<T, T, string?> diff,
         Func<T> make,
         TextWriter log)
@@ -76,7 +78,17 @@ public static class Program
                 // foreign bytes -> object, compared field by field in memory with the record under test
                 byte[] foreign = File.ReadAllBytes(Path.Combine(oracle, stem));
                 T back = read(make(), DpSerializer.CreateReader(format, new DpInput(foreign)));
-                log.Write("read\t" + stem + "\t" + (diff(record, back) ?? "ok") + "\n");
+                string? readDiff = diff(record, back);
+                if (format == DpFormat.DpPack && readDiff == null)
+                {
+                    // the dedicated path (Pack / Unpack) must agree with the writer / reader path: same bytes out,
+                    // same record in
+                    readDiff = pack(record, DpFormat.DpPack).AsSpan().SequenceEqual(packed.ToBytes())
+                        ? diff(record, unpack(foreign, DpFormat.DpPack))
+                        : "<dedicated pack bytes>";
+                }
+
+                log.Write("read\t" + stem + "\t" + (readDiff ?? "ok") + "\n");
 
                 steps += 2;
                 // A protobuf message has no boundary of its own, so xpb carries one record per input.
@@ -149,6 +161,24 @@ public static class Program
                 verdict = "other-error " + detail.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
             }
 
+            if (format == DpFormat.DpPack && verdict == "protocol-error")
+            {
+                // the dedicated path rejects what the reader path rejects
+                try
+                {
+                    unpack(File.ReadAllBytes(Path.Combine(malformedDir, entry)), DpFormat.DpPack);
+                    verdict = "accepted by the dedicated path";
+                }
+                catch ({{errorType}})
+                {
+                }
+                catch (Exception error)
+                {
+                    string detail = error.GetType().Name + ": " + error.Message;
+                    verdict = "other-error " + detail.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+                }
+            }
+
             log.Write("malformed\t" + entry + "\t" + verdict + "\n");
         }
 
@@ -169,7 +199,7 @@ public static class Program
         using var log = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
         int total = 0;
 {{#each records}}
-        total += RunRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Write, {{qualifiedType}}Codec.Read, {{qualifiedType}}Codec.Diff, () => new {{qualifiedType}}(), log);
+        total += RunRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Write, {{qualifiedType}}Codec.Read, {{qualifiedType}}Codec.Pack, {{qualifiedType}}Codec.Unpack, {{qualifiedType}}Codec.Diff, () => new {{qualifiedType}}(), log);
 {{/each}}
         log.Write("done\t" + total.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n");
         log.Flush();

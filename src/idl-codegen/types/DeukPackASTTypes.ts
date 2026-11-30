@@ -56,6 +56,8 @@ export interface DeukPackEnum {
   docComment?: string;
   languageAttributes?: Record<string, string[]>;
   valueComments?: { [key: string]: string };
+  /** member -> its text (`Member = 1 "text"`): the json format's form of the member */
+  valueTexts?: { [key: string]: string };
   annotations?: { [key: string]: string };
 }
 

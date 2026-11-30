@@ -591,6 +591,23 @@ public sealed class DpInput
         buf = new byte[RefillChunk];
     }
 
+    // the next two bytes are a, b: consumed and true; otherwise nothing consumed
+    public bool TakeIf2(int a, int b)
+    {
+        if (end - pos < 2 && !Ensure(2))
+        {
+            return false;
+        }
+
+        if (buf[pos] != a || buf[pos + 1] != b)
+        {
+            return false;
+        }
+
+        pos += 2;
+        return true;
+    }
+
     public bool Ensure(int count)
     {
         while (end - pos < count)
@@ -639,6 +656,11 @@ public sealed class DpInput
 
     public void Need(int count)
     {
+        if (end - pos >= count)
+        {
+            return;
+        }
+
         if (!Ensure(count))
         {
             throw Dp.Error("unexpected end of input, " + Dp.N(count) + " more byte(s) required");
@@ -652,6 +674,11 @@ public sealed class DpInput
 
     public int Byte()
     {
+        if (pos < end)
+        {
+            return buf[pos++];
+        }
+
         Need(1);
         return buf[pos++];
     }
@@ -735,6 +762,12 @@ public sealed class DpInput
 
     public uint Varint()
     {
+        // one byte: most ids, lengths and counts
+        if (pos < end && buf[pos] < 0x80)
+        {
+            return buf[pos++];
+        }
+
         ulong result = 0;
         for (int shift = 0; shift < 35; shift += 7)
         {
@@ -776,6 +809,12 @@ public interface IDpWriter
     // true when the format leaves zero values of fields without presence or declared default off the wire (proto3)
     bool DropsZero => false;
 
+    // true when the format leaves an empty collection off the wire whatever the field's cardinality (dppack)
+    bool DropsEmpty => false;
+
+    // true when an implicit scalar or enum that holds its default is not sent: the reading codec fills it (dppack)
+    bool OmitsDefaults => false;
+
     // The next list or set of scalars writes each element under its own tag (xpb unpacked: proto2's default,
     // [packed = false]). Formats without packing ignore it.
     void Unpacked() { }
@@ -810,6 +849,12 @@ public interface IDpReader
     // true when the format drops zero values from the wire, so an absent required field reads as zero.
     bool AbsentIsZero { get; }
 
+    // true when the format leaves empty collections off the wire, so an absent collection reads as empty (dppack)
+    bool AbsentIsEmpty => false;
+
+    // true when the writing codec leaves off a field that holds its default: an absent one is filled (dppack)
+    bool FillsDefaults => false;
+
     bool AtEnd();
     void StructBegin(DpFieldTable fields);
     void StructEnd();
@@ -842,6 +887,10 @@ public interface IDpReader
 
 public sealed class DpPackWriter : IDpWriter
 {
+    public bool DropsEmpty => true;
+
+    public bool OmitsDefaults => true;
+
     private readonly DpOutput output;
     private int depth;
 
@@ -949,6 +998,10 @@ public sealed class DpPackWriter : IDpWriter
 
 public sealed class DpPackReader : IDpReader
 {
+    public bool AbsentIsEmpty => true;
+
+    public bool FillsDefaults => true;
+
     private readonly DpInput input;
     private int depth;
     private int lastType;
@@ -1009,6 +1062,19 @@ public sealed class DpPackReader : IDpReader
 
         // an id past the int range cannot be a schema field: report it as unknown
         return id > int.MaxValue ? -1 : (int)id;
+    }
+
+    // The schema predicts the next header: [type][varint id], ids below 128 one byte, so the prediction is one
+    // two-byte compare. A miss consumes nothing and the generated loop reads on.
+    public bool NextIs(int type, int id)
+    {
+        if (id >= 0x80 || !input.TakeIf2(type, id))
+        {
+            return false;
+        }
+
+        lastType = type;
+        return true;
     }
 
     public void FieldEnd()
@@ -4221,10 +4287,16 @@ public static class DpField
         w.FieldEnd();
     }
 
+    // a collection, a string or a binary that is not optional: empty and absent are the same value, so a format
+    // that drops empties (dppack) leaves the empty one off and reads an absent one as empty
+    private static bool NoPresence<T>(IDpCodec<T> codec) => codec.IsCollection || codec.Wire == DpType.String || codec.Wire == DpType.Binary;
+
     // required: an unset reference is an error
     public static void Required<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, string field, bool unpacked = false)
     {
         if (value is null) throw new {{errorType}}("required field " + field + " is unset");
+        // a format that drops empty collections (dppack) leaves one off, whatever the cardinality
+        if (NoPresence(codec) && w.DropsEmpty && codec.IsZero(value)) return;
         Put(w, id, name, codec, value, unpacked);
     }
 
@@ -4246,6 +4318,8 @@ public static class DpField
     {
         if (value is null) return;
         if (!hasDefault && !codec.IsRecord && w.DropsZero && codec.IsZero(value)) return;
+        // a string with a declared default is written while empty: absent means the default there
+        if ((codec.IsCollection || !hasDefault) && NoPresence(codec) && w.DropsEmpty && codec.IsZero(value)) return;
         Put(w, id, name, codec, value, unpacked);
     }
 
@@ -4259,7 +4333,7 @@ public static class DpField
     public static T Missing<T>(IDpReader r, bool seen, IDpCodec<T> codec, T current, string field)
     {
         if (seen) return current;
-        if (!r.AbsentIsZero) throw new {{errorType}}("required field " + field + " is missing");
+        if (!r.AbsentIsZero && !(NoPresence(codec) && r.AbsentIsEmpty)) throw new {{errorType}}("required field " + field + " is missing");
         return codec.Zero();
     }
 
@@ -4270,7 +4344,22 @@ public static class DpField
     }
 
     // an implicit field not on the wire of a format that drops zero values is zero there
-    public static T Absent<T>(IDpReader r, bool seen, IDpCodec<T> codec, T current) => !seen && r.AbsentIsZero ? codec.Zero() : current;
+    public static T Absent<T>(IDpReader r, bool seen, IDpCodec<T> codec, T current) => !seen && (r.AbsentIsZero || r.FillsDefaults || (NoPresence(codec) && r.AbsentIsEmpty)) ? codec.Zero() : current;
+
+    // the same float by its bits: -0 is not 0 (a field is compared to its default before it is sent)
+    public static bool SameBits(double a, double b) => global::System.BitConverter.DoubleToInt64Bits(a) == global::System.BitConverter.DoubleToInt64Bits(b);
+
+    public static bool SameBytes(byte[] a, byte[] b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Length != b.Length) return false;
+        for (int k = 0; k < a.Length; k += 1)
+        {
+            if (a[k] != b[k]) return false;
+        }
+
+        return true;
+    }
 }
 // Pack / Unpack of every record codec, once.
 public static class DpRecordIo
@@ -4299,6 +4388,152 @@ public static class DpRecordIo
         }
 
         return record;
+    }
+}
+
+// The dppack dedicated path (a record codec's DpWrite / DpRead): what DpPackWriter and DpPackReader do, on the
+// output and the input directly.
+public static class DpDirect
+{
+    public static void Envelope(DpOutput output)
+    {
+        output.Byte(Dp.Magic0);
+        output.Byte(Dp.Magic1);
+        output.Byte(Dp.Version);
+        output.Byte(Dp.FormatPack);
+    }
+
+    public static void Envelope(DpInput input)
+    {
+        if (input.Byte() != Dp.Magic0 || input.Byte() != Dp.Magic1)
+        {
+            throw Dp.Error("dppack magic missing");
+        }
+
+        int version = input.Byte();
+        if (version != Dp.Version)
+        {
+            throw Dp.Error("unsupported dppack version " + Dp.N(version));
+        }
+
+        int format = input.Byte();
+        if (format != Dp.FormatPack)
+        {
+            throw Dp.Error("envelope format " + Dp.N(format) + " is not dppack");
+        }
+    }
+
+    public static bool Bool(DpInput input)
+    {
+        int value = input.Byte();
+        if (value > 1)
+        {
+            throw Dp.Error("bool byte " + Dp.N(value) + " is neither 0 nor 1");
+        }
+
+        return value == 1;
+    }
+
+    public static string String(DpInput input) => input.TakeUtf8(Dp.CheckLength(input.Varint()));
+
+    public static byte[] Binary(DpInput input) => input.Take(Dp.CheckLength(input.Varint()));
+
+    public static int ListBegin(DpInput input, int elementType)
+    {
+        int actual = input.Byte();
+        if (actual != elementType)
+        {
+            throw Dp.TypeMismatch(elementType, actual);
+        }
+
+        return Dp.CheckCount(input.Varint());
+    }
+
+    public static int MapBegin(DpInput input, int keyType, int valueType)
+    {
+        int key = input.Byte();
+        int value = input.Byte();
+        if (key != keyType)
+        {
+            throw Dp.TypeMismatch(keyType, key);
+        }
+
+        if (value != valueType)
+        {
+            throw Dp.TypeMismatch(valueType, value);
+        }
+
+        return Dp.CheckCount(input.Varint());
+    }
+
+    // A value the schema does not know, skipped by its wire type.
+    public static void Skip(DpInput input, int type, int level)
+    {
+        Dp.CheckDepth(level);
+        switch (type)
+        {
+            case DpType.Bool:
+            case DpType.Byte:
+            case DpType.SByte:
+                input.Advance(1);
+                return;
+            case DpType.Int16:
+            case DpType.UInt16:
+                input.Advance(2);
+                return;
+            case DpType.Int32:
+            case DpType.UInt32:
+            case DpType.Float:
+                input.Advance(4);
+                return;
+            case DpType.Int64:
+            case DpType.UInt64:
+            case DpType.Double:
+                input.Advance(8);
+                return;
+            case DpType.String:
+            case DpType.Binary:
+                input.Advance(Dp.CheckLength(input.Varint()));
+                return;
+            case DpType.Struct:
+                for (;;)
+                {
+                    int inner = input.Byte();
+                    if (inner == DpType.Stop)
+                    {
+                        return;
+                    }
+
+                    input.Varint();
+                    Skip(input, inner, level + 1);
+                }
+
+            case DpType.List:
+            case DpType.Set:
+            {
+                int element = input.Byte();
+                int count = Dp.CheckCount(input.Varint());
+                for (int k = 0; k < count; k += 1) Skip(input, element, level + 1);
+                return;
+            }
+
+            case DpType.Map:
+            {
+                int key = input.Byte();
+                int value = input.Byte();
+                int count = Dp.CheckCount(input.Varint());
+                for (int k = 0; k < count; k += 1)
+                {
+                    Skip(input, key, level + 1);
+                    Skip(input, value, level + 1);
+                }
+
+                return;
+            }
+
+            default:
+                throw Dp.Error("unknown dppack wire type " + Dp.N(type));
+        }
     }
 }
 }

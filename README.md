@@ -1,10 +1,165 @@
-# DeukPack
+<p align="center"><img src="docs/public/assets/deuki.png" alt="Deuki, the DeukPack mascot" width="160"></p>
 
-A code generator that turns one IDL into typed objects and serializers.
+<h1 align="center">DeukPack</h1>
+
+<p align="center"><b>Shape your data once. Let the generator, not people and not AI, keep every language in line.</b></p>
+
+<p align="center">One schema → types and serializers for TypeScript, JavaScript, Python, C#, C++, Rust.<br>
+However many languages, whoever writes the code: one set of bytes.</p>
+
+<p align="center">Up to <b>21× faster</b> than protobuf-compatible | up to <b>37× faster</b> than JSON<br>
+6 languages × 6 formats cross-checked | zero runtime dependencies</p>
+
+## Why DeukPack in the AI era
+
+- The more code AI writes, the more drift piles up at language and service boundaries
+- Agents guess field names and types from memory → `Id` for `id`, `"1"` for `1`
+- That drift compiles. It breaks after release, in another language
+- **DeukPack gives the agent a contract, not a guess.** The schema file is the answer key
+- The agent's job: edit the schema, run `deukpack gen`, write logic on the generated types. Done
+- AI never rewrites serializers or byte compatibility → the generator makes them the same every time
+- A wrong field = a compile error. Runtime incidents move to build time
+- `npm i deukpack` registers the DeukPack skill. Claude Code, Codex and Gemini CLI know how to use it
+
+## What research and the industry point to
+
+| Study | Finding | Where DeukPack fits |
+|---|---|---|
+| [Mündler et al., PLDI 2025][r1] | 94% of LLM compile errors are failed type checks | types come from the schema; nothing to guess |
+| 〃 | Type constraints alone cut compile errors by over half | generated types constrain the agent |
+| [Zhang et al., ISSTA 2025][r2] | Real-world code hallucinations: API, project context | the schema file is the answer key |
+| [Spracklen et al., USENIX Sec 2025][r3] | 5.2% to 21.7% of AI-suggested packages do not exist | runtime ships inside; nothing to install |
+| [JSONSchemaBench, 2025][r4] | Schema-constrained output: faster, better quality | schema-first is where the field is going |
+
+[r1]: https://arxiv.org/abs/2504.09246
+[r2]: https://arxiv.org/abs/2409.20550
+[r3]: https://www.usenix.org/conference/usenixsecurity25/presentation/spracklen
+[r4]: https://arxiv.org/abs/2501.10868
+
+- Major LLM APIs take JSON Schema for structured output → the schema becomes the contract for AI output
+- Agent Skills: the standard for teaching agents a tool → DeukPack ships its skill; agents just run the CLI
+- The shift: from "write better prompts" to "give the agent a contract"
+
+## Stop the debt that shows up after you ship
+
+| Debt that comes later | With DeukPack |
+|---|---|
+| Speed: JSON first, binary rewrite when traffic grows | Format = one argument. `'dpjson'` → `'dppack'`, same calls |
+| Languages: hand-port for every new client | one more `--lang` |
+| Drift: hand-synced DTOs slowly diverge | edit schema + regenerate is the only path |
+| Dependencies: serializer versions per language | runtime ships inside the output |
+| AI code: agent-written serializers pile up | serializers belong to the generator |
+| Lock-in: remove the tool, everything breaks | output is plain source; it still builds |
+
+## The same data lives four times
+
+- C++ server, C# client, Python tools, TS web → four copies of the same `Hero`
+- One new field = four edits. Miss one and it breaks at runtime, after release
+- Each language brings its own serializer → integer widths, empty values, missing fields differ
+
+## The idea
+
+- **One schema is the source of truth.** Code in each language is its shadow
+- **People and AI write logic.** The generator writes types and bytes
+- **Same schema → same code, same bytes.** Every run
+- **Output is plain source.** Delete DeukPack and the project still builds
+
+## For legacy and for AI-native
+
+| | Legacy system | AI-native project |
+|---|---|---|
+| Start from | your `.proto` `.thrift` as they are | `.deuk` from day one |
+| Existing peers | protobuf, Thrift bytes stay compatible | `dppack` at full speed |
+| Adopt by | one message, one service at a time | agent edits schema → regenerate |
+| Existing code | `--no-serializer`: swap in objects only | generated types are the contract |
+| You get | new languages, faster formats, no rewrite | no guessed types, reproducible output |
+
+- Python serializes the pydantic models you already have (`python.models`)
+- Generated code carries its runtime → no extra package, no versions to keep in step
+
+## Speed: change the format, get the speed
+
+- `dppack` vs protobuf-compatible: pack **×3.3 to ×21**, unpack **×3.2 to ×14** faster
+- `dppack` vs JSON: pack **×4.8 to ×37**, unpack **×9.8 to ×26** faster
+- Size: a large tree record is 7,038 bytes as JSON, 2,780 as `dppack`
+- Harness per language: tinybench, pyperf, Google Benchmark, BenchmarkDotNet, criterion
+- Full tables: [Performance](#performance)
+
+## Compatibility: checked, not claimed
+
+- Both directions against official implementations: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`
+- Across six languages: bytes from one language read by the other five and compared
+- 30 directions × 6 formats; only passing cells get ✅. [Support matrix](#support-matrix)
+
+## Where multi-language setups used to break
+
+| Used to break | DeukPack |
+|---|---|
+| Types written per language | all generated from one schema |
+| Missing fields, empty values | `required` `optional` in the schema |
+| Integer width, sign | schema width; Python range-checks |
+| Serializer library versions | runtime ships inside the output |
+| Adding a language | one more `--lang` |
+
+## Where to use it
+
+- Packets between a game server and its clients (Unity C#, web TS)
+- Messages between services in different languages (queues, RPC, sockets)
+- Save files, caches, logs: data kept as bytes
+- DTOs that frontend and backend used to sync by hand
 
 **Languages:** [English](README.md) · [한국어](README.ko.md)
 
 Made by deuklab. Homepage and manual: [deuklab.com/deukpack](https://deuklab.com/deukpack). npm: `deukpack`.
+
+## Quick start
+
+```bash
+npm i -D deukpack                  # per project (global CLI: npm i -g deukpack)
+npx deukpack gen hero.deuk --lang typescript --out generated
+```
+
+`hero.deuk`:
+
+```deuk
+namespace Dto
+
+struct Hero {
+  1> required int32 id
+  2> required string name
+  3> optional float hp
+}
+```
+
+`main.ts`:
+
+```ts
+import { Hero } from './generated/hero';
+import { HeroCodec } from './generated/hero.codec';
+
+const hero = new Hero();
+hero.id = 1;
+hero.name = 'Deuki';
+const bytes = HeroCodec.pack(hero, 'dppack');      // Uint8Array
+const back = HeroCodec.unpack(bytes, 'dppack');    // Hero
+```
+
+- Node.js 18 or later, for the CLI only
+- `generated/` = objects, codecs and their runtime. The app installs nothing else
+- Other languages: `--lang csharp,python,cpp,rust,javascript`
+- Calls per language: [Using the generated code](#using-the-generated-code)
+
+## Update
+
+```bash
+npm i -D deukpack@latest           # per project (global: npm i -g deukpack@latest)
+npx deukpack --version
+npx deukpack gen                   # regenerate: deukpack.json, or the same gen arguments as before
+```
+
+- Regenerate after every update. Generated runtime = the version that wrote it
+- Commit the regenerated folder together with the version bump
+- Releases and changes: [GitHub releases](https://github.com/joygram/DeukPack/releases)
 
 ## Scope
 
@@ -47,8 +202,8 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 
 | language | harness | runtime | memory |
 |---|---|---|---|
-| typescript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | heapUsed growth after gc |
-| javascript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | heapUsed growth after gc |
+| typescript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | V8 sampling heap profiler |
+| javascript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | V8 sampling heap profiler |
 | python | [pyperf 2.11.0](https://github.com/psf/pyperf) | CPython 3.14.5 | tracemalloc peak |
 | cpp | [Google Benchmark 1.9.1](https://github.com/google/benchmark) | MSVC 195136260 | operator new counter |
 | csharp | [BenchmarkDotNet 0.15.8.0](https://github.com/dotnet/BenchmarkDotNet) | .NET 11.0.0 | MemoryDiagnoser |
@@ -58,23 +213,23 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 
 | dppack, ops/s (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 2.36M / 6.07M | 540K / 775K | 154K / 236K | 16K / 26K |
-| javascript | 2.81M / 11.5M | 697K / 1.30M | 183K / 301K | 19K / 38K |
-| python | 604K / 374K | 103K / 65K | 26K / 17K | 4K / 2K |
-| cpp | 16.4M / 20.1M | 7.15M / 2.53M | 2.46M / 462K | 357K / 133K |
-| csharp | 24.4M / 18.2M | 4.77M / 2.77M | 1.19M / 623K | 167K / 76K |
-| rust | 7.49M / 12.8M | 2.89M / 2.52M | 1.39M / 530K | 274K / 73K |
+| typescript | 39.8M / 79.4M | 2.62M / 2.50M | 711K / 556K | 149K / 92K |
+| javascript | 39.1M / 78.5M | 2.79M / 2.50M | 696K / 556K | 146K / 103K |
+| python | 1.01M / 572K | 270K / 141K | 32K / 20K | 11K / 3K |
+| cpp | 32.6M / 60.8M | 17.2M / 10.5M | 3.31M / 556K | 835K / 199K |
+| csharp | 49.7M / 86.4M | 11.6M / 14.0M | 2.44M / 1.52M | 421K / 247K |
+| rust | 35.9M / 116.6M | 16.8M / 6.10M | 5.66M / 696K | 1.07M / 125K |
 
 **2. dppack vs other formats**: ×N = dppack is N times as fast (geometric mean over records). Below ×1 = slower
 
 | dppack speed vs (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×2.3 / ×2.5 | ×1.0 / ×1.0 | ×1.3 / ×1.6 | ×4.8 / ×5.7 |
-| javascript | ×2.7 / ×3.8 | ×1.0 / ×1.0 | ×1.3 / ×2.0 | ×5.4 / ×8.2 |
-| python | ×1.7 / ×1.9 | ×1.2 / ×1.2 | ×1.4 / ×1.2 | ×2.4 / ×6.4 |
-| cpp | ×1.5 / ×1.4 | ×1.2 / ×1.0 | ×1.3 / ×1.1 | ×3.2 / ×4.7 |
-| csharp | ×1.5 / ×1.3 | ×1.2 / ×1.0 | ×1.3 / ×1.1 | ×4.0 / ×6.1 |
-| rust | ×1.7 / ×1.4 | ×1.0 / ×1.0 | ×1.2 / ×1.1 | ×3.4 / ×6.2 |
+| typescript | ×21 / ×14 | ×7.6 / ×4.2 | ×9.8 / ×7.0 | ×37 / ×26 |
+| javascript | ×21 / ×12 | ×6.7 / ×3.0 | ×8.8 / ×5.5 | ×35 / ×25 |
+| python | ×4.0 / ×3.2 | ×2.4 / ×1.9 | ×2.9 / ×1.9 | ×4.8 / ×10.0 |
+| cpp | ×3.6 / ×3.8 | ×2.3 / ×2.1 | ×2.7 / ×2.3 | ×6.4 / ×9.8 |
+| csharp | ×3.3 / ×5.0 | ×2.7 / ×3.1 | ×2.8 / ×3.6 | ×9.1 / ×22 |
+| rust | ×8.0 / ×4.5 | ×5.0 / ×2.6 | ×5.5 / ×3.1 | ×16 / ×17 |
 
 **3. Encoded size**: bytes per record. Smaller = less network and disk
 
@@ -83,34 +238,36 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 | Point | 17 | 17 | 15 | 9 | 24 |
 | Flat | 130 | 122 | 162 | 83 | 316 |
 | Bundles | 596 |  | 722 | 483 | 1215 |
-| Tree | 3462 | 2839 | 4849 | 2851 | 7038 |
+| Tree | 2780 | 2839 | 4849 | 2851 | 7038 |
 
 **4. Memory**: heap bytes per call, pack / unpack, and how many times less than other formats. Smaller = less GC. Python = peak held during the call, others = total allocated
 
 | dppack heap bytes per call (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 715 / 334 | 1K / 1K | 12K / 12K | 41K / 66K |
-| javascript | 810 / 316 | 1K / 2K | 12K / 11K | 41K / 66K |
-| python | 767 / 1K | 702 / 4K | 1K / 8K | 7K / 105K |
-| cpp | 41 / 32 | 154 / 37 | 620 / 2K | 6K / 13K |
-| csharp | 400 / 104 | 512 / 312 | 3K / 4K | 12K / 23K |
-| rust | 72 / 41 | 520 / 180 | 2K / 3K | 8K / 15K |
+| typescript | 224 / 40 | 257 / 610 | 7K / 6K | 5K / 24K |
+| javascript | 225 / 40 | 272 / 791 | 8K / 6K | 5K / 24K |
+| python | 736 / 1K | 685 / 4K | 1K / 8K | 6K / 104K |
+| cpp | 17 / 0 | 130 / 5 | 596 / 2K | 3K / 13K |
+| csharp | 48 / 72 | 160 / 280 | 624 / 3K | 3K / 21K |
+| rust | 17 / 0 | 130 / 26 | 596 / 2K | 3K / 12K |
 
 | dppack uses N× less memory than (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×3.2 / ×5.2 | ×1.1 / ×1.0 | ×1.4 / ×1.7 | ×5.1 / ×3.7 |
-| javascript | ×3.1 / ×5.2 | ×1.0 / ×1.0 | ×1.4 / ×1.8 | ×1.8 / ×3.5 |
-| python | ×0.9 / ×1.0 | ×1.1 / ×1.0 | ×0.9 / ×1.0 | ×1.6 / ×1.2 |
-| cpp | ×8.3 / ×39 | ×1.3 / ×1.0 | ×2.2 / ×3.1 | ×7.4 / ×11 |
-| csharp | ×1.2 / ×1.6 | ×1.2 / ×1.0 | ×0.9 / ×1.2 | ×6.4 / ×5.4 |
-| rust | ×1.3 / ×3.3 | ×1.0 / ×1.1 | ×0.8 / ×1.1 | ×2.4 / ×3.7 |
+| typescript | ×16 / ×18 | ×2.8 / ×3.1 | ×4.3 / ×5.2 | ×19 / ×18 |
+| javascript | ×16 / ×17 | ×2.7 / ×3.1 | ×4.1 / ×5.0 | ×17 / ×17 |
+| python | ×1.0 / ×1.0 | ×1.2 / ×1.0 | ×1.0 / ×1.0 | ×1.7 / ×1.2 |
+| cpp | ×15 / ×46 | ×2.1 / ×2.0 | ×3.5 / ×4.1 | ×12 / ×12 |
+| csharp | ×2.2 / ×2.0 | ×1.5 / ×1.2 | ×1.5 / ×1.5 | ×23 / ×6.6 |
+| rust | ×4.9 / ×5.4 | ×3.7 / ×2.5 | ×2.8 / ×2.2 | ×8.9 / ×6.8 |
 <!-- bench:end -->
 
 - Machine, method and every format: [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
 
 ## AI agents
 
-- `npm i -g deukpack` registers the DeukPack skill at `~/.claude/skills/deukpack/`
+- `npm i deukpack` (global or project) registers the DeukPack skill for three agents
+- Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
+- Agents present in your home get it; none found = all three
 - Agents that read Agent Skills (Claude Code and others) then know how to write IDL, generate and call codecs
 - Register again: `deukpack skill`. Skip at install: `DEUKPACK_NO_SKILL=1`
 - Skill source: [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
@@ -128,16 +285,6 @@ struct Hero {
 ```
 
 - Full grammar: [docs/public/IDL.md](docs/public/IDL.md)
-
-## Install
-
-```bash
-npm i -g deukpack                  # CLI on PATH: deukpack
-npx deukpack --version             # or run without installing
-```
-
-- Needs Node.js 18 or later
-- The generated code needs no DeukPack package: each output carries its own runtime
 
 ## Usage
 
@@ -190,6 +337,8 @@ deukpack gen --config <file>       # another config file
 - `python.models` in `deukpack.json`: codecs read and write your own pydantic models, no object module
 - `python.scalarChoice`: a `bool | int | float | str` field carried as one record
 - `python.native: true`: adds a pyo3 crate (`native/`) and `dp_native.py`, the Rust codec over your models
+- `python.native: true` without `python.models`: the pyo3 crate alone, module `dp_native_obj`, no pydantic
+- Native objects: `Point(x=1)`, `p.x`, `p.pack()`, `Point.unpack(data)`; each class holds the Rust record
 - `python.native` build: cargo, on the machine that runs Python
 
 ## Development
@@ -226,7 +375,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <language> [--idl <file>] [--fuz
 
 ## Deferred
 
-- Excel integration · Unity (UPM) · VS Code extension · DB · MCP
+- Excel integration · Unity (UPM) · VS Code extension · DB
 - Languages: Java, Elixir
 
 ## License

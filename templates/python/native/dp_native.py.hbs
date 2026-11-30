@@ -37,12 +37,14 @@ def _shape(annotation):
 
 
 def _attribute(model, schema_name):
-    # the python attribute a schema field names (a schema name may carry _ against an IDL keyword)
+    # the python attribute a schema field names
     fields = model.model_fields
     if schema_name in fields:
         return schema_name
-    if schema_name.endswith("_") and schema_name[:-1] in fields:
-        return schema_name[:-1]
+    # a model DeukPack generated names its members in python style and keeps the schema names beside them
+    for entry in getattr(model, "dp_schema", {}).get("fields", ()):
+        if entry["schema_name"] == schema_name and entry["member_name"] in fields:
+            return entry["member_name"]
     raise ImportError("bound model " + model.__name__ + " has no field " + schema_name)
 
 
@@ -62,6 +64,9 @@ def _init():
         table = {}
         for member, wire in pairs:
             found = enum_type.__members__.get(member)
+            if found is None and issubclass(enum_type, enum.IntEnum) and wire in enum_type._value2member_map_:
+                # an enum DeukPack generated names its members in python style; its value is the wire value
+                found = enum_type(wire)
             if found is None:
                 raise ImportError("bound enum " + name + " has no member " + member)
             table[wire] = found

@@ -240,11 +240,15 @@ export function planSchema(schema: CanonicalObjectSchema): readonly SerRecord[] 
 
 export const SERIALIZER_FORMATS = ['dppack', 'xtbinary', 'xtcompact', 'dpjson', 'dpcsv', 'xpb'] as const;
 
-export function formatsFor(_language: string): readonly SerializerFormat[] {
-  return SERIALIZER_FORMATS;
+// json, json-sparse (specs/json.md): the formats another JSON library reads and writes, in the languages below
+export const JSON_FORMATS = ['json', 'json-sparse'] as const;
+const JSON_LANGUAGES: ReadonlySet<string> = new Set(['rust', 'typescript', 'javascript']);
+
+export function formatsFor(language: string): readonly SerializerFormat[] {
+  return JSON_LANGUAGES.has(language) ? [...SERIALIZER_FORMATS, ...JSON_FORMATS] : SERIALIZER_FORMATS;
 }
 
-export type SerializerFormat = (typeof SERIALIZER_FORMATS)[number];
+export type SerializerFormat = (typeof SERIALIZER_FORMATS)[number] | (typeof JSON_FORMATS)[number];
 
 export interface SerializerGeneratedFile {
   readonly artifact: 'ser-runtime' | 'ser-file' | 'ser-codec' | 'ser-gate-host' | 'ser-bench-host';

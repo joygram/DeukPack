@@ -110,12 +110,15 @@ const allLanguages = emitAllLanguages();
 
 // What the fixture must reach is the whole space, not a recorded snapshot of it: every schema kind the
 // object contract names, every cardinality, and every language that owns a template directory.
+// A language whose records come out of its serializer backend (rust: model and codec are one emission) has no
+// standalone object stage; its serializer gate below builds and runs them.
+const SERIALIZER_ONLY = ['rust'];
 const floor = {
   schemaKinds: ['bigint', 'binary', 'bool', 'enum', 'float', 'integer', 'list', 'map', 'record', 'set', 'string'],
   cardinalities: ['implicit', 'optional', 'required'],
   languages: fs
     .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() && !SERIALIZER_ONLY.includes(entry.name))
     .map((entry) => entry.name)
     .sort(),
 };
@@ -188,7 +191,7 @@ if (!triSyntaxAgreed) {
 
 const declaredLanguages = fs
   .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
+  .filter((entry) => entry.isDirectory() && !SERIALIZER_ONLY.includes(entry.name))
   .map((entry) => entry.name)
   .sort();
 
@@ -256,7 +259,7 @@ if (emptyCells.length > 0) {
   );
 }
 
-for (const language of ['typescript', 'javascript', 'python', 'cpp', 'csharp']) {
+for (const language of ['typescript', 'javascript', 'python', 'cpp', 'csharp', ...SERIALIZER_ONLY]) {
   const serializer = runTsx([path.join(__dirname, 'compile-gate', 'serializer-gate.ts'), language]);
   process.stdout.write(serializer.stdout ?? '');
   if (serializer.status !== 0) {

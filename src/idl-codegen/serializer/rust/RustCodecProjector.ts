@@ -37,6 +37,28 @@ export function rustIdent(name: string): string {
   return said;
 }
 
+// A record member's identifier: the schema name; Rust's own keywords are raw identifiers.
+export function rustMember(schemaName: string): string {
+  return rustIdent(schemaName);
+}
+
+// An enum's variant identifiers, by member schema name: UpperCamelCase, the form Rust names a variant in
+// (CDATA_SECTION -> CdataSection). An enum whose members would fold into one identifier, or into one that is
+// not an identifier, keeps every schema name as it is.
+function rustVariantNames(members: readonly string[]): Map<string, string> {
+  const camel = (name: string): string =>
+    name
+      .split(/[^0-9A-Za-z]+/)
+      .filter((part) => part.length > 0)
+      .map((part) => part[0]!.toUpperCase() + (/[a-z]/.test(part) ? part.slice(1) : part.slice(1).toLowerCase()))
+      .join('');
+  const folded = new Map(members.map((name) => [name, camel(name)]));
+  const idents = [...folded.values()];
+  const usable = idents.every((ident) => /^[A-Za-z]/.test(ident) && rustIdent(ident) === ident && ident !== 'Self')
+    && new Set(idents).size === new Set(members).size;
+  return usable ? folded : new Map(members.map((name) => [name, rustIdent(name)]));
+}
+
 function moduleSegments(namespace: readonly string[]): string[] {
   return namespace.flatMap((part) => part.split(/::|\./)).filter((part) => part.length > 0).map(rustIdent);
 }
@@ -92,6 +114,24 @@ interface Context {
   // every record's field nodes by schema name, for record-valued defaults
   readonly fieldNodes: Map<CanonicalRecord, Map<string, SerNode>>;
   readonly namespace: string;
+  // the record whose fields are being projected, and every record's directly held records (by path)
+  readonly holder: string;
+  readonly held: Map<string, readonly string[]>;
+}
+
+// A record held directly by a field of `context.holder` is boxed only when it holds the holder back, directly or
+// through other directly held records: that is the one case the holder would have no size.
+function needsBox(context: Context, path: string): boolean {
+  const seen = new Set<string>();
+  const queue = [path];
+  while (queue.length > 0) {
+    const at = queue.pop()!;
+    if (at === context.holder) return true;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    queue.push(...(context.held.get(at) ?? []));
+  }
+  return false;
 }
 
 function enumInfo(context: Context, typeName: string): EnumInfo {
@@ -137,7 +177,7 @@ function rustType(node: SerNode, context: Context, boxed: boolean): string {
       return enumInfo(context, node.typeName).path;
     case 'record': {
       const path = recordPath(context, node.typeName);
-      return boxed ? `${STD_BOX}<${path}>` : path;
+      return boxed && needsBox(context, path) ? `${STD_BOX}<${path}>` : path;
     }
     case 'list':
       return `${STD_VEC}<${rustType(node.element, context, false)}>`;
@@ -242,10 +282,11 @@ function literal(node: SerNode, value: CanonicalValue, context: Context): string
         const field = target.fields.find((item) => item.schemaName === given.schemaName);
         if (!field) continue;
         const fieldNode = plan.get(field.schemaName)!;
-        const inner = literal(fieldNode, given.value, { ...context, namespace: namespaceOfPath(path) });
+        const inside: Context = { ...context, namespace: namespaceOfPath(path), holder: path };
+        const inner = literal(fieldNode, given.value, inside);
         if (inner === undefined) continue;
-        const wrapped = fieldValue(fieldNode, field.cardinality, inner);
-        assignments.push(`v.${rustIdent(field.schemaName)} = ${wrapped};`);
+        const wrapped = fieldValue(fieldNode, field.cardinality, inner, inside);
+        assignments.push(`v.${rustMember(field.schemaName)} = ${wrapped};`);
       }
       return `{ let mut v = <${path} as ::std::default::Default>::default(); ${assignments.join(' ')} v }`;
     }
@@ -263,14 +304,20 @@ function enumByWire(node: SerNode & { kind: 'enum' }, decimal: string, context: 
   return variant ? `${info.path}::${variant}` : undefined;
 }
 
-// A field holds a record boxed and an optional value wrapped.
-function fieldValue(node: SerNode, cardinality: string, inner: string): string {
-  const boxed = node.kind === 'record' ? `${STD_BOX}::new(${inner})` : inner;
+// A field holds a record boxed where the holder needs it (needsBox) and an optional value wrapped.
+function fieldValue(node: SerNode, cardinality: string, inner: string, context: Context): string {
+  const boxed = node.kind === 'record' && needsBox(context, recordPath(context, node.typeName)) ? `${STD_BOX}::new(${inner})` : inner;
   const optional = cardinality === 'optional' && !['list', 'set', 'map'].includes(node.kind);
   return optional ? `${STD_OPTION}::Some(${boxed})` : boxed;
 }
 
 // ── codec lines ─────────────────────────────────────────────────────────
+
+// the dppack wire type byte of each SerWire (DpType in ser_runtime)
+const WIRE_RAW: Readonly<Record<string, number>> = {
+  Bool: 2, Byte: 3, SByte: 4, Int16: 5, UInt16: 6, Int32: 7, UInt32: 8, Int64: 9, UInt64: 10,
+  Float: 11, Double: 12, String: 13, Binary: 14, Struct: 15, List: 16, Set: 17, Map: 18,
+};
 
 const OP_TAG: Readonly<Record<string, string>> = {
   bool: 'TBool', i8: 'TI8', u8: 'TU8', i16: 'TI16', u16: 'TU16', i32: 'TI32', u32: 'TU32',
@@ -286,8 +333,9 @@ function tagOf(node: SerNode, context: Context, boxed: boolean): string {
     case 'enum':
       return `TEnum<${enumInfo(context, node.typeName).path}>`;
     case 'record': {
-      const tag = `TRec<${recordPath(context, node.typeName)}>`;
-      return boxed ? `TBox<${tag}>` : tag;
+      const held = recordPath(context, node.typeName);
+      const tag = `TRec<${held}>`;
+      return boxed && needsBox(context, held) ? `TBox<${tag}>` : tag;
     }
     case 'list':
       return `TList<${tagOf(node.element, context, false)}>`;
@@ -430,8 +478,9 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     const path = names.add(source.name, source.qualifiedName, source.namespace);
     const variants = new Map<string, string>();
     const members = new Map<string, string>();
+    const variantName = rustVariantNames(source.values.map((value) => value.name));
     for (const value of source.values) {
-      const ident = rustIdent(value.name);
+      const ident = variantName.get(value.name)!;
       if (!variants.has(value.integer.decimal)) variants.set(value.integer.decimal, ident);
       members.set(value.name, variants.get(value.integer.decimal)!);
     }
@@ -441,6 +490,14 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     const path = names.add(source.name, source.qualifiedName, source.namespace);
     records.set(path, source);
     return path;
+  });
+  const held = new Map<string, readonly string[]>();
+  schema.records.forEach((source, index) => {
+    const inside = moduleSegments(source.namespace).join('::');
+    held.set(
+      recordPaths[index]!,
+      plans[index]!.fields.flatMap((field) => (field.node.kind === 'record' ? [names.resolve(field.node.typeName, inside)] : [])),
+    );
   });
 
   const model: RustModule = { name: '', children: [], items: [] };
@@ -467,7 +524,15 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     item.push(`pub enum ${name} {`);
     for (const [wire, variant] of declared) item.push(`    ${variant} = ${wire},`);
     item.push('}');
-    const aliases = source.values.filter((value) => info.variants.get(value.integer.decimal) !== rustIdent(value.name));
+    // a member that repeats an earlier member's wire value: a constant of the enum, under its schema name
+    const firstOfWire = new Set<string>();
+    const aliases = source.values.filter((value) => {
+      if (!firstOfWire.has(value.integer.decimal)) {
+        firstOfWire.add(value.integer.decimal);
+        return false;
+      }
+      return true;
+    });
     if (aliases.length > 0) {
       item.push(`impl ${name} {`);
       const seen = new Set(declared.map(([, variant]) => variant));
@@ -479,6 +544,17 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       }
       item.push('}');
     }
+    // the member's text: what the json format writes for it (the text the IDL declares, the member's name otherwise)
+    item.push(`impl ${name} {`);
+    item.push("    pub fn as_str(&self) -> &'static str {");
+    item.push('        match self {');
+    for (const [wire, variant] of declared) {
+      const text = source.values.find((value) => value.integer.decimal === wire)!.text;
+      item.push(`            ${name}::${variant} => ${JSON.stringify(text)},`);
+    }
+    item.push('        }');
+    item.push('    }');
+    item.push('}');
     if (zero !== undefined) {
       item.push(`impl ::std::default::Default for ${name} {`);
       item.push(`    fn default() -> Self { ${name}::${zero} }`);
@@ -495,7 +571,9 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('        }');
     codecLines.push('    }');
     codecLines.push('}');
-    codecLines.push(`impl DpEnumWire for ${path} { fn dp_from_wire(wire: i32) -> DpResult<Self> { ${path}::dp_from_wire(wire) } fn dp_to_wire(self) -> i32 { self as i32 } }`);
+    // (wire, text) per declared wire value: the first member that declares the value gives its text
+    const texts = declared.map(([wire]) => `(${wire}, ${JSON.stringify(source.values.find((value) => value.integer.decimal === wire)!.text)})`);
+    codecLines.push(`impl DpEnumWire for ${path} { const DP_TEXTS: DpEnumTexts = &[${texts.join(', ')}]; fn dp_from_wire(wire: i32) -> DpResult<Self> { ${path}::dp_from_wire(wire) } fn dp_to_wire(self) -> i32 { self as i32 } }`);
     codecLines.push('');
   }
 
@@ -505,22 +583,26 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     const path = recordPaths[index]!;
     const segments = moduleSegments(source.namespace);
     const namespace = segments.join('::');
-    const context: Context = { names, enums, records, fieldNodes: planByRecord, namespace };
+    const context: Context = { names, enums, records, fieldNodes: planByRecord, namespace, holder: path, held };
     const name = rustIdent(source.name);
 
     // model
     const fieldDecls: string[] = [];
     const defaults: string[] = [];
+    const taken = new Map<string, string>();
     plan.fields.forEach((field, fieldIndex) => {
       const canonical = source.fields[fieldIndex]!;
-      const member = rustIdent(field.schemaName);
+      const member = rustMember(field.schemaName);
+      const other = taken.get(member);
+      if (other !== undefined) throw new Error(`[rust] ${source.name}: fields ${other} and ${field.schemaName} share the member ${member}`);
+      taken.set(member, field.schemaName);
       const base = rustType(field.node, context, true);
       const type = isOptionField(field) ? `${STD_OPTION}<${base}>` : base;
       fieldDecls.push(`    pub ${member}: ${type},`);
       let initial: string | undefined;
       if (canonical.default.kind === 'value') {
         const inner = literal(field.node, canonical.default.value, context);
-        if (inner !== undefined) initial = fieldValue(field.node, field.cardinality, inner);
+        if (inner !== undefined) initial = fieldValue(field.node, field.cardinality, inner, context);
       }
       if (initial === undefined) {
         initial = isOptionField(field) ? `${STD_OPTION}::None` : STD_DEFAULT;
@@ -548,15 +630,39 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     const writeBody: string[] = [];
     const seenDecls: string[] = [];
     const readCases: string[] = [];
+    const orderedReads: string[] = [];
     const checks: string[] = [];
+    // the dppack dedicated path (ser_runtime "dppack dedicated path")
+    const directWrite: string[] = [];
+    const directSeen: string[] = [];
+    const directPredicted: string[] = [];
+    const directCases: string[] = [];
+    const directChecks: string[] = [];
+    // per field left off while it holds its default: the test that it differs
+    const omittable: string[] = [];
     plan.fields.forEach((field) => {
-      const member = `self.${rustIdent(field.schemaName)}`;
+      const member = `self.${rustMember(field.schemaName)}`;
       const option = isOptionField(field);
       const collection = ['list', 'set', 'map'].includes(field.node.kind);
       const required = field.cardinality === 'required';
       const tag = tagOf(field.node, context, true);
       const unpacked = field.unpacked ? 'true' : 'false';
       const name = rustString(field.schemaName);
+
+      // empty and absent are the same value: a collection always; a string or binary that is not optional and has
+      // no declared default for an absent one to come back as
+      const text = field.node.kind === 'scalar' && (field.node.op === 'string' || field.node.op === 'binary');
+      const droppable = collection || (text && !option && !(field.cardinality === 'implicit' && field.declaredDefault));
+      // the field differs from its default (`base` is the record's default value): a float by its bits, -0 is not 0
+      const float = field.node.kind === 'scalar' && (field.node.op === 'f32' || field.node.op === 'f64');
+      const baseMember = `base.${rustMember(field.schemaName)}`;
+      const differs =
+        field.cardinality === 'implicit' && !option && (field.node.kind === 'scalar' || field.node.kind === 'enum')
+          ? float
+            ? `${member}.to_bits() != ${baseMember}.to_bits()`
+            : `${member} != ${baseMember}`
+          : undefined;
+      if (differs) omittable.push(differs);
 
       // write
       if (option) {
@@ -566,15 +672,54 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
         // declared default is left off a format that drops zero values while it holds zero
         const skip = field.cardinality === 'optional' && collection
           ? 'Empty'
+          : droppable
+            ? 'EmptyOnDrop'
           : field.cardinality === 'implicit' && !field.declaredDefault && field.node.kind !== 'record'
             ? 'ZeroOnDrop'
             : 'Never';
-        writeBody.push(`dp_write_field::<${tag}>(w, ${field.id}, ${name}, &${member}, DpSkip::${skip}, ${unpacked})?;`);
+        const write = `dp_write_field::<${tag}>(w, ${field.id}, ${name}, &${member}, DpSkip::${skip}, ${unpacked})?;`;
+        // codec to codec (dppack) an implicit scalar or enum that holds its default is left off: the reading codec
+        // fills its own default in
+        writeBody.push(differs ? `if base.map_or(true, |base| ${differs}) { ${write} }` : write);
+      }
+
+      // dedicated path: [type][varint id] as literal bytes, then the value through its tag
+      {
+        const head = [WIRE_RAW[field.node.wire]!];
+        for (let rest = field.id >>> 0; ; rest >>>= 7) {
+          if (rest >= 0x80) head.push((rest & 0x7f) | 0x80);
+          else { head.push(rest); break; }
+        }
+        const headBytes = `&[${head.map((b) => `${b}u8`).join(', ')}]`;
+        if (option) {
+          directWrite.push(`dp_direct_opt::<${tag}>(o, ${headBytes}, &${member}, depth)?;`);
+        } else {
+          const direct = `dp_direct_field::<${tag}>(o, ${headBytes}, &${member}, ${droppable}, depth)?;`;
+          directWrite.push(differs ? `if ${differs} { ${direct} }` : direct);
+        }
+        const wrap = (value: string): string => (option ? `${STD_OPTION}::Some(${value})` : value);
+        // a collection has no presence: empty is not written, absent reads as empty, required or not
+        // a collection without presence that was not on the wire is the empty one: what the record held is emptied
+        const emptied = droppable && !option;
+        const mark = (required && !droppable) || emptied ? ` seen${field.id} = true;` : '';
+        // in write order: a header that matches is taken with no dispatch; a miss consumes nothing
+        if (head.length === 2) {
+          directPredicted.push(`if c.take_if2(${head[0]}, ${head[1]}) { ${member} = ${wrap(`<${tag} as DpTag>::direct_take(c, depth)?`)};${mark} }`);
+        }
+        directCases.push(`${field.id} => { ${member} = ${wrap(`dp_direct_take::<${tag}>(c, ty, depth)?`)};${mark} }`);
+        if (required && !droppable) {
+          directSeen.push(`let mut seen${field.id} = false;`);
+          directChecks.push(`if !seen${field.id} { return dp_fail(${rustString(`required field ${plan.name}.${field.schemaName} is missing`)}); }`);
+        }
+        if (emptied) {
+          directSeen.push(`let mut seen${field.id} = false;`);
+          directChecks.push(`if !seen${field.id} { ${member}.clear(); }`);
+        }
       }
 
       // diff (gate only)
-      const a = `a.${rustIdent(field.schemaName)}`;
-      const b = `b.${rustIdent(field.schemaName)}`;
+      const a = `a.${rustMember(field.schemaName)}`;
+      const b = `b.${rustMember(field.schemaName)}`;
       if (option) {
         diffBody.push(`match (&${a}, &${b}) {`);
         diffBody.push(`    (${STD_OPTION}::None, ${STD_OPTION}::None) => {}`);
@@ -590,9 +735,18 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       }
 
       // read
-      const tracked = field.cardinality !== 'optional';
+      // tracked: a check below reads whether the field was on the wire (a required field, or one absent is zero for)
+      const tracked =
+        required ||
+        (field.cardinality !== 'optional' && (collection || (!field.declaredDefault && (field.node.kind === 'scalar' || field.node.kind === 'enum'))));
       const take = `dp_take::<${tag}>(r)?`;
       readCases.push(`${field.id} => { ${member} = ${option ? `${STD_OPTION}::Some(${take})` : take};${tracked ? ` seen${field.id} = true;` : ''} }`);
+      // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
+      // consumes nothing and the loop below reads the rest.
+      const direct = `<${tag} as DpTag>::take(r)?`;
+      orderedReads.push(
+        `if r.next_is(<${tag} as DpTag>::WIRE, ${field.id}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${tracked ? ` seen${field.id} = true;` : ''} }`,
+      );
       if (tracked) seenDecls.push(`let mut seen${field.id} = false;`);
 
       const where = rustString(`${plan.name}.${field.schemaName}`);
@@ -601,24 +755,64 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
         if (selfRequired) {
           checks.push(`dp_required_self(seen${field.id}, ${where})?;`);
         } else {
-          if (!collection) zeroBody.push(`record.${rustIdent(field.schemaName)} = <${tag} as DpTag>::zero();`);
-          checks.push(`dp_required::<${tag}>(r, seen${field.id}, &mut ${member}, ${where})?;`);
+          if (!collection) zeroBody.push(`record.${rustMember(field.schemaName)} = <${tag} as DpTag>::zero();`);
+          checks.push(`${droppable ? 'dp_required_collection' : 'dp_required'}::<${tag}>(r, seen${field.id}, &mut ${member}, ${where})?;`);
         }
       } else if (tracked && (collection || (!field.declaredDefault && (field.node.kind === 'scalar' || field.node.kind === 'enum')))) {
         // a wire that drops zero values: absent is zero there (a collection: empty, declared default or not)
-        checks.push(`dp_absent::<${tag}>(r, seen${field.id}, &mut ${member});`);
+        checks.push(`${droppable ? 'dp_absent_collection' : 'dp_absent'}::<${tag}>(r, seen${field.id}, &mut ${member});`);
       }
     });
 
     const fieldTable = plan.fields.map((field) => `(${field.id}, ${rustString(field.schemaName)})`).join(', ');
     codecLines.push(`impl ${path} {`);
     codecLines.push(`    pub const DP_FIELDS: DpFieldTable = &[${fieldTable}];`);
-    codecLines.push(`    pub fn dp_pack(&self, format: &str) -> DpResult<Vec<u8>> { dp_pack_record(self, format) }`);
-    codecLines.push(`    pub fn dp_unpack(data: Vec<u8>, format: &str) -> DpResult<Self> { dp_unpack_record(data, format, ${rustString(plan.name)}) }`);
+    // dppack goes the dedicated path; every other format through its writer / reader
+    // inline: a format named by a literal at the call site picks its path at compile time
+    codecLines.push('    #[inline]');
+    codecLines.push(`    pub fn dp_pack(&self, format: &str) -> DpResult<Vec<u8>> { if format == "dppack" { dp_direct_pack(self) } else { dp_pack_record(self, format) } }`);
+    codecLines.push('    #[inline]');
+    codecLines.push(`    pub fn dp_unpack(data: Vec<u8>, format: &str) -> DpResult<Self> { if format == "dppack" { dp_direct_unpack(&data, ${rustString(plan.name)}) } else { dp_unpack_record(data, format, ${rustString(plan.name)}) } }`);
+    if (omittable.length > 0) {
+      // the record's default value, built once: what a field is compared to before it is sent codec to codec
+      codecLines.push('    #[inline]');
+      codecLines.push(`    pub fn dp_base() -> &'static Self { static BASE: ::std::sync::OnceLock<${path}> = ::std::sync::OnceLock::new(); BASE.get_or_init(::std::default::Default::default) }`);
+    }
     codecLines.push('}');
     codecLines.push(`impl DpRecord for ${path} {`);
     codecLines.push(`    const DP_FLAT: bool = ${plan.flat ? 'true' : 'false'};`);
     codecLines.push(`    const DP_PROTO: bool = ${plan.proto ? 'true' : 'false'};`);
+    // A record of fixed-width fields that are always written: its bytes are one array, appended in one step.
+    let fixedWrite: string[] | undefined;
+    {
+      // envelope 4 + per field [type][varint id] + its fixed width + STOP 1, when every field is always written
+      const WIDTH: Readonly<Record<string, number>> = { bool: 1, i8: 1, u8: 1, i16: 2, u16: 2, i32: 4, u32: 4, i64: 8, u64: 8, f32: 4, f64: 8 };
+      let size: number | undefined = 5;
+      const lets: string[] = [];
+      const bytes: string[] = [];
+      for (const field of plan.fields) {
+        const width = field.node.kind === 'enum' ? 4 : field.node.kind === 'scalar' ? WIDTH[field.node.op] : undefined;
+        if (size === undefined || width === undefined || isOptionField(field)) { size = undefined; break; }
+        let idBytes = 1;
+        for (let rest = field.id >>> 7; rest > 0; rest >>>= 7) idBytes += 1;
+        size += 1 + idBytes + width;
+        bytes.push(`${WIRE_RAW[field.node.wire]!}u8`);
+        for (let rest = field.id >>> 0; ; rest >>>= 7) {
+          if (rest >= 0x80) bytes.push(`${(rest & 0x7f) | 0x80}u8`);
+          else { bytes.push(`${rest}u8`); break; }
+        }
+        const member = `self.${rustMember(field.schemaName)}`;
+        if (width === 1) {
+          bytes.push(field.node.kind === 'scalar' && field.node.op === 'u8' ? member : `${member} as u8`);
+        } else {
+          const b = `b${field.id}`;
+          lets.push(`let ${b} = ${field.node.kind === 'enum' ? `${member}.dp_to_wire()` : member}.to_le_bytes();`);
+          for (let at = 0; at < width; at += 1) bytes.push(`${b}[${at}]`);
+        }
+      }
+      if (size !== undefined) fixedWrite = [...lets, `o.extend_from_slice(&[${[...bytes, '0u8'].join(', ')}]);`];
+      codecLines.push(`    const DP_DIRECT_SIZE: Option<usize> = ${size === undefined ? 'None' : `Some(${size})`};`);
+    }
     codecLines.push('    // A record whose required fields hold their zero values.');
     codecLines.push('    fn dp_zero() -> Self {');
     codecLines.push(`        let mut record = <Self as ::std::default::Default>::default();`);
@@ -628,12 +822,16 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('    }');
     codecLines.push('    fn dp_write(&self, w: &mut dyn DpWriter) -> DpResult<()> {');
     codecLines.push(`        w.struct_begin(${path}::DP_FIELDS)?;`);
+    if (omittable.length > 0) {
+      codecLines.push(`        let base: Option<&${path}> = if w.omits_defaults() { Some(${path}::dp_base()) } else { None };`);
+    }
     codecLines.push(indent(writeBody, 8));
     codecLines.push('        w.struct_end()');
     codecLines.push('    }');
     codecLines.push('    fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()> {');
     codecLines.push(`        r.struct_begin(${path}::DP_FIELDS)?;`);
     codecLines.push(indent(seenDecls, 8));
+    codecLines.push(indent(orderedReads, 8));
     codecLines.push('        loop {');
     codecLines.push('            let id = r.field_begin()?;');
     codecLines.push('            if id == 0 { break; }');
@@ -645,6 +843,38 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('        }');
     codecLines.push('        r.struct_end()?;');
     codecLines.push(indent(checks, 8));
+    codecLines.push('        Ok(())');
+    codecLines.push('    }');
+    if (fixedWrite) codecLines.push('    #[inline]');
+    codecLines.push('    fn dp_direct_write(&self, o: &mut Vec<u8>, depth: usize) -> DpResult<()> {');
+    codecLines.push('        dp_direct_depth(depth)?;');
+    if (omittable.length > 0) codecLines.push(`        let base = ${path}::dp_base();`);
+    if (fixedWrite && omittable.length > 0) {
+      // every field away from its default: the bytes are the one array; otherwise field by field
+      codecLines.push(`        if ${omittable.map((one) => `(${one})`).join(' && ')} {`);
+      codecLines.push(indent(fixedWrite, 12));
+      codecLines.push('            return Ok(());');
+      codecLines.push('        }');
+      codecLines.push(indent([...directWrite, 'o.push(0);'], 8));
+    } else {
+      codecLines.push(indent(fixedWrite ?? [...directWrite, 'o.push(0);'], 8));
+    }
+    codecLines.push('        Ok(())');
+    codecLines.push('    }');
+    codecLines.push('    fn dp_direct_read(&mut self, c: &mut DpCursor<\'_>, depth: usize) -> DpResult<()> {');
+    codecLines.push('        dp_direct_depth(depth)?;');
+    codecLines.push(indent(directSeen, 8));
+    codecLines.push(indent(directPredicted, 8));
+    codecLines.push('        loop {');
+    codecLines.push('            let ty = c.byte()?;');
+    codecLines.push('            if ty == 0 { break; }');
+    codecLines.push('            let id = c.field_id()?;');
+    codecLines.push('            match id {');
+    codecLines.push(indent(directCases, 16));
+    codecLines.push('                _ => c.skip(ty, depth)?,');
+    codecLines.push('            }');
+    codecLines.push('        }');
+    codecLines.push(indent(directChecks, 8));
     codecLines.push('        Ok(())');
     codecLines.push('    }');
     codecLines.push('}');

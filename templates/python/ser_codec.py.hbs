@@ -4,8 +4,11 @@ from .{{runtimeModule}} import (
     dp_bool, dp_i8, dp_u8, dp_i16, dp_u16, dp_i32, dp_u32, dp_i64, dp_u64, dp_f32, dp_f64, dp_string, dp_binary,
     dp_enum, dp_record, dp_choice, dp_list_of, dp_set_of, dp_map_of,
     dp_write_required, dp_write_optional, dp_write_implicit, dp_read, dp_missing, dp_missing_self, dp_absent,
-    dp_pack, dp_unpack, dp_blank, dp_bound, dp_bound_enum, dp_bound_shape, DP_UNSET,
+    dp_pack, dp_unpack, dp_blank, dp_bound, dp_bound_enum, dp_bound_shape, dp_same_float, DP_UNSET,
+    DpPackWriter, DpPackReader,
+    _as_i8, _as_u8, _as_i16, _as_u16, _as_i32, _as_u32, _as_i64, _as_u64, _fround, _utf8_encode, _utf8_decode, _fail,
 )
+import struct
 {{#each imports}}
 from {{module}} import {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
 {{/each}}
@@ -91,6 +94,14 @@ class {{recordName}}Codec:
     @staticmethod
     def write(record: {{recordName}}, w) -> None:
         w.struct_begin(_{{recordName}}_FIELDS)
+        if w.__class__ is DpPackWriter:
+            # dppack dedicated path: the same bytes on the writer's own buffer, a fixed-width field in one
+            # struct call with its header
+            out = w._out
+            buf = out._buf
+{{{directWrite}}}
+            w.struct_end()
+            return
 {{{writeBody}}}
         w.struct_end()
 
@@ -100,6 +111,18 @@ class {{recordName}}Codec:
         held = record.__dict__
         marked = record.__pydantic_fields_set__
 {{{seenDeclarations}}}
+        if r.__class__ is DpPackReader:
+            # dppack dedicated path: the headers in write order straight off the input the reader holds; a miss
+            # consumes nothing and the loop below reads the rest
+            source = r._in
+            data = source._buf
+            pos = source._pos
+{{{directPredicted}}}
+            source._pos = pos
+        elif r.predicts:
+            next_is = r.next_is
+{{{orderedReads}}}
+            pass
         while True:
             field_id = r.field_begin()
             if field_id == 0:

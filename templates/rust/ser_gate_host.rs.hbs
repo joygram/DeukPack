@@ -112,8 +112,17 @@ fn run_record<T: DpRecord + DpDiff>(stage: &Path, name: &str, log: &mut impl Wri
 
             // foreign bytes -> object, compared field by field in memory with the record under test
             let foreign = read_file(&oracle.join(&stem));
-            let back = read_record::<T>(format, foreign);
-            let _ = writeln!(log, "read\t{}\t{}", stem, verdict(&record, back));
+            let mut read_verdict = verdict(&record, read_record::<T>(format, foreign.clone()));
+            if format == "dppack" && read_verdict == "ok" {
+                // the dedicated path (dp_pack / dp_unpack of dppack) must agree with the writer / reader path:
+                // same bytes out, same record in
+                read_verdict = match (dp_direct_pack(&record), pack(&record, format, 1)) {
+                    (Ok(direct), Ok(written)) if direct == written => verdict(&record, dp_direct_unpack::<T>(&foreign, name)),
+                    (Err(error), _) => format!("error dedicated pack {}", error),
+                    _ => "<dedicated pack bytes>".to_owned(),
+                };
+            }
+            let _ = writeln!(log, "read\t{}\t{}", stem, read_verdict);
             steps += 2;
             // A protobuf message has no boundary of its own, so xpb carries one record per input.
             if format == "xpb" {
@@ -171,12 +180,21 @@ fn run_record<T: DpRecord + DpDiff>(stage: &Path, name: &str, log: &mut impl Wri
         }
         let format = entry[entry.rfind('.').map(|at| at + 1).unwrap_or(0)..].to_owned();
         let data = read_file(&malformed.join(&entry));
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_record::<T>(&format, data).map(|_| ())));
-        let verdict = match outcome {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_record::<T>(&format, data.clone()).map(|_| ())));
+        let mut verdict = match outcome {
             Ok(Ok(())) => "accepted".to_owned(),
             Ok(Err(_)) => "protocol-error".to_owned(),
             Err(_) => "other-error panic".to_owned(),
         };
+        if format == "dppack" && verdict == "protocol-error" {
+            // the dedicated path rejects what the reader path rejects
+            let direct = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dp_direct_unpack::<T>(&data, name).map(|_| ())));
+            match direct {
+                Ok(Ok(())) => verdict = "accepted by the dedicated path".to_owned(),
+                Ok(Err(_)) => {}
+                Err(_) => verdict = "other-error panic".to_owned(),
+            }
+        }
         let _ = writeln!(log, "malformed\t{}\t{}", entry, verdict);
     }
     steps

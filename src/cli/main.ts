@@ -23,7 +23,7 @@ usage:
   deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
   deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>]
-  deukpack skill    registers the DeukPack skill for AI agents (~/.claude/skills/deukpack); npm i -g does it too
+  deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
 
   init              writes ${CONFIG_FILE} in the current directory: the IDL and, per language, where its code goes
   gen (no idl)      generates every language ${CONFIG_FILE} names, each into its own directory
@@ -53,6 +53,7 @@ interface GenJob {
   readonly serializer: boolean;
   readonly cppAllocator: CppAllocatorMode;
   readonly pythonBind?: PythonBind;
+  readonly pythonNativeObjects?: boolean;
 }
 
 function names(file: string, key: string, value: unknown): string[] {
@@ -62,17 +63,26 @@ function names(file: string, key: string, value: unknown): string[] {
   return value as string[];
 }
 
-function pythonBindOf(file: string, python: DeukpackConfig['python']): PythonBind | undefined {
-  if (python === undefined) return undefined;
+// "native": true with models adds the Rust codec over them; without models the output is the native objects alone
+function pythonOf(file: string, python: DeukpackConfig['python']): { pythonBind?: PythonBind; pythonNativeObjects?: boolean } {
+  if (python === undefined) return {};
   if (!python || typeof python !== 'object' || Array.isArray(python)) fail(`${file}: "python" must be an object`);
   for (const key of Object.keys(python)) if (!['models', 'scalarChoice', 'native'].includes(key)) fail(`${file}: unknown key "python.${key}"`);
+  if (python.native !== undefined && typeof python.native !== 'boolean') fail(`${file}: python.native must be true or false`);
+  if (python.models === undefined) {
+    // no models of the caller's: the records themselves as native objects, no pydantic
+    if (python.scalarChoice !== undefined) fail(`${file}: python.scalarChoice goes with python.models`);
+    if (!python.native) fail(`${file}: "python" needs models, or native: true`);
+    return { pythonNativeObjects: true };
+  }
   const models = names(file, 'python.models', python.models);
   if (models.length === 0) fail(`${file}: python.models must name at least one module`);
-  if (python.native !== undefined && typeof python.native !== 'boolean') fail(`${file}: python.native must be true or false`);
   return {
-    models,
-    scalarChoice: python.scalarChoice === undefined ? [] : names(file, 'python.scalarChoice', python.scalarChoice),
-    ...(python.native ? { native: true } : {}),
+    pythonBind: {
+      models,
+      scalarChoice: python.scalarChoice === undefined ? [] : names(file, 'python.scalarChoice', python.scalarChoice),
+      ...(python.native ? { native: true } : {}),
+    },
   };
 }
 
@@ -154,7 +164,7 @@ function readConfig(file: string): GenJob {
     targets,
     serializer: config.serializer ?? true,
     cppAllocator: allocator(config.cppAllocator ?? 'std'),
-    ...(config.python !== undefined ? { pythonBind: pythonBindOf(file, config.python)! } : {}),
+    ...pythonOf(file, config.python),
   };
 }
 
@@ -202,6 +212,7 @@ function gen(job: GenJob): void {
       gateArtifacts: false,
       cppAllocator: job.cppAllocator,
       ...(job.pythonBind ? { pythonBind: job.pythonBind } : {}),
+      ...(job.pythonNativeObjects ? { pythonNativeObjects: true } : {}),
     });
     writeOutput(out, lang, files);
     process.stdout.write(`[deukpack] ${lang}: ${files.length} files -> ${out}\n`);
@@ -220,10 +231,10 @@ function main(argv: string[]): void {
   if (argv[0] === 'init') return init(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
   if (argv[0] === 'skill') {
-    // AI 에이전트용 득팩 스킬 → ~/.claude/skills/deukpack (설치 때 자동, 이 명령은 다시 등록)
+    // AI 에이전트용 득팩 스킬 → Claude Code, Codex, Gemini CLI 스킬 폴더 (설치 때 자동, 이 명령은 다시 등록)
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { registerSkill } = require(path.join(__dirname, '..', '..', 'scripts', 'register-skill.js')) as { registerSkill(): string };
-    process.stdout.write(`[deukpack] skill registered: ${registerSkill()}\n`);
+    const { registerSkill } = require(path.join(__dirname, '..', '..', 'scripts', 'register-skill.js')) as { registerSkill(): string[] };
+    for (const line of registerSkill()) process.stdout.write(`[deukpack] skill registered: ${line}\n`);
     return;
   }
   fail(`unknown command "${argv[0]}"`);

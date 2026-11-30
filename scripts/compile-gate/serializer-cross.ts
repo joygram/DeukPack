@@ -43,12 +43,13 @@ interface Side {
 }
 
 function clearDir(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
+  // a file a just-ended host or an indexer still holds is released within moments (Windows: EBUSY)
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   fs.mkdirSync(dir, { recursive: true });
 }
 
 function runHost(side: Side, what: string): Map<string, string> {
-  fs.rmSync(path.join(side.stage, 'out'), { recursive: true, force: true });
+  fs.rmSync(path.join(side.stage, 'out'), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   const run = side.spec.buildAndRun(side.stage, side.sources, ROOT, side.platform);
   if (run.status !== 0 || !/^done\t/m.test(run.stdout)) {
     throw new Error(`${side.language} host failed while ${what} (exit ${run.status}):\n${run.stdout}\n${run.stderr}`);
@@ -137,7 +138,7 @@ function main(): void {
       for (const name of fs.readdirSync(path.join(side.stage, 'out'))) {
         // the packed file itself: <Record>.<case>.<format>, no .back / .stream suffix (the record name may hold dots: ns.Record)
         const format = name.slice(name.lastIndexOf('.') + 1);
-        if ((SERIALIZER_FORMATS as readonly string[]).includes(format)) fs.copyFileSync(path.join(side.stage, 'out', name), path.join(keep, name));
+        if ((formatsFor(side.language) as readonly string[]).includes(format)) fs.copyFileSync(path.join(side.stage, 'out', name), path.join(keep, name));
       }
       packed.set(side.language, keep);
     }
@@ -161,6 +162,8 @@ function main(): void {
         for (const plan of plans) {
           for (const caseName of CASES) {
             for (const format of formatsFor(consumer.language)) {
+              // a format only one of the two languages has (json, json-sparse) is not crossed
+              if (!formatsFor(producer.language).includes(format)) continue;
               if (!carries(plan, format)) continue;
               const stem = `${plan.name}.${caseName}.${format}`;
               const where = `${input.label}/${pair}/${stem}`;
@@ -179,10 +182,12 @@ function main(): void {
     console.log(`[cross] ${input.label}: ${plans.length} records, ${languages.length} languages packed and cross-unpacked`);
   }
 
-  const formats = formatsFor(languages[0]!);
-  console.log(`[cross] ${'packed by -> unpacked by'.padEnd(26)} | ${formats.map((f) => f.padEnd(9)).join(' | ')}`);
+  // every format any of the languages has; `-` where the pair does not share it
+  const formats = [...new Set(languages.flatMap((language) => formatsFor(language)))];
+  const mark = (held: boolean | undefined): string => (held === undefined ? '-' : held ? 'O' : 'X');
+  console.log(`[cross] ${'packed by -> unpacked by'.padEnd(26)} | ${formats.map((f) => f.padEnd(11)).join(' | ')}`);
   for (const [pair, byFormat] of verdict) {
-    console.log(`[cross] ${pair.padEnd(26)} | ${formats.map((f) => (byFormat.get(f) === false ? 'X' : 'O').padEnd(9)).join(' | ')}`);
+    console.log(`[cross] ${pair.padEnd(26)} | ${formats.map((f) => mark(byFormat.get(f)).padEnd(11)).join(' | ')}`);
   }
   if (errors.length > 0) {
     for (const line of errors.slice(0, 60)) console.error(`[cross] FAIL ${line}`);

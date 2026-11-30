@@ -14,7 +14,6 @@ pub struct Ctx {
     pub enum_wire: Vec<Py<PyDict>>,
     pub by_class: Py<PyDict>,
     pub new_: Py<PyAny>,
-    pub setattr: Py<PyAny>,
     pub k_dict: Py<PyString>,
     pub k_set: Py<PyString>,
     pub k_extra: Py<PyString>,
@@ -42,13 +41,22 @@ pub fn seq<'py>(py: Python<'py>, shape: &str, items: Vec<Bound<'py, PyAny>>) -> 
     })
 }
 
+// object.__setattr__ through the C API, as pydantic-core's force_setattr does: BaseModel's own __setattr__ is not
+// run, and no python-level call is made per attribute.
+fn force_set(obj: &Bound<'_, PyAny>, name: &Bound<'_, PyString>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let status = unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value.as_ptr()) };
+    if status == -1 { Err(PyErr::fetch(obj.py())) } else { Ok(()) }
+}
+
 // cls.__new__(cls); __dict__, every field set, no extra, no private
 pub fn finish<'py>(py: Python<'py>, c: &Ctx, k: usize, d: Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
     let obj = c.new_.bind(py).call1((c.classes[k].bind(py),))?;
-    let set = c.setattr.bind(py);
-    set.call1((&obj, c.k_dict.bind(py), d))?;
-    set.call1((&obj, c.k_set.bind(py), PySet::new(py, c.names[k].bind(py).iter())?))?;
-    set.call1((&obj, c.k_extra.bind(py), py.None()))?;
-    set.call1((&obj, c.k_private.bind(py), py.None()))?;
+    // the set of field names, copied from the frozen one in a single C call
+    let marked = unsafe { Bound::from_owned_ptr_or_err(py, pyo3::ffi::PySet_New(c.names[k].as_ptr()))? };
+    let none = py.None().into_bound(py);
+    force_set(&obj, c.k_dict.bind(py), d.as_any())?;
+    force_set(&obj, c.k_set.bind(py), &marked)?;
+    force_set(&obj, c.k_extra.bind(py), &none)?;
+    force_set(&obj, c.k_private.bind(py), &none)?;
     Ok(obj)
 }

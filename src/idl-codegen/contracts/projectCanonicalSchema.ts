@@ -154,14 +154,19 @@ function projectEnumValues(source: DeukPackEnum): CanonicalEnum['values'] {
     throw new CanonicalProjectionError(`enum ${source.name}: no members declared`);
   }
 
-  return Object.freeze(
-    declared.map(([name, integer]) =>
-      Object.freeze({
-        name: fqnShortName(name),
-        integer: Object.freeze({ kind: 'integer' as const, decimal: String(integer) }),
-      }),
-    ),
+  const values = declared.map(([name, integer]) =>
+    Object.freeze({
+      name: fqnShortName(name),
+      integer: Object.freeze({ kind: 'integer' as const, decimal: String(integer) }),
+      text: source.valueTexts?.[name] ?? fqnShortName(name),
+    }),
   );
+  const texts = new Set<string>();
+  for (const value of values) {
+    if (texts.has(value.text)) throw new CanonicalProjectionError(`enum ${source.name}: two members with the text ${JSON.stringify(value.text)}`);
+    texts.add(value.text);
+  }
+  return Object.freeze(values);
 }
 
 export function projectRecord(

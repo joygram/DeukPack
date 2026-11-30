@@ -5,6 +5,7 @@ import {
 } from '../../backend/javascript/JavascriptProjector';
 import type { JavascriptTypeContext } from '../../backend/javascript/JavascriptContext';
 import { enumFirstWire, formatsFor, planSchema, type SerNode, type SerOp } from '../SerializerPlan';
+import { defaultBase, defaultDiffers, emitDppackDirect } from '../DppackDirectScript';
 
 export const JS_ERROR_TYPE = 'DpProtocolError';
 export const JS_RUNTIME_MODULE = 'dp_serializer';
@@ -23,8 +24,11 @@ export interface JavascriptCodecRecordPlan {
   readonly fields: readonly { readonly id: number; readonly schemaName: string }[];
   readonly writeBody: string;
   readonly readCases: string;
+  readonly orderedReads: string;
   readonly requiredChecks: string;
   readonly seenDeclarations: string;
+  // the dppack dedicated path: <recordName>_dpw and <recordName>_dpr (JavascriptDppackDirect)
+  readonly directFunctions: string;
 }
 
 export interface JavascriptCodecImport {
@@ -61,7 +65,7 @@ function codecOf(node: SerNode, type: JavascriptTypeContext, first: (typeName: s
     case 'scalar':
       return OP_CODEC[node.op];
     case 'enum':
-      return `dpEnum(${type.enumType}FromWire, ${first(node.typeName)})`;
+      return `dpEnum(${type.enumType}FromWire, ${first(node.typeName)}, ${type.enumType}Texts)`;
     case 'record':
       return `dpRecord(() => ${type.recordType}Codec, () => new ${type.recordType}())`;
     case 'list':
@@ -159,6 +163,7 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
     const equalsBody: string[] = [];
     const writeBody: string[] = [];
     const readCases: string[] = [];
+    const orderedReads: string[] = [];
     const requiredChecks: string[] = [];
     const seenDeclarations: string[] = [];
     const codecConsts: string[] = [];
@@ -179,7 +184,13 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
       } else if (field.cardinality === 'optional') {
         writeBody.push(`dpWriteOptional(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}${unpacked});`);
       } else {
-        writeBody.push(`dpWriteImplicit(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, ${field.declaredDefault}${unpacked});`);
+        const call = `dpWriteImplicit(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, ${field.declaredDefault}${unpacked});`;
+        // a format that omits defaults (dppack) leaves off an implicit scalar or enum that holds its default
+        const differs = defaultDiffers(field, member, `base.${context.memberName}`);
+        if (differs && !writeBody.some((line) => line.startsWith('const base ='))) {
+          writeBody.unshift(`const base = w.omitsDefaults ? ${defaultBase(name)} : undefined;`);
+        }
+        writeBody.push(differs ? `if (base === undefined || ${differs}) ${call}` : call);
       }
 
       const left = `left${field.id}`;
@@ -196,6 +207,9 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
       // Presence is decided by whether the field was on the wire, not by what the member happens to hold.
       const tracked = field.cardinality !== 'optional';
       readCases.push(`case ${field.id}: ${member} = dpRead(r, ${codec});${tracked ? ` seen${field.id} = true;` : ''} break;`);
+      // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
+      // consumes nothing and the loop below reads the rest.
+      orderedReads.push(`if (r.nextIs(${codec}.wire, ${field.id})) { ${member} = ${codec}.take(r);${tracked ? ` seen${field.id} = true;` : ''} }`);
       if (tracked) seenDeclarations.push(`let seen${field.id} = false;`);
 
       const isCollection = field.node.kind === 'list' || field.node.kind === 'set' || field.node.kind === 'map';
@@ -218,8 +232,26 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
       }
     });
 
+    // A held record of this module is its local function; one of another module goes through its codec.
+    const heldLocal = (recordType: string): boolean => moduleOfType.get(recordType) === projected.sourceModule;
+    const directFunctions = emitDppackDirect(
+      plan,
+      name,
+      plan.fields.map((field, index) => ({
+        field,
+        memberName: projected.fields[index]!.memberName,
+        type: projected.fields[index]! as unknown as JavascriptTypeContext,
+      })),
+      {
+        typed: false,
+        write: (recordType) => (heldLocal(recordType) ? `${recordType}_dpw` : `${recordType}Codec.dpWrite`),
+        read: (recordType) => (heldLocal(recordType) ? `${recordType}_dpr` : `${recordType}Codec.dpRead`),
+      },
+    );
+
     return {
       plan: Object.freeze({
+        directFunctions,
         recordName: name,
         canonicalName: plan.name,
         sourceModule: projected.sourceModule,
@@ -231,6 +263,7 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
         fields: plan.fields.map((field) => ({ id: field.id, schemaName: field.schemaName })),
         writeBody: indentBlock(writeBody, 4),
         readCases: indentBlock(readCases, 8),
+        orderedReads: indentBlock(orderedReads, 6),
         requiredChecks: indentBlock(requiredChecks, 4),
         seenDeclarations: indentBlock(seenDeclarations, 4),
       }),
@@ -262,7 +295,7 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
           need(diffs, `${home}.diff`, [`${held}Equals`]);
         }
       }
-      for (const used of entry.usedEnums) need(objects, moduleOfType.get(used)!, [`${used}FromWire`]);
+      for (const used of entry.usedEnums) need(objects, moduleOfType.get(used)!, [`${used}FromWire`, `${used}Texts`]);
     }
     return Object.freeze({
       module,

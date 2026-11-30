@@ -32,6 +32,7 @@ export interface CppCodecRecordPlan {
   readonly writeBody: string;
   readonly seenDeclarations: string;
   readonly readCases: string;
+  readonly orderedReads: string;
   readonly requiredChecks: string;
 }
 
@@ -199,8 +200,12 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
     const writeBody: string[] = [];
     const seenDeclarations: string[] = [];
     const readCases: string[] = [];
+    const orderedReads: string[] = [];
     const requiredChecks: string[] = [];
 
+    // the record's default value: a member without a declared default holds the zero value there
+    const baseFills: string[] = [];
+    let omitted = 0;
     // seen[k]: whether the k-th tracked field (required, or implicit with a zero to restore) was on the wire
     let tracked = 0;
     plan.fields.forEach((field, index) => {
@@ -209,9 +214,20 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
       const type: CppTypeContext = { ...context, declaredType: context.valueType };
       const tag = tagOf(field.node, type);
       const card = CARD[field.cardinality];
-      writeBody.push(
-        `${NS}::DpWriteField<${tag}, ${card}, ${field.declaredDefault}, ${field.unpacked}>(w, ${field.id}, "${field.schemaName}", ${member});`,
-      );
+      const put = `${NS}::DpWriteField<${tag}, ${card}, ${field.declaredDefault}, ${field.unpacked}>(w, ${field.id}, "${field.schemaName}", ${member});`;
+      // A field a codec leaves off the wire while it holds its default (SERIALIZER_CONTRACT presence): an implicit
+      // scalar or enum, compared to the same member of the record's default value (`base`); a float by its bits.
+      const omittable =
+        field.cardinality === 'implicit' && !context.isOptional && (field.node.kind === 'scalar' || field.node.kind === 'enum');
+      if (omittable) {
+        const float = field.node.kind === 'scalar' && (field.node.op === 'f32' || field.node.op === 'f64');
+        const apart = float ? `!${NS}::DpSameBits(${member}, base.${context.memberName})` : `!(${member} == base.${context.memberName})`;
+        if (!field.declaredDefault) baseFills.push(`${NS}::DpZeroField<${tag}>(made.${context.memberName});`);
+        omitted += 1;
+        writeBody.push(`if (!omits || ${apart}) ${put}`);
+      } else {
+        writeBody.push(put);
+      }
 
       const left = `a.${context.memberName}`;
       const right = `b.${context.memberName}`;
@@ -234,6 +250,11 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
           (!field.declaredDefault && ['scalar', 'enum'].includes(field.node.kind)));
       const seen = field.cardinality === 'required' || implicitZero ? `seen[${tracked++}]` : undefined;
       readCases.push(`case ${field.id}: ${NS}::DpReadField<${tag}>(r, record, ${member});${seen ? ` ${seen} = true;` : ''} break;`);
+      // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
+      // consumes nothing and the loop below reads the rest.
+      orderedReads.push(
+        `if (r.NextIs(${tag}::kWire, ${field.id})) { ${NS}::DpTakeField<${tag}>(r, record, ${member});${seen ? ` ${seen} = true;` : ''} }`,
+      );
 
       if (field.cardinality === 'required') {
         // A required record that requires itself directly has no finite zero value.
@@ -247,10 +268,24 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
           requiredChecks.push(`${NS}::DpRequiredField<${tag}>(r, ${seen}, ${member}, "${plan.name}.${field.schemaName}");`);
         }
       } else if (implicitZero) {
-        requiredChecks.push(`${NS}::DpImplicitField(r, ${seen}, ${member});`);
+        requiredChecks.push(
+          // a collection, a string or a binary: absent is empty where the format drops empties
+          `${NS}::${
+            ['list', 'set', 'map'].includes(field.node.kind) || (field.node.kind === 'scalar' && ['string', 'binary'].includes(field.node.op))
+              ? 'DpAbsentCollection'
+              : 'DpImplicitField'
+          }(r, ${seen}, ${member});`,
+        );
       }
     });
     if (tracked > 0) seenDeclarations.push(`bool seen[${tracked}] = {};`);
+    if (omitted > 0) {
+      const type = `::${projected.namespaceName}::${projected.recordName}`;
+      writeBody.unshift(
+        'const bool omits = w.OmitsDefaults();',
+        `static const ${type} base = [] { ${type} made{}; ${baseFills.join(' ')} return made; }();`,
+      );
+    }
 
     return Object.freeze({
       recordName: projected.recordName,
@@ -271,6 +306,7 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
       writeBody: indentBlock(writeBody, 4),
       seenDeclarations: indentBlock(seenDeclarations, 4),
       readCases: indentBlock(readCases, 12),
+      orderedReads: indentBlock(orderedReads, 4),
       requiredChecks: indentBlock(requiredChecks, 4),
     });
   });

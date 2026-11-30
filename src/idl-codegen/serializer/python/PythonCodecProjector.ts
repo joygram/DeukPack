@@ -24,6 +24,10 @@ export interface PythonCodecRecordPlan {
   readonly readCases: string;
   readonly requiredChecks: string;
   readonly seenDeclarations: string;
+  readonly orderedReads: string;
+  // the dppack dedicated path: the fields on the dppack writer's buffer / reader's input directly
+  readonly directWrite: string;
+  readonly directPredicted: string;
 }
 
 export interface PythonCodecImport {
@@ -85,6 +89,30 @@ export interface PythonCodecContext {
 }
 
 const INDENT = '    ';
+
+// the dppack wire type byte of each SerWire (DpType in ser_runtime)
+const DPPACK_WIRE: Readonly<Record<string, number>> = {
+  Bool: 2, Byte: 3, SByte: 4, Int16: 5, UInt16: 6, Int32: 7, UInt32: 8, Int64: 9, UInt64: 10,
+  Float: 11, Double: 12, String: 13, Binary: 14, Struct: 15, List: 16, Set: 17, Map: 18,
+};
+
+// A fixed-width scalar on dppack: its struct code and width, and the value the writer path packs for `v` (the
+// range check of DpPackWriter, taken only when the value is not a plain int already in range).
+const intValue = (check: string, low: string, high: string) => (v: string): string =>
+  `${v} if type(${v}) is int and ${low} <= ${v} <= ${high} else ${check}(${v})`;
+const DPPACK_FIXED: Readonly<Partial<Record<SerOp, { code: string; width: number; value: (v: string) => string }>>> = {
+  bool: { code: 'B', width: 1, value: (v) => `1 if ${v} else 0` },
+  i8: { code: 'b', width: 1, value: intValue('_as_i8', '-128', '127') },
+  u8: { code: 'B', width: 1, value: intValue('_as_u8', '0', '255') },
+  i16: { code: 'h', width: 2, value: intValue('_as_i16', '-32768', '32767') },
+  u16: { code: 'H', width: 2, value: intValue('_as_u16', '0', '65535') },
+  i32: { code: 'i', width: 4, value: intValue('_as_i32', '-2147483648', '2147483647') },
+  u32: { code: 'I', width: 4, value: intValue('_as_u32', '0', '4294967295') },
+  i64: { code: 'q', width: 8, value: intValue('_as_i64', '-9223372036854775808', '9223372036854775807') },
+  u64: { code: 'Q', width: 8, value: intValue('_as_u64', '0', '18446744073709551615') },
+  f32: { code: 'f', width: 4, value: (v) => `_fround(${v})` },
+  f64: { code: 'd', width: 8, value: (v) => `float(${v})` },
+};
 
 const OP_CODEC: Readonly<Record<SerOp, string>> = {
   bool: 'dp_bool', i8: 'dp_i8', u8: 'dp_u8', i16: 'dp_i16', u16: 'dp_u16', i32: 'dp_i32', u32: 'dp_u32',
@@ -208,9 +236,12 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
     const equalsBody: string[] = [];
     const writeBody: string[] = [];
     const readCases: string[] = [];
+    const orderedReads: string[] = [];
     const requiredChecks: string[] = [];
     const seenDeclarations: string[] = [];
     const codecConsts: string[] = [];
+    const directWrite: string[] = [];
+    const directPredicted: string[] = [];
     const heldRecords = new Set<string>();
     const heldChoices = new Set<string>();
     const usedEnums = new Set<string>();
@@ -259,13 +290,54 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         ? `${codec} = dp_bound_shape(${name}, '${context.memberName}', ${valueCodec})`
         : `${codec} = ${valueCodec}`);
 
+      // A field a codec leaves off the wire while it holds its default (SERIALIZER_CONTRACT presence): an implicit
+      // scalar or enum. The default is the schema's (the declared one, the zero value without one), kept beside the
+      // field's codec; `differs(v)` is the test that a value is not that default (a float by its sign too: -0 is not 0).
+      let differs: ((value: string) => string) | undefined;
+      if (field.cardinality === 'implicit' && (field.node.kind === 'scalar' || field.node.kind === 'enum')) {
+        const base = `_${name}_d${field.id}`;
+        const declared = source.fields[index]!.default;
+        let literal = `${codec}.zero()`;
+        if (declared.kind === 'value') {
+          const value = declared.value;
+          switch (value.kind) {
+            case 'bool': literal = value.value ? 'True' : 'False'; break;
+            case 'integer': literal = value.decimal; break;
+            case 'float':
+              literal = field.node.kind === 'scalar' && field.node.op === 'f32' ? `_fround(float('${value.decimal}'))` : `float('${value.decimal}')`;
+              break;
+            case 'string': literal = JSON.stringify(value.value); break;
+            case 'binary': literal = `bytes.fromhex('${Buffer.from(value.base64, 'base64').toString('hex')}')`; break;
+            case 'enum': {
+              const owner = schema.enums.find((one) => one.qualifiedName === value.typeName || one.name === value.typeName.split(/::|\./).pop());
+              const found = owner?.values.find((one) => one.name === value.member);
+              if (!found) throw new Error(`[python] ${plan.name}.${field.schemaName}: default ${value.typeName}.${value.member} names no enum member`);
+              literal = `${typeContext.enumType}_from_wire(${found.integer.decimal})`;
+              break;
+            }
+            default:
+              throw new Error(`[python] ${plan.name}.${field.schemaName}: a default of kind ${value.kind} on a scalar field`);
+          }
+        }
+        codecConsts.push(`${base} = ${literal}`);
+        const float = field.node.kind === 'scalar' && (field.node.op === 'f32' || field.node.op === 'f64');
+        differs = (value) => (float ? `not dp_same_float(${value}, ${base})` : `${value} != ${base}`);
+      }
+
       const unpacked = field.unpacked ? ', True' : '';
       if (field.cardinality === 'required') {
         writeBody.push(`dp_write_required(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, '${plan.name}.${field.schemaName}'${unpacked})`);
       } else if (field.cardinality === 'optional') {
         writeBody.push(`dp_write_optional(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}${unpacked})`);
       } else {
-        writeBody.push(`dp_write_implicit(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, ${field.declaredDefault ? 'True' : 'False'}${unpacked})`);
+        const call = `dp_write_implicit(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, ${field.declaredDefault ? 'True' : 'False'}${unpacked})`;
+        if (differs) {
+          // a format that omits defaults (dppack) does not send the field while it holds its default
+          if (!writeBody.some((line) => line.startsWith('omits ='))) writeBody.unshift('omits = w.omits_defaults');
+          writeBody.push(`if not omits or ${differs(member)}:`, `${INDENT}${call}`);
+        } else {
+          writeBody.push(call);
+        }
       }
 
       const left = `left${field.id}`;
@@ -293,6 +365,102 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       if (tracked) {
         readCases.push(`${INDENT}${seen} = True`);
         seenDeclarations.push(`${seen} = False`);
+      }
+      // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
+      // consumes nothing and the loop below reads the rest.
+      orderedReads.push(`if next_is(${codec}.wire, ${field.id}):`, `${INDENT}${slot} = ${codec}.take(r)`, `${INDENT}${mark}`);
+      if (tracked) orderedReads.push(`${INDENT}${seen} = True`);
+
+      // ── dppack dedicated path: the field on the writer's own buffer and the reader's own input ──
+      {
+        const head = [DPPACK_WIRE[field.node.wire]!];
+        for (let rest = field.id >>> 0; ; rest >>>= 7) {
+          if (rest >= 0x80) head.push((rest & 0x7f) | 0x80);
+          else { head.push(rest); break; }
+        }
+        const headName = `_${name}_h${field.id}`;
+        codecConsts.push(`${headName} = b'${head.map((b) => `\\x${b.toString(16).padStart(2, '0')}`).join('')}'`);
+        const fixed = field.node.kind === 'scalar' ? DPPACK_FIXED[field.node.op] : undefined;
+        const text = field.node.kind === 'scalar' && (field.node.op === 'string' || field.node.op === 'binary');
+
+        // write: header and a fixed-width value in one struct call; a string or bytes with its length; anything
+        // else through its value codec on the same writer
+        const put: string[] = [];
+        if (fixed) {
+          codecConsts.push(`_${name}_p${field.id} = struct.Struct('<${head.length}s${fixed.code}').pack`);
+          put.push(`buf += _${name}_p${field.id}(${headName}, ${fixed.value('v')})`);
+        } else if (text) {
+          put.push(
+            field.node.kind === 'scalar' && field.node.op === 'string' ? 'e = _utf8_encode(v)' : 'e = v',
+            'n = len(e)',
+            `buf += ${headName}`,
+            'if n < 128:',
+            `${INDENT}buf.append(n)`,
+            'else:',
+            `${INDENT}out.varint(n)`,
+            'buf += e',
+          );
+        } else {
+          put.push(`buf += ${headName}`, `${codec}.put(w, v)`);
+        }
+        directWrite.push(`v = ${member}`);
+        // empty and absent are the same value for a collection, and for a string or binary that is not optional and
+        // has no declared default: the empty one is not written
+        const lengthed = field.node.kind === 'scalar' && (field.node.op === 'string' || field.node.op === 'binary');
+        const noPresence =
+          isCollection || (lengthed && field.cardinality !== 'optional' && !(field.cardinality === 'implicit' && field.declaredDefault));
+        if (field.cardinality === 'required') {
+          directWrite.push(
+            'if v is None:',
+            `${INDENT}raise ${PY_ERROR_TYPE}("required field ${plan.name}.${field.schemaName} is unset")`,
+            ...(noPresence ? ['if len(v) != 0:', ...indented(put)] : put),
+          );
+        } else {
+          const nonEmpty = noPresence ? ' and len(v) != 0' : '';
+          directWrite.push(`if v is not None${nonEmpty}${differs ? ` and ${differs('v')}` : ''}:`, ...indented(put));
+        }
+
+        // read, in write order: a header that matches is taken with no dispatch; a miss consumes nothing and the
+        // general loop reads the rest. An id of two bytes or more is left to the loop.
+        if (head.length === 2) {
+          const taken = [mark, ...(tracked ? [`${seen} = True`] : [])];
+          if (fixed) {
+            codecConsts.push(`_${name}_u${field.id} = struct.Struct('<${fixed.code}').unpack_from`);
+            const value = `_${name}_u${field.id}(data, pos + 2)[0]`;
+            directPredicted.push(`if data.startswith(${headName}, pos) and len(data) - pos >= ${2 + fixed.width}:`);
+            if (field.node.kind === 'scalar' && field.node.op === 'bool') {
+              directPredicted.push(
+                `${INDENT}b = data[pos + 2]`,
+                `${INDENT}if b > 1:`,
+                `${INDENT}${INDENT}_fail("bool byte " + str(b) + " is neither 0 nor 1")`,
+                `${INDENT}${slot} = b == 1`,
+              );
+            } else {
+              directPredicted.push(`${INDENT}${slot} = ${value}`);
+            }
+            directPredicted.push(...indented(taken), `${INDENT}pos += ${2 + fixed.width}`);
+          } else if (text) {
+            const piece = 'data[pos + 3:pos + 3 + n]';
+            directPredicted.push(
+              `if data.startswith(${headName}, pos) and len(data) - pos >= 3:`,
+              `${INDENT}n = data[pos + 2]`,
+              `${INDENT}if n < 128 and len(data) - pos >= 3 + n:`,
+              `${INDENT}${INDENT}${slot} = ${field.node.kind === 'scalar' && field.node.op === 'string' ? `_utf8_decode(${piece})` : piece}`,
+              ...indented(indented(taken)),
+              `${INDENT}${INDENT}pos += 3 + n`,
+            );
+          } else {
+            directPredicted.push(
+              `if data.startswith(${headName}, pos):`,
+              `${INDENT}source._pos = pos + 2`,
+              `${INDENT}r._last_type = ${head[0]}`,
+              `${INDENT}${slot} = ${codec}.take(r)`,
+              ...indented(taken),
+              `${INDENT}data = source._buf`,
+              `${INDENT}pos = source._pos`,
+            );
+          }
+        }
       }
 
       const where = `'${plan.name}.${field.schemaName}'`;
@@ -342,6 +510,9 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         readCases: indentBlock(readCases, 16),
         requiredChecks: indentBlock(requiredChecks, 8),
         seenDeclarations: indentBlock(seenDeclarations, 8),
+        orderedReads: indentBlock(orderedReads, 12),
+        directWrite: indentBlock(directWrite, 12),
+        directPredicted: indentBlock(directPredicted, 12),
       }),
       heldRecords,
       heldChoices,

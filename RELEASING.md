@@ -23,5 +23,8 @@ npm pack --dry-run    # check the file list
 ```bash
 npm version <patch|minor|major>
 git push origin main --follow-tags
-npm publish        # deukpack, public
 ```
+
+- npm: the published GitHub release runs `.github/workflows/publish.yml`, which publishes that version
+- No token, no `npm login`: npm trusted publishing (OIDC) for `joygram/DeukPack`, workflow `publish.yml`
+- Rerun by hand: Actions, "Publish to npm", Run workflow

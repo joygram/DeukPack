@@ -105,6 +105,8 @@ export interface CanonicalRecord {
 export interface CanonicalEnumValue {
   readonly name: string;
   readonly integer: CanonicalInteger;
+  // the json format's form of the member: the text the IDL declares after it, the member's name otherwise
+  readonly text: string;
 }
 
 export interface CanonicalEnum {

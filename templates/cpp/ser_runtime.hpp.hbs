@@ -443,6 +443,9 @@ public:
 
     std::vector<std::uint8_t> ToBytes() const { return std::vector<std::uint8_t>(base_, cur_); }
 
+    // Empties the output and keeps its buffer for the next record.
+    void Rewind() { cur_ = base_; }
+
     // Hands the buffered bytes over and leaves the output empty. Heap-held output moves out without a copy.
     std::vector<std::uint8_t> Release() {
         if (base_ == inline_) {
@@ -520,6 +523,14 @@ public:
     std::uint8_t Byte() {
         if (cur_ == end_) Need(1);
         return *cur_++;
+    }
+
+    // The next two bytes are a, b: consumed and true; otherwise nothing consumed.
+    bool TakeIf2(std::uint8_t a, std::uint8_t b) {
+        if (end_ - cur_ < 2 && !Refill(2)) return false;
+        if (cur_[0] != a || cur_[1] != b) return false;
+        cur_ += 2;
+        return true;
     }
 
     int PeekAt(std::size_t offset) {
@@ -716,6 +727,10 @@ public:
     virtual ~DpWriter() = default;
     // true when the format leaves zero values of fields without presence or declared default off the wire (proto3)
     virtual bool DropsZero() const { return false; }
+    // true when the format leaves an empty collection off the wire whatever the field's cardinality (dppack)
+    virtual bool DropsEmpty() const { return false; }
+    // true when an implicit scalar or enum that holds its default is not sent: the reading codec fills it (dppack)
+    virtual bool OmitsDefaults() const { return false; }
     // The next list or set of scalars writes each element under its own tag (xpb unpacked: proto2's default,
     // [packed = false]). Formats without packing ignore it.
     virtual void Unpacked() {}
@@ -750,12 +765,19 @@ public:
     virtual ~DpReader() = default;
     // true when the format drops zero values from the wire, so an absent required field reads as zero.
     virtual bool AbsentIsZero() const { return false; }
+    // true when the format leaves empty collections off the wire, so an absent collection reads as empty (dppack)
+    virtual bool AbsentIsEmpty() const { return false; }
+    // true when the writing codec leaves off a field that holds its default: an absent one is filled (dppack)
+    virtual bool FillsDefaults() const { return false; }
     // A required field `field` (Record.Field) was not on the wire: throws unless the format reads it as zero.
     void Missing(const char* field) const;
     virtual bool AtEnd() = 0;
     virtual void StructBegin(DpFieldTable fields) = 0;
     virtual void StructEnd() = 0;
     virtual std::int32_t FieldBegin() = 0;
+    // A reader whose header the schema predicts (dppack): the next field is `id` of `type`, header consumed. A
+    // miss consumes nothing. The other readers never predict.
+    virtual bool NextIs(DpType, std::int32_t) { return false; }
     virtual void FieldEnd() = 0;
     virtual void Expect(DpType type) = 0;
     virtual void Skip() = 0;
@@ -788,8 +810,250 @@ public:
 };
 
 
-// The format writers and readers (dppack, xtbinary, xtcompact, dpjson, dpcsv, xpb) live in ser_runtime.cpp,
-// compiled once. A codec sees only the abstract DpWriter / DpReader.
+// ── dppack ──────────────────────────────────────────────────────────────
+// Defined here, final: a codec's dppack dedicated path (DpPack / DpUnpack of dppack) holds them by their own
+// type, so every call below is direct and inlined. Behind DpWriter& / DpReader& they are the same classes.
+
+class DpPackWriter final : public DpWriter {
+public:
+    explicit DpPackWriter(DpOutput& out) : out_(out) {}
+
+    bool DropsEmpty() const override { return true; }
+    bool OmitsDefaults() const override { return true; }
+
+    void StructBegin(DpFieldTable) override {
+        if (depth_ == 0) {
+            std::uint8_t* at = out_.Reserve(4);
+            at[0] = detail::kMagic0;
+            at[1] = detail::kMagic1;
+            at[2] = detail::kVersion;
+            at[3] = detail::kFormatPack;
+            out_.Commit(at + 4);
+        }
+        detail::CheckDepth(++depth_);
+    }
+
+    void StructEnd() override {
+        out_.Byte(0);
+        if (--depth_ == 0) out_.Flush();
+    }
+
+    void FieldBegin(std::int32_t id, std::string_view, DpType type) override {
+        std::uint8_t* at = out_.Reserve(1 + detail::kVarint32Max);
+        *at = detail::Raw(type);
+        out_.Commit(detail::PutVarint32(at + 1, static_cast<std::uint32_t>(id)));
+    }
+
+    void FieldEnd() override {}
+
+    void Bool(bool value) override { out_.Byte(value ? 1 : 0); }
+    void I8(std::int8_t value) override { out_.Byte(static_cast<std::uint8_t>(value)); }
+    void U8(std::uint8_t value) override { out_.Byte(value); }
+    void I16(std::int16_t value) override { out_.U16(static_cast<std::uint16_t>(value), true); }
+    void U16(std::uint16_t value) override { out_.U16(value, true); }
+    void I32(std::int32_t value) override { out_.U32(static_cast<std::uint32_t>(value), true); }
+    void U32(std::uint32_t value) override { out_.U32(value, true); }
+    void I64(std::int64_t value) override { out_.U64(static_cast<std::uint64_t>(value), true); }
+    void U64(std::uint64_t value) override { out_.U64(value, true); }
+    void F32(float value) override { out_.F32(value, true); }
+    void F64(double value) override { out_.F64(value, true); }
+
+    void String(std::string_view value) override { out_.Counted(value.data(), value.size()); }
+
+    void Binary(std::span<const std::uint8_t> value) override { out_.Counted(value.data(), value.size()); }
+
+    void ListBegin(DpType elementType, std::size_t count) override {
+        std::uint8_t* at = out_.Reserve(1 + detail::kVarint32Max);
+        *at = detail::Raw(elementType);
+        out_.Commit(detail::PutVarint32(at + 1, static_cast<std::uint32_t>(count)));
+    }
+
+    void ListEnd() override {}
+
+    void SetBegin(DpType elementType, std::size_t count) override { ListBegin(elementType, count); }
+
+    void SetEnd() override {}
+
+    void MapBegin(DpType keyType, DpType valueType, std::size_t count) override {
+        std::uint8_t* at = out_.Reserve(2 + detail::kVarint32Max);
+        at[0] = detail::Raw(keyType);
+        at[1] = detail::Raw(valueType);
+        out_.Commit(detail::PutVarint32(at + 2, static_cast<std::uint32_t>(count)));
+    }
+
+    void MapEnd() override {}
+
+private:
+    DpOutput& out_;
+    std::size_t depth_ = 0;
+};
+
+class DpPackReader final : public DpReader {
+public:
+    explicit DpPackReader(DpInput& input) : input_(input) {}
+
+    bool AbsentIsEmpty() const override { return true; }
+    bool FillsDefaults() const override { return true; }
+
+    bool AtEnd() override { return input_.AtEnd(); }
+
+    void StructBegin(DpFieldTable) override {
+        if (depth_ == 0) {
+            if (input_.Byte() != detail::kMagic0 || input_.Byte() != detail::kMagic1) {
+                detail::Fail("dppack magic missing");
+            }
+            const unsigned version = input_.Byte();
+            if (version != detail::kVersion) detail::Fail("unsupported dppack version " + std::to_string(version));
+            const unsigned format = input_.Byte();
+            if (format != detail::kFormatPack) {
+                detail::Fail("envelope format " + std::to_string(format) + " is not dppack");
+            }
+        }
+        detail::CheckDepth(++depth_);
+    }
+
+    void StructEnd() override { depth_ -= 1; }
+
+    std::int32_t FieldBegin() override {
+        const std::uint8_t type = input_.Byte();
+        if (type == 0) return 0;
+        last_ = type;
+        const std::uint32_t id = input_.Varint();
+        if (id == 0) detail::Fail("field id 0 is reserved");
+        return static_cast<std::int32_t>(id);
+    }
+
+    // header = [type][varint id]: ids below 128 are one byte, so the prediction is one two-byte compare
+    bool NextIs(DpType type, std::int32_t id) override {
+        if (id <= 0 || id >= 0x80) return false;
+        const std::uint8_t raw = detail::Raw(type);
+        if (!input_.TakeIf2(raw, static_cast<std::uint8_t>(id))) return false;
+        last_ = raw;
+        return true;
+    }
+
+    void FieldEnd() override {}
+
+    void Expect(DpType type) override {
+        if (last_ != detail::Raw(type)) detail::TypeMismatch(detail::Raw(type), last_);
+    }
+
+    void Skip() override { SkipValue(last_, depth_); }
+
+    bool Bool() override {
+        const unsigned value = input_.Byte();
+        if (value > 1) detail::Fail("bool byte " + std::to_string(value) + " is neither 0 nor 1");
+        return value == 1;
+    }
+
+    std::int8_t I8() override { return static_cast<std::int8_t>(input_.Byte()); }
+    std::uint8_t U8() override { return input_.Byte(); }
+    std::int16_t I16() override { return static_cast<std::int16_t>(input_.U16(true)); }
+    std::uint16_t U16() override { return input_.U16(true); }
+    std::int32_t I32() override { return static_cast<std::int32_t>(input_.U32(true)); }
+    std::uint32_t U32() override { return input_.U32(true); }
+    std::int64_t I64() override { return static_cast<std::int64_t>(input_.U64(true)); }
+    std::uint64_t U64() override { return input_.U64(true); }
+    float F32() override { return input_.F32(true); }
+    double F64() override { return input_.F64(true); }
+
+    std::string_view StringView() override {
+        const std::size_t length = Length();
+        return detail::Utf8Text(input_.Borrow(length), length);
+    }
+
+    std::span<const std::uint8_t> BinaryView() override {
+        const std::size_t length = Length();
+        return std::span<const std::uint8_t>(input_.Borrow(length), length);
+    }
+
+    std::size_t ListBegin(DpType elementType) override {
+        const std::uint8_t actual = input_.Byte();
+        if (actual != detail::Raw(elementType)) detail::TypeMismatch(detail::Raw(elementType), actual);
+        return detail::CheckCount(input_.Varint());
+    }
+
+    void ListEnd() override {}
+
+    std::size_t SetBegin(DpType elementType) override { return ListBegin(elementType); }
+
+    void SetEnd() override {}
+
+    std::size_t MapBegin(DpType keyType, DpType valueType) override {
+        const std::uint8_t key = input_.Byte();
+        const std::uint8_t value = input_.Byte();
+        if (key != detail::Raw(keyType)) detail::TypeMismatch(detail::Raw(keyType), key);
+        if (value != detail::Raw(valueType)) detail::TypeMismatch(detail::Raw(valueType), value);
+        return detail::CheckCount(input_.Varint());
+    }
+
+    void MapEnd() override {}
+
+private:
+    std::size_t Length() { return detail::CheckLength(input_.Varint()); }
+
+    void SkipValue(std::uint8_t type, std::size_t depth) {
+        detail::CheckDepth(depth);
+        switch (static_cast<DpType>(type)) {
+            case DpType::Bool:
+            case DpType::Byte:
+            case DpType::SByte:
+                input_.Advance(1);
+                return;
+            case DpType::Int16:
+            case DpType::UInt16:
+                input_.Advance(2);
+                return;
+            case DpType::Int32:
+            case DpType::UInt32:
+            case DpType::Float:
+                input_.Advance(4);
+                return;
+            case DpType::Int64:
+            case DpType::UInt64:
+            case DpType::Double:
+                input_.Advance(8);
+                return;
+            case DpType::String:
+            case DpType::Binary:
+                input_.Advance(Length());
+                return;
+            case DpType::Struct:
+                for (;;) {
+                    const std::uint8_t inner = input_.Byte();
+                    if (inner == 0) return;
+                    input_.Varint();
+                    SkipValue(inner, depth + 1);
+                }
+            case DpType::List:
+            case DpType::Set: {
+                const std::uint8_t element = input_.Byte();
+                const std::size_t count = detail::CheckCount(input_.Varint());
+                for (std::size_t i = 0; i < count; i += 1) SkipValue(element, depth + 1);
+                return;
+            }
+            case DpType::Map: {
+                const std::uint8_t key = input_.Byte();
+                const std::uint8_t value = input_.Byte();
+                const std::size_t count = detail::CheckCount(input_.Varint());
+                for (std::size_t i = 0; i < count; i += 1) {
+                    SkipValue(key, depth + 1);
+                    SkipValue(value, depth + 1);
+                }
+                return;
+            }
+            default:
+                detail::Fail("unknown dppack wire type " + std::to_string(static_cast<unsigned>(type)));
+        }
+    }
+
+    DpInput& input_;
+    std::size_t depth_ = 0;
+    std::uint8_t last_ = 0;
+};
+
+// The other format writers and readers (xtbinary, xtcompact, dpjson, dpcsv, xpb) live in ser_runtime.cpp,
+// compiled once. A codec reaches them through the abstract DpWriter / DpReader.
 
 // ── format selection ────────────────────────────────────────────────────
 
@@ -879,13 +1143,14 @@ namespace tag {
         static constexpr DpType kWire = DpType::Type;                                                \
         static constexpr bool kCollection = false;                                                   \
         static constexpr bool kRecord = false;                                                       \
-        template <typename V>                                                                        \
-        static void Write(DpWriter& w, const V& v) { w.Method(v); }                                  \
-        template <typename V>                                                                        \
-        static void Read(DpReader& r, V& v) { v = r.Method(); }                                      \
-        template <typename V>                                                                        \
-        static void ReadFresh(DpReader& r, V& v) { v = r.Method(); }                                 \
-        static auto Take(DpReader& r) { return r.Method(); }                                         \
+        template <typename W, typename V>                                                            \
+        static void Write(W& w, const V& v) { w.Method(v); }                                         \
+        template <typename R, typename V>                                                            \
+        static void Read(R& r, V& v) { v = r.Method(); }                                             \
+        template <typename R, typename V>                                                            \
+        static void ReadFresh(R& r, V& v) { v = r.Method(); }                                        \
+        template <typename R>                                                                        \
+        static auto Take(R& r) { return r.Method(); }                                                \
     };
 DEUKPACK_SCALAR_TAG(Bool, Bool, Bool)
 DEUKPACK_SCALAR_TAG(I8, SByte, I8)
@@ -904,27 +1169,27 @@ struct String {
     static constexpr DpType kWire = DpType::String;
     static constexpr bool kCollection = false;
     static constexpr bool kRecord = false;
-    template <typename V>
-    static void Write(DpWriter& w, const V& v) { w.String(std::string_view(v)); }
-    template <typename V>
-    static void Read(DpReader& r, V& v) { v.assign(r.StringView()); }
-    template <typename V>
-    static void ReadFresh(DpReader& r, V& v) { v.assign(r.StringView()); }
+    template <typename W, typename V>
+    static void Write(W& w, const V& v) { w.String(std::string_view(v)); }
+    template <typename R, typename V>
+    static void Read(R& r, V& v) { v.assign(r.StringView()); }
+    template <typename R, typename V>
+    static void ReadFresh(R& r, V& v) { v.assign(r.StringView()); }
 };
 
 struct Binary {
     static constexpr DpType kWire = DpType::Binary;
     static constexpr bool kCollection = false;
     static constexpr bool kRecord = false;
-    template <typename V>
-    static void Write(DpWriter& w, const V& v) { w.Binary(std::span<const std::uint8_t>(v.data(), v.size())); }
-    template <typename V>
-    static void Read(DpReader& r, V& v) {
+    template <typename W, typename V>
+    static void Write(W& w, const V& v) { w.Binary(std::span<const std::uint8_t>(v.data(), v.size())); }
+    template <typename R, typename V>
+    static void Read(R& r, V& v) {
         const auto bytes = r.BinaryView();
         v.assign(bytes.begin(), bytes.end());
     }
-    template <typename V>
-    static void ReadFresh(DpReader& r, V& v) { Read(r, v); }
+    template <typename R, typename V>
+    static void ReadFresh(R& r, V& v) { Read(r, v); }
 };
 
 // An enum rides as i32; FromWire is the enum's own checked conversion.
@@ -933,10 +1198,14 @@ struct Enum {
     static constexpr DpType kWire = DpType::Int32;
     static constexpr bool kCollection = false;
     static constexpr bool kRecord = false;
-    static void Write(DpWriter& w, E v) { w.I32(static_cast<std::int32_t>(v)); }
-    static void Read(DpReader& r, E& v) { v = FromWire(r.I32()); }
-    static void ReadFresh(DpReader& r, E& v) { v = FromWire(r.I32()); }
-    static E Take(DpReader& r) { return FromWire(r.I32()); }
+    template <typename W>
+    static void Write(W& w, E v) { w.I32(static_cast<std::int32_t>(v)); }
+    template <typename R>
+    static void Read(R& r, E& v) { v = FromWire(r.I32()); }
+    template <typename R>
+    static void ReadFresh(R& r, E& v) { v = FromWire(r.I32()); }
+    template <typename R>
+    static E Take(R& r) { return FromWire(r.I32()); }
 };
 
 template <typename T>
@@ -944,9 +1213,12 @@ struct Record {
     static constexpr DpType kWire = DpType::Struct;
     static constexpr bool kCollection = false;
     static constexpr bool kRecord = true;
-    static void Write(DpWriter& w, const T& v) { DpCodec<T>::Write(v, w); }
+    // DpCodec<T> is overloaded: the abstract writer / reader, and the dppack ones by their own type
+    template <typename W>
+    static void Write(W& w, const T& v) { DpCodec<T>::Write(v, w); }
     // The place ends up holding exactly what was on the wire: whatever it held is dropped first.
-    static void Read(DpReader& r, T& v) {
+    template <typename R>
+    static void Read(R& r, T& v) {
         if constexpr (requires { v.get_allocator(); }) {
             v = T(v.get_allocator());
         } else {
@@ -954,7 +1226,8 @@ struct Record {
         }
         DpCodec<T>::Read(v, r);
     }
-    static void ReadFresh(DpReader& r, T& v) { DpCodec<T>::Read(v, r); }
+    template <typename R>
+    static void ReadFresh(R& r, T& v) { DpCodec<T>::Read(v, r); }
 };
 
 template <typename E>
@@ -962,14 +1235,14 @@ struct List {
     static constexpr DpType kWire = DpType::List;
     static constexpr bool kCollection = true;
     static constexpr bool kRecord = false;
-    template <typename V>
-    static void Write(DpWriter& w, const V& v) {
+    template <typename W, typename V>
+    static void Write(W& w, const V& v) {
         w.ListBegin(E::kWire, v.size());
         for (const auto& item : v) E::Write(w, item);
         w.ListEnd();
     }
-    template <typename V>
-    static void ReadFresh(DpReader& r, V& v) {
+    template <typename R, typename V>
+    static void ReadFresh(R& r, V& v) {
         const std::size_t count = r.ListBegin(E::kWire);
         detail::ReserveAhead(v, count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -982,8 +1255,8 @@ struct List {
         }
         r.ListEnd();
     }
-    template <typename V>
-    static void Read(DpReader& r, V& v) {
+    template <typename R, typename V>
+    static void Read(R& r, V& v) {
         v.clear();
         ReadFresh(r, v);
     }
@@ -994,14 +1267,14 @@ struct Set {
     static constexpr DpType kWire = DpType::Set;
     static constexpr bool kCollection = true;
     static constexpr bool kRecord = false;
-    template <typename V>
-    static void Write(DpWriter& w, const V& v) {
+    template <typename W, typename V>
+    static void Write(W& w, const V& v) {
         w.SetBegin(E::kWire, v.size());
         for (const auto& item : v) E::Write(w, item);
         w.SetEnd();
     }
-    template <typename V>
-    static void ReadFresh(DpReader& r, V& v) {
+    template <typename R, typename V>
+    static void ReadFresh(R& r, V& v) {
         const std::size_t count = r.SetBegin(E::kWire);
         for (std::size_t i = 0; i < count; ++i) {
             auto item = detail::MakeIn<V, typename V::value_type>(v);
@@ -1011,8 +1284,8 @@ struct Set {
         }
         r.SetEnd();
     }
-    template <typename V>
-    static void Read(DpReader& r, V& v) {
+    template <typename R, typename V>
+    static void Read(R& r, V& v) {
         v.clear();
         ReadFresh(r, v);
     }
@@ -1023,8 +1296,8 @@ struct Map {
     static constexpr DpType kWire = DpType::Map;
     static constexpr bool kCollection = true;
     static constexpr bool kRecord = false;
-    template <typename V>
-    static void Write(DpWriter& w, const V& v) {
+    template <typename W, typename V>
+    static void Write(W& w, const V& v) {
         w.MapBegin(K::kWire, E::kWire, v.size());
         for (const auto& [key, value] : v) {
             K::Write(w, key);
@@ -1032,8 +1305,8 @@ struct Map {
         }
         w.MapEnd();
     }
-    template <typename V>
-    static void ReadFresh(DpReader& r, V& v) {
+    template <typename R, typename V>
+    static void ReadFresh(R& r, V& v) {
         const std::size_t count = r.MapBegin(K::kWire, E::kWire);
         for (std::size_t i = 0; i < count; ++i) {
             auto key = detail::MakeIn<V, typename V::key_type>(v);
@@ -1050,8 +1323,8 @@ struct Map {
         }
         r.MapEnd();
     }
-    template <typename V>
-    static void Read(DpReader& r, V& v) {
+    template <typename R, typename V>
+    static void Read(R& r, V& v) {
         v.clear();
         ReadFresh(r, v);
     }
@@ -1063,8 +1336,9 @@ enum class DpCard : std::uint8_t { Required, Optional, Implicit };
 
 // Writes one field. Presence: an unset optional is not written, nor an empty optional collection; a field without
 // presence or declared default (implicit) is left off a format that drops zero values when it holds zero.
-template <typename Tag, DpCard Card, bool HasDefault, bool Unpacked, typename M>
-void DpWriteField(DpWriter& w, std::int32_t id, std::string_view name, const M& member) {
+// `W`: DpWriter (any format, virtual calls) or DpPackWriter itself (the dedicated path, direct calls).
+template <typename Tag, DpCard Card, bool HasDefault, bool Unpacked, typename W, typename M>
+void DpWriteField(W& w, std::int32_t id, std::string_view name, const M& member) {
     const auto put = [&](const auto& value) {
         w.FieldBegin(id, name, Tag::kWire);
         if constexpr (Unpacked) w.Unpacked();
@@ -1080,8 +1354,17 @@ void DpWriteField(DpWriter& w, std::int32_t id, std::string_view name, const M& 
     } else {
         if constexpr (Card == DpCard::Optional && Tag::kCollection) {
             if (member.empty()) return;
-        } else if constexpr (Card == DpCard::Implicit && !HasDefault && !Tag::kRecord) {
-            if (w.DropsZero() && detail::IsZero(member)) return;
+        } else {
+            // a collection, a string or a binary without presence: a format that drops empties (dppack) leaves the
+            // empty one off, whatever the cardinality
+            // (a string with a declared default is written while empty: absent means the default there)
+            if constexpr (Tag::kCollection ||
+                          ((Tag::kWire == DpType::String || Tag::kWire == DpType::Binary) && !(Card == DpCard::Implicit && HasDefault))) {
+                if (w.DropsEmpty() && member.empty()) return;
+            }
+            if constexpr (Card == DpCard::Implicit && !HasDefault && !Tag::kRecord) {
+                if (w.DropsZero() && detail::IsZero(member)) return;
+            }
         }
         put(member);
     }
@@ -1089,9 +1372,19 @@ void DpWriteField(DpWriter& w, std::int32_t id, std::string_view name, const M& 
 
 // Reads one field into its member. An optional is engaged (with the owning record's allocator when its value
 // takes one) and read in place.
-template <typename Tag, typename Owner, typename M>
-void DpReadField(DpReader& r, Owner& owner, M& member) {
+// `R`: DpReader (any format) or DpPackReader itself (the dedicated path).
+template <typename Tag, typename R, typename Owner, typename M>
+void DpTakeField(R& r, Owner& owner, M& member);
+
+template <typename Tag, typename R, typename Owner, typename M>
+void DpReadField(R& r, Owner& owner, M& member) {
     r.Expect(Tag::kWire);
+    DpTakeField<Tag>(r, owner, member);
+}
+
+// The field's value, its header already matched (DpReadField, or a predicted header).
+template <typename Tag, typename R, typename Owner, typename M>
+void DpTakeField(R& r, Owner& owner, M& member) {
     if constexpr (detail::IsOptional<M>::value) {
         using V = typename M::value_type;
         if constexpr (requires { owner.get_allocator(); }) {
@@ -1117,9 +1410,16 @@ void DpZeroField(M& member) {
 }
 
 // A required field that was not on the wire: an error unless the format reads it as zero.
-template <typename Tag, typename M>
-void DpRequiredField(DpReader& r, bool seen, M& member, const char* field) {
+template <typename Tag, typename R, typename M>
+void DpRequiredField(R& r, bool seen, M& member, const char* field) {
     if (seen) return;
+    // an absent collection, string or binary reads as empty where the format drops empties (dppack)
+    if constexpr (Tag::kCollection || Tag::kWire == DpType::String || Tag::kWire == DpType::Binary) {
+        if (r.AbsentIsEmpty()) {
+            detail::Clear(member);
+            return;
+        }
+    }
     r.Missing(field);
     DpZeroField<Tag>(member);
 }
@@ -1127,10 +1427,23 @@ void DpRequiredField(DpReader& r, bool seen, M& member, const char* field) {
 // A required record that requires itself has no finite zero value: absent is always an error.
 void DpRequiredSelf(bool seen, const char* field);
 
-// An implicit field that was not on the wire reads as zero in a format that drops zero values.
+// the same float by its bits: -0 is not 0 (a field is compared to its default before it is sent)
 template <typename M>
-void DpImplicitField(const DpReader& r, bool seen, M& member) {
-    if (!seen && r.AbsentIsZero()) detail::Clear(member);
+bool DpSameBits(const M& a, const M& b) {
+    return std::memcmp(&a, &b, sizeof(M)) == 0;
+}
+
+// An implicit field that was not on the wire reads as zero in a format that drops zero values.
+template <typename R, typename M>
+void DpImplicitField(const R& r, bool seen, M& member) {
+    if (!seen && (r.AbsentIsZero() || r.FillsDefaults())) detail::Clear(member);
+}
+
+// A collection without presence that was not on the wire is the empty one where the format drops empty
+// collections or zero values.
+template <typename R, typename M>
+void DpAbsentCollection(const R& r, bool seen, M& member) {
+    if (!seen && (r.AbsentIsEmpty() || r.AbsentIsZero())) detail::Clear(member);
 }
 
 }  // namespace deukpack

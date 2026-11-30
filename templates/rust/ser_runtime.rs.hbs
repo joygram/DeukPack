@@ -34,6 +34,8 @@ impl DpType {
 }
 
 pub type DpFieldTable = &'static [(i32, &'static str)];
+// an enum's members: (wire integer, text). The json format reads and writes a member as its text.
+pub type DpEnumTexts = &'static [(i32, &'static str)];
 
 pub const DP_MAX_LENGTH: usize = 10 * 1024 * 1024;
 pub const DP_MAX_COUNT: usize = 1_000_000;
@@ -88,7 +90,24 @@ fn type_mismatch<T>(expected: u32, actual: u32) -> DpResult<T> {
     dp_fail(format!("wire type {} does not match schema type {}", actual, expected))
 }
 
+// a short text of ASCII bytes alone is taken as it is; anything else is validated
+#[inline]
+#[allow(unsafe_code)]
 fn utf8_text(data: &[u8]) -> DpResult<String> {
+    if data.len() <= 32 {
+        let mut high = 0u8;
+        for &b in data {
+            high |= b;
+        }
+        if high < 0x80 {
+            // SAFETY: every byte is below 0x80, so the bytes are ASCII, which is valid UTF-8
+            return Ok(unsafe { String::from_utf8_unchecked(data.to_vec()) });
+        }
+    }
+    utf8_text_checked(data)
+}
+
+fn utf8_text_checked(data: &[u8]) -> DpResult<String> {
     match std::str::from_utf8(data) {
         Ok(text) => Ok(text.to_owned()),
         Err(_) => dp_fail("invalid utf-8 payload"),
@@ -297,6 +316,15 @@ impl DpInput {
         Ok(value)
     }
 
+    // The next two bytes are a, b: consumed and true; otherwise nothing consumed.
+    pub fn take_if2(&mut self, a: u8, b: u8) -> bool {
+        if self.end - self.pos < 2 || self.data[self.pos] != a || self.data[self.pos + 1] != b {
+            return false;
+        }
+        self.pos += 2;
+        true
+    }
+
     // The byte `offset` ahead of the cursor, or -1 past the readable end.
     pub fn peek_at(&self, offset: usize) -> i32 {
         if self.end - self.pos <= offset {
@@ -413,6 +441,10 @@ pub trait DpWriter {
     fn drops_zero(&self) -> bool {
         false
     }
+    // true when the format leaves an empty collection off the wire whatever the field's cardinality (dppack)
+    fn drops_empty(&self) -> bool {
+        false
+    }
     // the next list or set of scalars writes each element under its own tag (xpb unpacked: proto2's default,
     // [packed = false]); formats without packing ignore it
     fn unpacked(&mut self) {}
@@ -426,6 +458,15 @@ pub trait DpWriter {
     fn i16(&mut self, value: i16) -> DpResult<()>;
     fn u16(&mut self, value: u16) -> DpResult<()>;
     fn i32(&mut self, value: i32) -> DpResult<()>;
+    // true when the format leaves off an implicit scalar or enum that holds its default (dppack: codec to codec,
+    // the reading codec fills its own default in). A format read by other software writes every value.
+    fn omits_defaults(&self) -> bool {
+        false
+    }
+    // an enum member: its wire integer, except where the format writes the member's text (json)
+    fn enum_value(&mut self, wire: i32, _texts: DpEnumTexts) -> DpResult<()> {
+        self.i32(wire)
+    }
     fn u32(&mut self, value: u32) -> DpResult<()>;
     fn i64(&mut self, value: i64) -> DpResult<()>;
     fn u64(&mut self, value: u64) -> DpResult<()>;
@@ -446,10 +487,19 @@ pub trait DpReader {
     fn absent_is_zero(&self) -> bool {
         false
     }
+    // true when the format leaves empty collections off the wire, so an absent collection reads as empty (dppack)
+    fn absent_is_empty(&self) -> bool {
+        false
+    }
     fn at_end(&mut self) -> bool;
     fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()>;
     fn struct_end(&mut self) -> DpResult<()>;
     fn field_begin(&mut self) -> DpResult<i32>;
+    // A reader whose header the schema predicts (dppack): the next field is `id` of `ty`, header consumed. A miss
+    // consumes nothing. The other readers never predict.
+    fn next_is(&mut self, _ty: DpType, _id: u32) -> bool {
+        false
+    }
     fn field_end(&mut self) -> DpResult<()>;
     fn expect(&mut self, ty: DpType) -> DpResult<()>;
     fn skip(&mut self) -> DpResult<()>;
@@ -459,6 +509,10 @@ pub trait DpReader {
     fn i16(&mut self) -> DpResult<i16>;
     fn u16(&mut self) -> DpResult<u16>;
     fn i32(&mut self) -> DpResult<i32>;
+    // an enum member's wire integer; a format that carries text (json, dpjson) takes the member's text too
+    fn enum_value(&mut self, _texts: DpEnumTexts) -> DpResult<i32> {
+        self.i32()
+    }
     fn u32(&mut self) -> DpResult<u32>;
     fn i64(&mut self) -> DpResult<i64>;
     fn u64(&mut self) -> DpResult<u64>;
@@ -488,6 +542,12 @@ impl<'a> DpPackWriter<'a> {
 }
 
 impl<'a> DpWriter for DpPackWriter<'a> {
+    fn drops_empty(&self) -> bool {
+        true
+    }
+    fn omits_defaults(&self) -> bool {
+        true
+    }
     fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
         if self.depth == 0 {
             self.out.bytes(&[MAGIC0, MAGIC1, VERSION, FORMAT_PACK]);
@@ -644,6 +704,9 @@ impl<'a> DpPackReader<'a> {
 }
 
 impl<'a> DpReader for DpPackReader<'a> {
+    fn absent_is_empty(&self) -> bool {
+        true
+    }
     fn at_end(&mut self) -> bool {
         self.input.at_end()
     }
@@ -682,6 +745,14 @@ impl<'a> DpReader for DpPackReader<'a> {
             return dp_fail(format!("field id {} exceeds 32 bits", id));
         }
         Ok(id as i32)
+    }
+    // header = [type][varint id]: ids below 128 are one byte, so the prediction is one two-byte compare
+    fn next_is(&mut self, ty: DpType, id: u32) -> bool {
+        if id >= 0x80 || !self.input.take_if2(ty.raw(), id as u8) {
+            return false;
+        }
+        self.last = ty.raw();
+        true
     }
     fn field_end(&mut self) -> DpResult<()> {
         Ok(())
@@ -1582,6 +1653,24 @@ fn is_number_text(text: &str) -> bool {
     i == bytes.len()
 }
 
+// a short text built without the heap
+struct DpStackText {
+    bytes: [u8; 48],
+    len: usize,
+}
+
+impl ::std::fmt::Write for DpStackText {
+    fn write_str(&mut self, part: &str) -> ::std::fmt::Result {
+        let end = self.len + part.len();
+        if end > self.bytes.len() {
+            return Err(::std::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(part.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 // ECMAScript Number::toString layout over the shortest round-trip digits.
 pub fn dp_float_text(value: f64) -> String {
     if value.is_nan() {
@@ -1744,11 +1833,24 @@ pub struct DpJsonWriter<'a> {
     out: &'a mut DpOutput,
     // (kind, index)
     frames: Vec<(u8, usize)>,
+    // the json format: a 64-bit integer is a number, an enum member is its text
+    plain: bool,
+    // json-sparse: an implicit scalar or enum that holds its default is left off
+    sparse: bool,
 }
 
 impl<'a> DpJsonWriter<'a> {
     pub fn new(out: &'a mut DpOutput) -> Self {
-        DpJsonWriter { out, frames: vec![(JSON_TOP, 0)] }
+        DpJsonWriter { out, frames: vec![(JSON_TOP, 0)], plain: false, sparse: false }
+    }
+
+    pub fn plain(out: &'a mut DpOutput) -> Self {
+        DpJsonWriter { out, frames: vec![(JSON_TOP, 0)], plain: true, sparse: false }
+    }
+
+    // json-sparse: json for a reader whose own model fills an absent field with its default
+    pub fn sparse(out: &'a mut DpOutput) -> Self {
+        DpJsonWriter { out, frames: vec![(JSON_TOP, 0)], plain: true, sparse: true }
     }
 
     fn before(&mut self) -> bool {
@@ -1803,15 +1905,34 @@ impl<'a> DpJsonWriter<'a> {
         Ok(())
     }
 
-    fn integer(&mut self, digits: String, quoted: bool) -> DpResult<()> {
+    // an integer's digits, written from a buffer on the stack
+    fn integer(&mut self, negative: bool, mut magnitude: u64, quoted: bool) -> DpResult<()> {
+        let mut buffer = [0u8; 21];
+        let mut at = buffer.len();
+        loop {
+            at -= 1;
+            buffer[at] = b'0' + (magnitude % 10) as u8;
+            magnitude /= 10;
+            if magnitude == 0 {
+                break;
+            }
+        }
+        if negative {
+            at -= 1;
+            buffer[at] = b'-';
+        }
         if self.before() || quoted {
             self.out.byte(b'"');
-            self.out.text(&digits);
+            self.out.bytes(&buffer[at..]);
             self.out.byte(b'"');
         } else {
-            self.out.text(&digits);
+            self.out.bytes(&buffer[at..]);
         }
         Ok(())
+    }
+
+    fn signed(&mut self, value: i64, quoted: bool) -> DpResult<()> {
+        self.integer(value < 0, value.unsigned_abs(), quoted)
     }
 
     fn quoted(&mut self, text: &str) -> DpResult<()> {
@@ -1822,6 +1943,9 @@ impl<'a> DpJsonWriter<'a> {
 }
 
 impl<'a> DpWriter for DpJsonWriter<'a> {
+    fn omits_defaults(&self) -> bool {
+        self.sparse
+    }
     fn struct_begin(&mut self, _fields: DpFieldTable) -> DpResult<()> {
         self.open(JSON_OBJECT, b'{')
     }
@@ -1846,33 +1970,54 @@ impl<'a> DpWriter for DpJsonWriter<'a> {
         self.bare(if value { "true" } else { "false" })
     }
     fn i8(&mut self, value: i8) -> DpResult<()> {
-        self.integer(value.to_string(), false)
+        self.signed(value as i64, false)
     }
     fn u8(&mut self, value: u8) -> DpResult<()> {
-        self.integer(value.to_string(), false)
+        self.integer(false, value as u64, false)
     }
     fn i16(&mut self, value: i16) -> DpResult<()> {
-        self.integer(value.to_string(), false)
+        self.signed(value as i64, false)
     }
     fn u16(&mut self, value: u16) -> DpResult<()> {
-        self.integer(value.to_string(), false)
+        self.integer(false, value as u64, false)
     }
     fn i32(&mut self, value: i32) -> DpResult<()> {
-        self.integer(value.to_string(), false)
+        self.signed(value as i64, false)
     }
     fn u32(&mut self, value: u32) -> DpResult<()> {
-        self.integer(value.to_string(), false)
+        self.integer(false, value as u64, false)
+    }
+    fn enum_value(&mut self, wire: i32, texts: DpEnumTexts) -> DpResult<()> {
+        if !self.plain {
+            return self.i32(wire);
+        }
+        match texts.iter().find(|one| one.0 == wire) {
+            Some(one) => self.string(one.1),
+            None => dp_fail(format!("enum value {} has no member", wire)),
+        }
     }
     fn i64(&mut self, value: i64) -> DpResult<()> {
-        self.integer(value.to_string(), true)
+        let quoted = !self.plain;
+        self.signed(value, quoted)
     }
     fn u64(&mut self, value: u64) -> DpResult<()> {
-        self.integer(value.to_string(), true)
+        let quoted = !self.plain;
+        self.integer(false, value, quoted)
     }
     fn f32(&mut self, value: f32) -> DpResult<()> {
         self.f64(value as f64)
     }
     fn f64(&mut self, value: f64) -> DpResult<()> {
+        // in this range the layout has no exponent: the shortest round-trip digits as they are, written on the stack
+        let magnitude = value.abs();
+        if magnitude >= 1e-6 && magnitude < 1e21 {
+            let mut text = DpStackText { bytes: [0u8; 48], len: 0 };
+            if ::std::fmt::Write::write_fmt(&mut text, format_args!("{}", value)).is_ok() {
+                if let Ok(digits) = std::str::from_utf8(&text.bytes[..text.len]) {
+                    return self.bare(digits);
+                }
+            }
+        }
         let text = dp_float_text(value);
         if value.is_finite() {
             self.bare(&text)
@@ -1913,16 +2058,38 @@ struct JsonReadFrame {
     kind: u8,
     index: usize,
     ids: DpFieldTable,
+    // where the search for the next key starts: the field after the one last read
+    next: usize,
+}
+
+// The field a json key names: (id, the place after it in the table), (0, from) for a key the schema does not know.
+// The search starts at `from`: keys in schema order match at once.
+fn id_by_key(fields: DpFieldTable, key: &[u8], _plain: bool, from: usize) -> (i32, usize) {
+    let count = fields.len();
+    for step in 0..count {
+        let at = if from + step < count { from + step } else { from + step - count };
+        let name = fields[at].1.as_bytes();
+        if name == key {
+            return (fields[at].0, at + 1);
+        }
+    }
+    (0, from)
 }
 
 pub struct DpJsonReader<'a> {
     input: &'a mut DpInput,
     frames: Vec<JsonReadFrame>,
+    // the json format (see DpJsonWriter)
+    plain: bool,
 }
 
 impl<'a> DpJsonReader<'a> {
     pub fn new(input: &'a mut DpInput) -> Self {
-        DpJsonReader { input, frames: vec![JsonReadFrame { kind: JSON_TOP, index: 0, ids: &[] }] }
+        DpJsonReader { input, frames: vec![JsonReadFrame { kind: JSON_TOP, index: 0, ids: &[], next: 0 }], plain: false }
+    }
+
+    pub fn plain(input: &'a mut DpInput) -> Self {
+        DpJsonReader { input, frames: vec![JsonReadFrame { kind: JSON_TOP, index: 0, ids: &[], next: 0 }], plain: true }
     }
 
     fn ws(&mut self) {
@@ -1981,7 +2148,40 @@ impl<'a> DpJsonReader<'a> {
         Ok(code)
     }
 
+    // the bytes of the string that opens here, when it holds no escape: (start, end) in the input, the closing
+    // quote consumed. None: nothing consumed, the string has an escape or a control byte (string_token reads it)
+    fn plain_string_span(&mut self) -> Option<(usize, usize)> {
+        let data = &self.input.data[..self.input.end];
+        let mut at = self.input.pos;
+        while at < data.len() && is_space(data[at] as i32) {
+            at += 1;
+        }
+        if at >= data.len() || data[at] != b'"' {
+            return None;
+        }
+        let start = at + 1;
+        let mut end = start;
+        while end < data.len() {
+            let b = data[end];
+            if b == b'"' {
+                if end - start > DP_MAX_LENGTH {
+                    return None;
+                }
+                self.input.pos = end + 1;
+                return Some((start, end));
+            }
+            if b == b'\\' || b < 32 {
+                return None;
+            }
+            end += 1;
+        }
+        None
+    }
+
     fn string_token(&mut self) -> DpResult<String> {
+        if let Some((start, end)) = self.plain_string_span() {
+            return utf8_text(&self.input.data[start..end]);
+        }
         self.want(b'"')?;
         let mut bytes: Vec<u8> = Vec::new();
         loop {
@@ -2061,13 +2261,35 @@ impl<'a> DpJsonReader<'a> {
         Ok(text)
     }
 
-    fn scalar_text(&mut self) -> DpResult<String> {
+    // The next scalar, parsed from its text: a bare token is read where it lies in the input; a quoted one (a map
+    // key, a 64-bit integer of dpjson, a non-finite float) goes through the string reader.
+    fn scalar<T>(&mut self, parse: impl FnOnce(&str) -> DpResult<T>) -> DpResult<T> {
         let is_key = self.before()?;
         self.ws();
         if is_key || self.input.peek_at(0) == b'"' as i32 {
-            return self.string_token();
+            let text = self.string_token()?;
+            return parse(&text);
         }
-        self.bare_token()
+        let start = self.input.pos;
+        let mut end = start;
+        while end < self.input.end {
+            let b = self.input.data[end];
+            if !(b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.') {
+                break;
+            }
+            end += 1;
+        }
+        if end == start {
+            return dp_fail("json value expected");
+        }
+        if end - start > 64 {
+            return dp_fail("json token too long");
+        }
+        self.input.pos = end;
+        match std::str::from_utf8(&self.input.data[start..end]) {
+            Ok(text) => parse(text),
+            Err(_) => dp_fail("json value expected"),
+        }
     }
 
     fn skip_value(&mut self, depth: usize) -> DpResult<()> {
@@ -2107,45 +2329,45 @@ impl<'a> DpJsonReader<'a> {
     }
 
     fn count_ahead(&mut self, close: u8) -> DpResult<usize> {
-        let mut offset = 0;
-        while is_space(self.input.peek_at(offset)) {
-            offset += 1;
+        // one pass over the container's bytes: the elements are the commas at its own depth, plus one
+        let rest = &self.input.data[self.input.pos..self.input.end];
+        let mut at = 0;
+        while at < rest.len() && is_space(rest[at] as i32) {
+            at += 1;
         }
-        if self.input.peek_at(offset) == close as i32 {
+        if at < rest.len() && rest[at] == close {
             return Ok(0);
         }
         let mut count: u64 = 1;
         let mut depth = 0usize;
-        loop {
-            let b = self.input.peek_at(offset);
-            if b < 0 {
-                return dp_fail("unterminated json container");
-            }
-            offset += 1;
-            if b == b'"' as i32 {
-                loop {
-                    let c = self.input.peek_at(offset);
-                    if c < 0 {
+        while at < rest.len() {
+            let b = rest[at];
+            at += 1;
+            match b {
+                b'"' => loop {
+                    if at >= rest.len() {
                         return dp_fail("unterminated json string");
                     }
-                    offset += 1;
-                    if c == b'\\' as i32 {
-                        offset += 1;
-                    } else if c == b'"' as i32 {
+                    let c = rest[at];
+                    at += 1;
+                    if c == b'\\' {
+                        at += 1;
+                    } else if c == b'"' {
                         break;
                     }
+                },
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    if depth == 0 {
+                        return check_count(count);
+                    }
+                    depth -= 1;
                 }
-            } else if b == b'{' as i32 || b == b'[' as i32 {
-                depth += 1;
-            } else if b == b'}' as i32 || b == b']' as i32 {
-                if depth == 0 {
-                    return check_count(count);
-                }
-                depth -= 1;
-            } else if b == b',' as i32 && depth == 0 {
-                count += 1;
+                b',' if depth == 0 => count += 1,
+                _ => {}
             }
         }
+        dp_fail("unterminated json container")
     }
 
     fn open(&mut self, kind: u8, bracket: u8, ids: DpFieldTable) -> DpResult<()> {
@@ -2153,7 +2375,7 @@ impl<'a> DpJsonReader<'a> {
             return dp_fail("a json map key must be a scalar");
         }
         self.want(bracket)?;
-        self.frames.push(JsonReadFrame { kind, index: 0, ids });
+        self.frames.push(JsonReadFrame { kind, index: 0, ids, next: 0 });
         check_depth(self.frames.len() - 1)
     }
 
@@ -2185,9 +2407,20 @@ impl<'a> DpReader for DpJsonReader<'a> {
                 self.want(b',')?;
             }
             self.frames.last_mut().unwrap().index += 1;
-            let name = self.string_token()?;
+            // a key without an escape is matched where it lies in the input, the field after the last one first
+            let id = match self.plain_string_span() {
+                Some((start, end)) => {
+                    let frame = self.frames.last_mut().unwrap();
+                    let (id, next) = id_by_key(frame.ids, &self.input.data[start..end], self.plain, frame.next);
+                    frame.next = next;
+                    id
+                }
+                None => {
+                    let name = self.string_token()?;
+                    id_by_key(self.frames.last().unwrap().ids, name.as_bytes(), self.plain, 0).0
+                }
+            };
             self.want(b':')?;
-            let id = id_by_name(self.frames.last().unwrap().ids, &name);
             self.ws();
             if id == 0 {
                 let depth = self.frames.len();
@@ -2212,48 +2445,45 @@ impl<'a> DpReader for DpJsonReader<'a> {
         self.skip_value(depth)
     }
     fn bool_(&mut self) -> DpResult<bool> {
-        let text = self.scalar_text()?;
-        parse_bool_text(&text)
+        self.scalar(parse_bool_text)
     }
     fn i8(&mut self) -> DpResult<i8> {
-        let text = self.scalar_text()?;
-        Ok(parse_signed_text(&text, -128, 127)? as i8)
+        self.scalar(|text| Ok(parse_signed_text(text, -128, 127)? as i8))
     }
     fn u8(&mut self) -> DpResult<u8> {
-        let text = self.scalar_text()?;
-        Ok(parse_unsigned_text(&text, 255)? as u8)
+        self.scalar(|text| Ok(parse_unsigned_text(text, 255)? as u8))
     }
     fn i16(&mut self) -> DpResult<i16> {
-        let text = self.scalar_text()?;
-        Ok(parse_signed_text(&text, -32768, 32767)? as i16)
+        self.scalar(|text| Ok(parse_signed_text(text, -32768, 32767)? as i16))
     }
     fn u16(&mut self) -> DpResult<u16> {
-        let text = self.scalar_text()?;
-        Ok(parse_unsigned_text(&text, 65535)? as u16)
+        self.scalar(|text| Ok(parse_unsigned_text(text, 65535)? as u16))
     }
     fn i32(&mut self) -> DpResult<i32> {
-        let text = self.scalar_text()?;
-        Ok(parse_signed_text(&text, i32::MIN as i64, i32::MAX as i64)? as i32)
+        self.scalar(|text| Ok(parse_signed_text(text, i32::MIN as i64, i32::MAX as i64)? as i32))
     }
     fn u32(&mut self) -> DpResult<u32> {
-        let text = self.scalar_text()?;
-        Ok(parse_unsigned_text(&text, u32::MAX as u64)? as u32)
+        self.scalar(|text| Ok(parse_unsigned_text(text, u32::MAX as u64)? as u32))
+    }
+    fn enum_value(&mut self, texts: DpEnumTexts) -> DpResult<i32> {
+        self.scalar(|text| {
+            if let Some(one) = texts.iter().find(|one| one.1 == text) {
+                return Ok(one.0);
+            }
+            Ok(parse_signed_text(text, i32::MIN as i64, i32::MAX as i64)? as i32)
+        })
     }
     fn i64(&mut self) -> DpResult<i64> {
-        let text = self.scalar_text()?;
-        parse_signed_text(&text, i64::MIN, i64::MAX)
+        self.scalar(|text| parse_signed_text(text, i64::MIN, i64::MAX))
     }
     fn u64(&mut self) -> DpResult<u64> {
-        let text = self.scalar_text()?;
-        parse_unsigned_text(&text, u64::MAX)
+        self.scalar(|text| parse_unsigned_text(text, u64::MAX))
     }
     fn f32(&mut self) -> DpResult<f32> {
-        let text = self.scalar_text()?;
-        Ok(narrow_float(parse_float_text(&text)?))
+        self.scalar(|text| Ok(narrow_float(parse_float_text(text)?)))
     }
     fn f64(&mut self) -> DpResult<f64> {
-        let text = self.scalar_text()?;
-        parse_float_text(&text)
+        self.scalar(parse_float_text)
     }
     fn string(&mut self) -> DpResult<String> {
         self.before()?;
@@ -3353,6 +3583,8 @@ pub fn dp_create_writer<'a>(format: &str, out: &'a mut DpOutput) -> DpResult<Box
         "xtbinary" => Box::new(XtBinaryWriter::new(out)),
         "xtcompact" => Box::new(XtCompactWriter::new(out)),
         "dpjson" => Box::new(DpJsonWriter::new(out)),
+        "json" => Box::new(DpJsonWriter::plain(out)),
+        "json-sparse" => Box::new(DpJsonWriter::sparse(out)),
         "dpcsv" => Box::new(DpCsvWriter::new(out)),
         "xpb" => Box::new(DpXpbWriter::new(out)),
         _ => return dp_fail(format!("unknown format {}", format)),
@@ -3365,6 +3597,7 @@ pub fn dp_create_reader<'a>(format: &str, input: &'a mut DpInput) -> DpResult<Bo
         "xtbinary" => Box::new(XtBinaryReader::new(input)),
         "xtcompact" => Box::new(XtCompactReader::new(input)),
         "dpjson" => Box::new(DpJsonReader::new(input)),
+        "json" | "json-sparse" => Box::new(DpJsonReader::plain(input)),
         "dpcsv" => Box::new(DpCsvReader::new(input)),
         "xpb" => Box::new(DpXpbReader::new(input)),
         _ => return dp_fail(format!("unknown format {}", format)),
@@ -3379,6 +3612,7 @@ pub fn dp_create_reader<'a>(format: &str, input: &'a mut DpInput) -> DpResult<Bo
 
 // An enum's checked conversion: a wire value naming no variant fails.
 pub trait DpEnumWire: Sized + Copy {
+    const DP_TEXTS: DpEnumTexts;
     fn dp_from_wire(wire: i32) -> DpResult<Self>;
     fn dp_to_wire(self) -> i32;
 }
@@ -3387,44 +3621,242 @@ pub trait DpEnumWire: Sized + Copy {
 pub trait DpRecord: ::std::default::Default {
     const DP_FLAT: bool;
     const DP_PROTO: bool;
+    // the dppack size of every value of the record, envelope included, when the schema fixes it (required
+    // fixed-width fields only): a pack then allocates exactly that, once
+    const DP_DIRECT_SIZE: Option<usize>;
     fn dp_write(&self, w: &mut dyn DpWriter) -> DpResult<()>;
     fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()>;
+    // the dppack dedicated path: the struct body (fields, STOP) on the bytes directly; `depth` 1 at the top
+    fn dp_direct_write(&self, o: &mut Vec<u8>, depth: usize) -> DpResult<()>;
+    fn dp_direct_read(&mut self, c: &mut DpCursor<'_>, depth: usize) -> DpResult<()>;
     fn dp_zero() -> Self;
 }
 
+// `put` / `take` go through a format's writer / reader; `direct_put` / `direct_take` are the dppack dedicated
+// path, the same bytes with no writer or reader between.
 pub trait DpTag {
     type V;
     const WIRE: DpType;
     fn put(v: &Self::V, w: &mut dyn DpWriter) -> DpResult<()>;
     fn take(r: &mut dyn DpReader) -> DpResult<Self::V>;
+    fn direct_put(v: &Self::V, o: &mut Vec<u8>, depth: usize) -> DpResult<()>;
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Self::V>;
+    // the next element of a list, read into the list (a record is read in place, not moved in)
+    #[inline]
+    fn direct_push(c: &mut DpCursor<'_>, depth: usize, out: &mut Vec<Self::V>) -> DpResult<()> {
+        out.push(Self::direct_take(c, depth)?);
+        Ok(())
+    }
     fn is_zero(v: &Self::V) -> bool;
     fn zero() -> Self::V;
 }
 
+// The input of the dedicated path: one buffer and a position.
+pub struct DpCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> DpCursor<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        DpCursor { data, pos: 0 }
+    }
+
+    pub fn at_end(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    #[inline]
+    pub fn byte(&mut self) -> DpResult<u8> {
+        match self.data.get(self.pos) {
+            Some(&value) => {
+                self.pos += 1;
+                Ok(value)
+            }
+            None => dp_fail("unexpected end of input, 1 more byte(s) required"),
+        }
+    }
+
+    #[inline]
+    pub fn take(&mut self, count: usize) -> DpResult<&'a [u8]> {
+        if count > self.data.len() - self.pos {
+            return dp_fail(format!("unexpected end of input, {} more byte(s) required", count));
+        }
+        let piece = &self.data[self.pos..self.pos + count];
+        self.pos += count;
+        Ok(piece)
+    }
+
+    #[inline]
+    pub fn array<const N: usize>(&mut self) -> DpResult<[u8; N]> {
+        let mut out = [0u8; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    // the next two bytes are a, b: consumed and true; otherwise nothing consumed
+    #[inline]
+    pub fn take_if2(&mut self, a: u8, b: u8) -> bool {
+        if self.data.len() - self.pos >= 2 && self.data[self.pos] == a && self.data[self.pos + 1] == b {
+            self.pos += 2;
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    pub fn varint(&mut self) -> DpResult<u32> {
+        if let Some(&b) = self.data.get(self.pos) {
+            if b < 0x80 {
+                self.pos += 1;
+                return Ok(b as u32);
+            }
+        }
+        self.varint_long()
+    }
+
+    fn varint_long(&mut self) -> DpResult<u32> {
+        let mut result: u64 = 0;
+        let mut shift = 0;
+        while shift < 35 {
+            let b = self.byte()?;
+            result |= ((b & 0x7f) as u64) << shift;
+            if b & 0x80 == 0 {
+                if result > u32::MAX as u64 {
+                    return dp_fail("varint exceeds 32 bits");
+                }
+                return Ok(result as u32);
+            }
+            shift += 7;
+        }
+        dp_fail("varint exceeds 5 bytes")
+    }
+
+    // the id after a field's type byte
+    pub fn field_id(&mut self) -> DpResult<i32> {
+        let id = self.varint()?;
+        if id == 0 {
+            return dp_fail("field id 0 is reserved");
+        }
+        if id > i32::MAX as u32 {
+            return dp_fail(format!("field id {} exceeds 32 bits", id));
+        }
+        Ok(id as i32)
+    }
+
+    #[inline]
+    pub fn length(&mut self) -> DpResult<usize> {
+        let raw = self.varint()?;
+        check_length(raw as u64)
+    }
+
+    #[inline]
+    pub fn count(&mut self) -> DpResult<usize> {
+        let raw = self.varint()?;
+        check_count(raw as u64)
+    }
+
+    // the element type byte of a collection, which must be the schema's
+    pub fn element(&mut self, expected: DpType) -> DpResult<()> {
+        let actual = self.byte()?;
+        if actual != expected.raw() {
+            return type_mismatch(expected.raw() as u32, actual as u32);
+        }
+        Ok(())
+    }
+
+    // A value the schema does not know, skipped by its wire type.
+    pub fn skip(&mut self, ty: u8, depth: usize) -> DpResult<()> {
+        check_depth(depth)?;
+        match ty {
+            2 | 3 | 4 => self.take(1).map(|_| ()),
+            5 | 6 => self.take(2).map(|_| ()),
+            7 | 8 | 11 => self.take(4).map(|_| ()),
+            9 | 10 | 12 => self.take(8).map(|_| ()),
+            13 | 14 => {
+                let length = self.length()?;
+                self.take(length).map(|_| ())
+            }
+            15 => loop {
+                let inner = self.byte()?;
+                if inner == 0 {
+                    return Ok(());
+                }
+                self.varint()?;
+                self.skip(inner, depth + 1)?;
+            },
+            16 | 17 => {
+                let element = self.byte()?;
+                let count = self.count()?;
+                for _ in 0..count {
+                    self.skip(element, depth + 1)?;
+                }
+                Ok(())
+            }
+            18 => {
+                let key = self.byte()?;
+                let value = self.byte()?;
+                let count = self.count()?;
+                for _ in 0..count {
+                    self.skip(key, depth + 1)?;
+                    self.skip(value, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => dp_fail(format!("unknown dppack wire type {}", ty)),
+        }
+    }
+}
+
+fn direct_varint(o: &mut Vec<u8>, mut value: u32) {
+    while value >= 0x80 {
+        o.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    o.push(value as u8);
+}
+
 macro_rules! dp_scalar_tag {
-    ($tag:ident, $ty:ty, $wire:ident, $method:ident, $zero:expr) => {
+    ($tag:ident, $ty:ty, $wire:ident, $method:ident, $zero:expr, $put:expr, $take:expr) => {
         pub struct $tag;
         impl DpTag for $tag {
             type V = $ty;
             const WIRE: DpType = DpType::$wire;
             fn put(v: &$ty, w: &mut dyn DpWriter) -> DpResult<()> { w.$method(*v) }
             fn take(r: &mut dyn DpReader) -> DpResult<$ty> { r.$method() }
+            #[inline]
+            fn direct_put(v: &$ty, o: &mut Vec<u8>, _depth: usize) -> DpResult<()> {
+                let put: fn(&$ty, &mut Vec<u8>) = $put;
+                put(v, o);
+                Ok(())
+            }
+            #[inline]
+            fn direct_take(c: &mut DpCursor<'_>, _depth: usize) -> DpResult<$ty> {
+                let take: fn(&mut DpCursor<'_>) -> DpResult<$ty> = $take;
+                take(c)
+            }
             fn is_zero(v: &$ty) -> bool { *v == $zero }
             fn zero() -> $ty { $zero }
         }
     };
 }
-dp_scalar_tag!(TBool, bool, Bool, bool_, false);
-dp_scalar_tag!(TI8, i8, SByte, i8, 0);
-dp_scalar_tag!(TU8, u8, Byte, u8, 0);
-dp_scalar_tag!(TI16, i16, Int16, i16, 0);
-dp_scalar_tag!(TU16, u16, UInt16, u16, 0);
-dp_scalar_tag!(TI32, i32, Int32, i32, 0);
-dp_scalar_tag!(TU32, u32, UInt32, u32, 0);
-dp_scalar_tag!(TI64, i64, Int64, i64, 0);
-dp_scalar_tag!(TU64, u64, UInt64, u64, 0);
-dp_scalar_tag!(TF32, f32, Float, f32, 0.0);
-dp_scalar_tag!(TF64, f64, Double, f64, 0.0);
+dp_scalar_tag!(TBool, bool, Bool, bool_, false, |v, o| o.push(*v as u8), |c| {
+    let value = c.byte()?;
+    if value > 1 {
+        return dp_fail(format!("bool byte {} is neither 0 nor 1", value));
+    }
+    Ok(value == 1)
+});
+dp_scalar_tag!(TI8, i8, SByte, i8, 0, |v, o| o.push(*v as u8), |c| Ok(c.byte()? as i8));
+dp_scalar_tag!(TU8, u8, Byte, u8, 0, |v, o| o.push(*v), |c| c.byte());
+dp_scalar_tag!(TI16, i16, Int16, i16, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i16::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TU16, u16, UInt16, u16, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u16::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TI32, i32, Int32, i32, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i32::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TU32, u32, UInt32, u32, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u32::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TI64, i64, Int64, i64, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i64::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TU64, u64, UInt64, u64, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u64::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TF32, f32, Float, f32, 0.0, |v, o| o.extend_from_slice(&v.to_bits().to_le_bytes()), |c| Ok(f32::from_bits(u32::from_le_bytes(c.array()?))));
+dp_scalar_tag!(TF64, f64, Double, f64, 0.0, |v, o| o.extend_from_slice(&v.to_bits().to_le_bytes()), |c| Ok(f64::from_bits(u64::from_le_bytes(c.array()?))));
 
 pub struct TString;
 impl DpTag for TString {
@@ -3432,6 +3864,15 @@ impl DpTag for TString {
     const WIRE: DpType = DpType::String;
     fn put(v: &String, w: &mut dyn DpWriter) -> DpResult<()> { w.string(v) }
     fn take(r: &mut dyn DpReader) -> DpResult<String> { r.string() }
+    fn direct_put(v: &String, o: &mut Vec<u8>, _depth: usize) -> DpResult<()> {
+        direct_varint(o, v.len() as u32);
+        o.extend_from_slice(v.as_bytes());
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, _depth: usize) -> DpResult<String> {
+        let length = c.length()?;
+        utf8_text(c.take(length)?)
+    }
     fn is_zero(v: &String) -> bool { v.is_empty() }
     fn zero() -> String { String::new() }
 }
@@ -3442,6 +3883,15 @@ impl DpTag for TBinary {
     const WIRE: DpType = DpType::Binary;
     fn put(v: &Vec<u8>, w: &mut dyn DpWriter) -> DpResult<()> { w.binary(v) }
     fn take(r: &mut dyn DpReader) -> DpResult<Vec<u8>> { r.binary() }
+    fn direct_put(v: &Vec<u8>, o: &mut Vec<u8>, _depth: usize) -> DpResult<()> {
+        direct_varint(o, v.len() as u32);
+        o.extend_from_slice(v);
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, _depth: usize) -> DpResult<Vec<u8>> {
+        let length = c.length()?;
+        Ok(c.take(length)?.to_vec())
+    }
     fn is_zero(v: &Vec<u8>) -> bool { v.is_empty() }
     fn zero() -> Vec<u8> { Vec::new() }
 }
@@ -3450,8 +3900,13 @@ pub struct TEnum<E>(::std::marker::PhantomData<E>);
 impl<E: DpEnumWire + ::std::default::Default> DpTag for TEnum<E> {
     type V = E;
     const WIRE: DpType = DpType::Int32;
-    fn put(v: &E, w: &mut dyn DpWriter) -> DpResult<()> { w.i32(v.dp_to_wire()) }
-    fn take(r: &mut dyn DpReader) -> DpResult<E> { E::dp_from_wire(r.i32()?) }
+    fn put(v: &E, w: &mut dyn DpWriter) -> DpResult<()> { w.enum_value(v.dp_to_wire(), E::DP_TEXTS) }
+    fn take(r: &mut dyn DpReader) -> DpResult<E> { E::dp_from_wire(r.enum_value(E::DP_TEXTS)?) }
+    fn direct_put(v: &E, o: &mut Vec<u8>, _depth: usize) -> DpResult<()> {
+        o.extend_from_slice(&v.dp_to_wire().to_le_bytes());
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, _depth: usize) -> DpResult<E> { E::dp_from_wire(i32::from_le_bytes(c.array()?)) }
     fn is_zero(v: &E) -> bool { v.dp_to_wire() == E::default().dp_to_wire() }
     fn zero() -> E { E::default() }
 }
@@ -3466,6 +3921,18 @@ impl<R: DpRecord> DpTag for TRec<R> {
         v.dp_read(r)?;
         Ok(v)
     }
+    fn direct_put(v: &R, o: &mut Vec<u8>, depth: usize) -> DpResult<()> { v.dp_direct_write(o, depth + 1) }
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<R> {
+        let mut v = R::default();
+        v.dp_direct_read(c, depth + 1)?;
+        Ok(v)
+    }
+    #[inline]
+    fn direct_push(c: &mut DpCursor<'_>, depth: usize, out: &mut Vec<R>) -> DpResult<()> {
+        out.push(R::default());
+        let at = out.len() - 1;
+        out[at].dp_direct_read(c, depth + 1)
+    }
     fn is_zero(_v: &R) -> bool { false }
     fn zero() -> R { R::dp_zero() }
 }
@@ -3477,6 +3944,8 @@ impl<T: DpTag> DpTag for TBox<T> {
     const WIRE: DpType = T::WIRE;
     fn put(v: &Box<T::V>, w: &mut dyn DpWriter) -> DpResult<()> { T::put(v, w) }
     fn take(r: &mut dyn DpReader) -> DpResult<Box<T::V>> { Ok(Box::new(T::take(r)?)) }
+    fn direct_put(v: &Box<T::V>, o: &mut Vec<u8>, depth: usize) -> DpResult<()> { T::direct_put(v, o, depth) }
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Box<T::V>> { Ok(Box::new(T::direct_take(c, depth)?)) }
     fn is_zero(v: &Box<T::V>) -> bool { T::is_zero(v) }
     fn zero() -> Box<T::V> { Box::new(T::zero()) }
 }
@@ -3495,6 +3964,19 @@ impl<T: DpTag> DpTag for TList<T> {
         let mut out = Vec::with_capacity(count.min(4096));
         for _ in 0..count { out.push(T::take(r)?); }
         r.list_end()?;
+        Ok(out)
+    }
+    fn direct_put(v: &Vec<T::V>, o: &mut Vec<u8>, depth: usize) -> DpResult<()> {
+        o.push(T::WIRE.raw());
+        direct_varint(o, v.len() as u32);
+        for item in v.iter() { T::direct_put(item, o, depth)?; }
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Vec<T::V>> {
+        c.element(T::WIRE)?;
+        let count = c.count()?;
+        let mut out = Vec::with_capacity(count.min(4096));
+        for _ in 0..count { T::direct_push(c, depth, &mut out)?; }
         Ok(out)
     }
     fn is_zero(v: &Vec<T::V>) -> bool { v.is_empty() }
@@ -3518,6 +4000,19 @@ impl<T: DpTag> DpTag for TSet<T> where T::V: Ord {
         r.set_end()?;
         Ok(out)
     }
+    fn direct_put(v: &Self::V, o: &mut Vec<u8>, depth: usize) -> DpResult<()> {
+        o.push(T::WIRE.raw());
+        direct_varint(o, v.len() as u32);
+        for item in v.iter() { T::direct_put(item, o, depth)?; }
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Self::V> {
+        c.element(T::WIRE)?;
+        let count = c.count()?;
+        let mut out = ::std::collections::BTreeSet::new();
+        for _ in 0..count { out.insert(T::direct_take(c, depth)?); }
+        Ok(out)
+    }
     fn is_zero(v: &Self::V) -> bool { v.is_empty() }
     fn zero() -> Self::V { ::std::collections::BTreeSet::new() }
 }
@@ -3537,6 +4032,19 @@ impl<T: DpTag> DpTag for TSetVec<T> {
         let mut out = Vec::with_capacity(count.min(4096));
         for _ in 0..count { out.push(T::take(r)?); }
         r.set_end()?;
+        Ok(out)
+    }
+    fn direct_put(v: &Vec<T::V>, o: &mut Vec<u8>, depth: usize) -> DpResult<()> {
+        o.push(T::WIRE.raw());
+        direct_varint(o, v.len() as u32);
+        for item in v.iter() { T::direct_put(item, o, depth)?; }
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Vec<T::V>> {
+        c.element(T::WIRE)?;
+        let count = c.count()?;
+        let mut out = Vec::with_capacity(count.min(4096));
+        for _ in 0..count { T::direct_push(c, depth, &mut out)?; }
         Ok(out)
     }
     fn is_zero(v: &Vec<T::V>) -> bool { v.is_empty() }
@@ -3566,6 +4074,35 @@ impl<K: DpTag, T: DpTag> DpTag for TMap<K, T> where K::V: Ord {
         r.map_end()?;
         Ok(out)
     }
+    fn direct_put(v: &Self::V, o: &mut Vec<u8>, depth: usize) -> DpResult<()> {
+        o.push(K::WIRE.raw());
+        o.push(T::WIRE.raw());
+        direct_varint(o, v.len() as u32);
+        for (key, value) in v.iter() {
+            K::direct_put(key, o, depth)?;
+            T::direct_put(value, o, depth)?;
+        }
+        Ok(())
+    }
+    fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Self::V> {
+        // both type bytes are read before either is judged, as the reader does
+        let key_type = c.byte()?;
+        let value_type = c.byte()?;
+        if key_type != K::WIRE.raw() {
+            return type_mismatch(K::WIRE.raw() as u32, key_type as u32);
+        }
+        if value_type != T::WIRE.raw() {
+            return type_mismatch(T::WIRE.raw() as u32, value_type as u32);
+        }
+        let count = c.count()?;
+        let mut out = ::std::collections::BTreeMap::new();
+        for _ in 0..count {
+            let key = K::direct_take(c, depth)?;
+            let value = T::direct_take(c, depth)?;
+            out.insert(key, value);
+        }
+        Ok(out)
+    }
     fn is_zero(v: &Self::V) -> bool { v.is_empty() }
     fn zero() -> Self::V { ::std::collections::BTreeMap::new() }
 }
@@ -3577,12 +4114,15 @@ pub enum DpSkip {
     Never,
     Empty,
     ZeroOnDrop,
+    // a collection that is not optional: left off while empty where the format drops empty collections
+    EmptyOnDrop,
 }
 
 pub fn dp_write_field<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &T::V, skip: DpSkip, unpacked: bool) -> DpResult<()> {
     match skip {
         DpSkip::Empty if T::is_zero(v) => return Ok(()),
         DpSkip::ZeroOnDrop if w.drops_zero() && T::is_zero(v) => return Ok(()),
+        DpSkip::EmptyOnDrop if (w.drops_empty() || w.drops_zero()) && T::is_zero(v) => return Ok(()),
         _ => {}
     }
     w.field_begin(id, name, T::WIRE)?;
@@ -3605,6 +4145,18 @@ pub fn dp_take<T: DpTag>(r: &mut dyn DpReader) -> DpResult<T::V> {
     T::take(r)
 }
 
+// A required collection that was not on the wire: empty where the format drops empty collections or zero values.
+pub fn dp_required_collection<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V, field: &str) -> DpResult<()> {
+    if seen {
+        return Ok(());
+    }
+    if !r.absent_is_empty() && !r.absent_is_zero() {
+        return dp_fail(format!("required field {} is missing", field));
+    }
+    *v = T::zero();
+    Ok(())
+}
+
 // A required field that was not on the wire: an error unless the format reads it as zero.
 pub fn dp_required<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V, field: &str) -> DpResult<()> {
     if seen {
@@ -3620,6 +4172,14 @@ pub fn dp_required<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V, field: 
 // A required record that requires itself has no finite zero value: absent is always an error.
 pub fn dp_required_self(seen: bool, field: &str) -> DpResult<()> {
     if seen { Ok(()) } else { dp_fail(format!("required field {} is missing", field)) }
+}
+
+// A collection without presence that was not on the wire is the empty one where the format drops empty
+// collections or zero values.
+pub fn dp_absent_collection<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V) {
+    if !seen && (r.absent_is_empty() || r.absent_is_zero()) {
+        *v = T::zero();
+    }
 }
 
 // An implicit field not on the wire of a format that drops zero values is zero there.
@@ -3644,8 +4204,110 @@ pub fn dp_unpack_record<R: DpRecord>(data: Vec<u8>, format: &str, name: &str) ->
     {
         let mut reader = dp_create_reader(format, &mut input)?;
         record.dp_read(&mut *reader)?;
+        // the reader says where its format ends (a text format's closing line break is not a trailing byte)
+        if !reader.at_end() {
+            return dp_fail(format!("trailing bytes after record {}", name));
+        }
     }
     if !input.at_end() {
+        return dp_fail(format!("trailing bytes after record {}", name));
+    }
+    Ok(record)
+}
+
+// ── dppack dedicated path ───────────────────────────────────────────────
+// A record's dp_direct_write / dp_direct_read: one call per field, the bytes DpPackWriter writes and DpPackReader
+// reads, with no writer or reader object. `head` = the field's [type][varint id].
+
+pub fn dp_direct_depth(depth: usize) -> DpResult<()> {
+    check_depth(depth)
+}
+
+// `skip_empty`: an optional collection is not written while empty
+#[inline]
+pub fn dp_direct_field<T: DpTag>(o: &mut Vec<u8>, head: &[u8], v: &T::V, skip_empty: bool, depth: usize) -> DpResult<()> {
+    if skip_empty && T::is_zero(v) {
+        return Ok(());
+    }
+    o.extend_from_slice(head);
+    T::direct_put(v, o, depth)
+}
+
+#[inline]
+pub fn dp_direct_opt<T: DpTag>(o: &mut Vec<u8>, head: &[u8], v: &Option<T::V>, depth: usize) -> DpResult<()> {
+    match v {
+        Some(value) => {
+            o.extend_from_slice(head);
+            T::direct_put(value, o, depth)
+        }
+        None => Ok(()),
+    }
+}
+
+// a field found by the general loop: its wire type must be the schema's
+#[inline]
+pub fn dp_direct_take<T: DpTag>(c: &mut DpCursor<'_>, ty: u8, depth: usize) -> DpResult<T::V> {
+    if ty != T::WIRE.raw() {
+        return type_mismatch(T::WIRE.raw() as u32, ty as u32);
+    }
+    T::direct_take(c, depth)
+}
+
+::std::thread_local! {
+    // the thread's pack scratch: a record is written here and handed out as one exact-size allocation
+    static DP_DIRECT_SCRATCH: ::std::cell::RefCell<Vec<u8>> = ::std::cell::RefCell::new(Vec::new());
+}
+
+#[inline]
+fn dp_direct_pack_into<R: DpRecord>(record: &R, o: &mut Vec<u8>) -> DpResult<()> {
+    o.extend_from_slice(&[MAGIC0, MAGIC1, VERSION, FORMAT_PACK]);
+    record.dp_direct_write(o, 1)
+}
+
+#[inline]
+pub fn dp_direct_pack<R: DpRecord>(record: &R) -> DpResult<Vec<u8>> {
+    if let Some(size) = R::DP_DIRECT_SIZE {
+        let mut o = Vec::with_capacity(size);
+        dp_direct_pack_into(record, &mut o)?;
+        return Ok(o);
+    }
+    dp_direct_pack_sized(record)
+}
+
+// a record whose size is known only once written: kept out of line, the caller inlines the fixed-size path alone
+#[inline(never)]
+fn dp_direct_pack_sized<R: DpRecord>(record: &R) -> DpResult<Vec<u8>> {
+    DP_DIRECT_SCRATCH.with(|scratch| match scratch.try_borrow_mut() {
+        Ok(mut o) => {
+            o.clear();
+            dp_direct_pack_into(record, &mut o)?;
+            Ok(o.as_slice().to_vec())
+        }
+        // a pack inside a pack on this thread: its own buffer
+        Err(_) => {
+            let mut o = Vec::new();
+            dp_direct_pack_into(record, &mut o)?;
+            Ok(o)
+        }
+    })
+}
+
+pub fn dp_direct_unpack<R: DpRecord>(data: &[u8], name: &str) -> DpResult<R> {
+    let mut c = DpCursor::new(data);
+    if c.byte()? != MAGIC0 || c.byte()? != MAGIC1 {
+        return dp_fail("dppack magic missing");
+    }
+    let version = c.byte()?;
+    if version != VERSION {
+        return dp_fail(format!("unsupported dppack version {}", version));
+    }
+    let format = c.byte()?;
+    if format != FORMAT_PACK {
+        return dp_fail(format!("envelope format {} is not dppack", format));
+    }
+    let mut record = R::default();
+    record.dp_direct_read(&mut c, 1)?;
+    if !c.at_end() {
         return dp_fail(format!("trailing bytes after record {}", name));
     }
     Ok(record)

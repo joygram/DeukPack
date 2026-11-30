@@ -47,6 +47,11 @@ public static partial class {{recordName}}Codec
     {
 {{{readDeclarations}}}
         r.StructBegin(DpFields);
+        if (r is DpPackReader dp)
+        {
+{{{orderedReads}}}
+        }
+
         for (;;)
         {
             int id = r.FieldBegin();
@@ -71,9 +76,90 @@ public static partial class {{recordName}}Codec
         return record;
     }
 
-    public static byte[] Pack({{recordName}} record, string format) => DpRecordIo.Pack(Instance, record, format);
+    // dppack dedicated path: the bytes Write puts through DpPackWriter, written on the output directly
+    public static void DpWrite({{recordName}} record, DpOutput o, int depth)
+    {
+        if (record is null)
+        {
+            throw new {{../errorType}}("record {{canonicalName}} is null");
+        }
 
-    public static {{recordName}} Unpack(byte[] data, string format) => DpRecordIo.Unpack(Instance, data, format, "{{canonicalName}}");
+        Dp.CheckDepth(depth);
+{{{directWrite}}}
+        o.Byte(DpType.Stop);
+    }
+
+    // dppack dedicated path: what Read takes through DpPackReader, read off the input directly. The headers are
+    // tried in write order first (a miss consumes nothing), then the general loop.
+    public static {{recordName}} DpRead({{recordName}} record, DpInput i, int depth)
+    {
+        Dp.CheckDepth(depth);
+{{{directSeen}}}
+{{{directPredicted}}}
+        for (;;)
+        {
+            int t = i.Byte();
+            if (t == DpType.Stop)
+            {
+                break;
+            }
+
+            uint id = i.Varint();
+            if (id == 0)
+            {
+                throw Dp.Error("field id 0 is reserved");
+            }
+
+            switch (id)
+            {
+{{{directCases}}}
+                default:
+                    DpDirect.Skip(i, t, depth);
+                    break;
+            }
+        }
+
+{{{directRequired}}}
+        return record;
+    }
+
+    public static byte[] Pack({{recordName}} record, string format)
+    {
+        if (format != DpFormat.DpPack)
+        {
+            return DpRecordIo.Pack(Instance, record, format);
+        }
+
+        var o = DpOutput.Rent();
+        try
+        {
+            DpDirect.Envelope(o);
+            DpWrite(record, o, 1);
+            return o.ToBytes();
+        }
+        finally
+        {
+            o.Return();
+        }
+    }
+
+    public static {{recordName}} Unpack(byte[] data, string format)
+    {
+        if (format != DpFormat.DpPack)
+        {
+            return DpRecordIo.Unpack(Instance, data, format, "{{canonicalName}}");
+        }
+
+        var i = new DpInput(data);
+        DpDirect.Envelope(i);
+        var record = DpRead(new {{recordName}}(), i, 1);
+        if (!i.AtEnd())
+        {
+            throw new {{../errorType}}("trailing bytes after record {{canonicalName}}");
+        }
+
+        return record;
+    }
 }
 
 }

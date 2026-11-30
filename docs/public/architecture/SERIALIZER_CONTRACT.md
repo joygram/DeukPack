@@ -56,6 +56,18 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - native 다리 = pydantic-core 방식 (`cls.__new__`, `__dict__`, fields_set). dict 경유, 재검증 없음
 - native 필드 키 = 묶은 모델 속성 이름. 컨테이너, enum 멤버 = `dp_native.py` import 시 한 번 넘김
 - native 빌드 = 사용 측 몫 (cargo). 확장 없으면 `dp_native` import 실패
+- `python.models` 없는 `python.native` = native 객체 출력. `native/` 크레이트만, 모듈 `dp_native_obj`. pydantic 모델, Python 코덱 미생성
+- native 객체 = record마다 Rust 레코드를 든 클래스. 생성자 키워드 = 스키마 필드 이름, `pack(format)`, `unpack(data, format)`, `==`
+- native 객체 속성 = 읽을 때 변환. 컨테이너 = list, set, dict
+- native 객체 enum = 모듈의 `enum.IntEnum` 클래스 멤버. 넣을 때는 int 도 받음
+- native 객체 record 필드, record list 필드 = 든 쪽의 객체 그대로 (매번 같은 객체, 고치면 든 쪽에 반영)
+- 그 밖 컨테이너 안 record = 사본. 객체 중첩 64 초과 = `ValueError`
+- native 객체 크레이트 할당자 = mimalloc
+- native 객체 dppack 읽기 = 아레나. 레코드의 힙 조각을 한 블록에서 잘라 쓰고 통째 해제
+- 아레나 레코드 = 읽기 전용. 속성 대입 시 일반 값으로 복사 후 변경
+- 든 record 객체 = 같은 아레나 공유. 마지막 객체가 해제
+- Rust 모델: 필드가 직접 든 record = 든 쪽으로 되돌아오는 순환일 때만 `Box`
+- `python.scalarChoice` = `python.models` 있을 때만
 
 ## 포맷
 
@@ -66,6 +78,9 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 - 접점 = writer · reader 연산 집합 하나
 - 코덱 한 벌이 `dppack` · `xpb` · `xtbinary` · `xtcompact` · `dpjson` · `dpcsv`를 모두 구동
+
+- `json` = 다른 JSON 라이브러리와 호환되는 꼴. 정본 [json.md](../protocol/specs/json.md). 지원 = Rust, Python native, TypeScript, JavaScript
+- enum 멤버의 글 = IDL `Member = 1 "text"`. `json` 이 그 글로 읽고 씀
 
 ### writer 연산
 
@@ -99,7 +114,17 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - read 후 미등장 필드 = 객체 초기값 유지
 - `required` 미등장 → read 오류
 - 컬렉션 = presence 없음. `optional` 빈 컬렉션 → 미기록, 미등장 → 빈 컬렉션
+- `dppack` = 빈 컬렉션 미기록 (`required`, `implicit` 포함). 미등장 컬렉션 → 빈 컬렉션, 오류 아님
+- `dppack` = 빈 string, binary 도 미기록, 미등장 → 빈 값. 대상 = `required`, 선언 기본값 없는 `implicit`
+- `optional` string, binary = presence 유지 (설정된 빈 값은 기록)
+- 포맷별 판정 = writer `dropsEmpty`, reader `absentIsEmpty` (dppack 만 참)
 - `implicit` 미등장 = 선언 기본값 유지
+- 기본값 = 코덱이 가짐. 득팩 코덱끼리는 기본값과 같은 값을 보내지 않고, 읽는 코덱이 자기 기본값으로 채움
+- 기본값 생략 대상 = `implicit` 의 scalar, enum, string, binary. 기본값 = 선언 기본값, 없으면 zero
+- 기본값 비교: 실수 = 비트 동일, 그 밖 = 값 동일. record 필드 = 항상 기록
+- 기본값 생략 포맷 = `dppack` (득팩 코덱끼리), `json-sparse` (빠진 필드를 스스로 채우는 모델이 읽을 때)
+- 내보내기 포맷(`json`, `xpb`, `xtbinary`, `xtcompact`, `dpjson`, `dpcsv`) = 생략 없음, 값 전부 기록
+- 양쪽 코덱의 기본값이 다르면 읽는 쪽 기본값이 됨 (스키마 판이 다르면 기본값도 다른 것으로 봄)
 - `xpb` = zero 값이 wire에서 빠지는 포맷이고 선언 기본값이 없음. `required` · `implicit` 미등장 → 오류나 기본값 대신 zero
 - 판정 기준 = wire에 그 필드가 있었는가. 객체에 값이 들어 있는지로 판정하지 않음
 

@@ -43,8 +43,8 @@ const TOOL_LINKS: Record<string, string> = {
   criterion: 'https://github.com/bheisler/criterion.rs',
 };
 const MEMORY_METHOD: Record<string, string> = {
-  typescript: 'heapUsed growth after gc',
-  javascript: 'heapUsed growth after gc',
+  typescript: 'V8 sampling heap profiler',
+  javascript: 'V8 sampling heap profiler',
   python: 'tracemalloc peak',
   cpp: 'operator new counter',
   csharp: 'MemoryDiagnoser',

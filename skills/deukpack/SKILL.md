@@ -86,6 +86,7 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 - `python.models`: codecs read and write those models; no object module is generated
 - `python.scalarChoice`: records whose Python form is one `bool | int | float | str` value
 - `python.native`: adds a pyo3 crate in `gen/py/native/`; build it with cargo where Python runs
+- `"python": { "native": true }` with no `models`: only the crate is generated (module `dp_native_obj`); records are classes over the Rust records (`Point(x=1)`, `p.pack()`, `Point.unpack(data)`), no pydantic
 
 ## Pick a format
 

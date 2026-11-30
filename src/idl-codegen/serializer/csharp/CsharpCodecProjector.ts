@@ -2,6 +2,7 @@ import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchem
 import { projectCsharpRecord } from '../../backend/csharp/CsharpProjector';
 import type { CsharpTypeContext } from '../../backend/csharp/CsharpContext';
 import { enumFirstWire, formatsFor, planSchema, type SerNode, type SerOp } from '../SerializerPlan';
+import { emitCsharpDppackDirect, type CsharpDirectField } from './CsharpDppackDirect';
 
 export const CS_ERROR_TYPE = 'DpProtocolError';
 export const CS_RUNTIME_FILE = 'dp_serializer';
@@ -25,7 +26,14 @@ export interface CsharpCodecRecordPlan {
   readonly writeBody: string;
   readonly readDeclarations: string;
   readonly readCases: string;
+  readonly orderedReads: string;
   readonly requiredChecks: string;
+  // the dppack dedicated path: the bodies of DpWrite and DpRead (CsharpDppackDirect)
+  readonly directWrite: string;
+  readonly directSeen: string;
+  readonly directPredicted: string;
+  readonly directCases: string;
+  readonly directRequired: string;
 }
 
 export interface CsharpCodecContext {
@@ -146,8 +154,11 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
     const writeBody: string[] = [];
     const readDeclarations: string[] = [];
     const readCases: string[] = [];
+    const orderedReads: string[] = [];
     const requiredChecks: string[] = [];
     const codecFields: string[] = [];
+    const directFields: CsharpDirectField[] = [];
+    const baseFills: string[] = [];
 
     plan.fields.forEach((field, index) => {
       const context = projected.fields[index]!;
@@ -159,13 +170,31 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       // one line per field: the field's codec, built once
       codecFields.push(`private static readonly IDpCodec<${typeContext.declaredType}> ${codec} = ${codecOf(field.node, typeContext, first)};`);
 
+      // A field a codec leaves off the wire while it holds its default (SERIALIZER_CONTRACT presence): an implicit
+      // scalar or enum. The default is the member of DpBase, the record's default value; a member without a
+      // declared default holds the zero value there. A float is compared by its bits (-0 is not 0).
+      const omittable =
+        field.cardinality === 'implicit' && !context.isOptional && (field.node.kind === 'scalar' || field.node.kind === 'enum');
+      const base = `DpBase.${context.memberName}`;
+      const differs = !omittable
+        ? undefined
+        : (v: string): string =>
+            field.node.kind === 'scalar' && (field.node.op === 'f32' || field.node.op === 'f64')
+              ? `!DpField.SameBits(${v}, ${base})`
+              : field.node.kind === 'scalar' && field.node.op === 'binary'
+                ? `!DpField.SameBytes(${v}, ${base})`
+                : `${v} != ${base}`;
+      if (omittable && !field.declaredDefault) baseFills.push(`made.${context.memberName} = ${codec}.Zero();`);
+
       const unpacked = field.unpacked ? ', true' : '';
       if (required) {
         writeBody.push(`DpField.Required(w, ${field.id}, "${field.schemaName}", ${codec}, ${member}, "${plan.name}.${field.schemaName}"${unpacked});`);
       } else if (field.cardinality === 'optional' || context.isOptional) {
         writeBody.push(`DpField.Optional(w, ${field.id}, "${field.schemaName}", ${codec}, ${member}${unpacked});`);
       } else {
-        writeBody.push(`DpField.Implicit(w, ${field.id}, "${field.schemaName}", ${codec}, ${member}, ${field.declaredDefault}${unpacked});`);
+        const call = `DpField.Implicit(w, ${field.id}, "${field.schemaName}", ${codec}, ${member}, ${field.declaredDefault}${unpacked});`;
+        // a format that omits defaults (dppack) does not send the field while it holds its default
+        writeBody.push(differs ? `if (!w.OmitsDefaults || ${differs(member)}) ${call}` : call);
       }
 
       const left = `left${field.id}`;
@@ -198,6 +227,10 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       const namedRecordDefault =
         declared.kind === 'value' && declared.value.kind === 'record' && declared.value.fields.length > 0;
       const reusable = collection || (field.node.kind === 'record' && !namedRecordDefault);
+      directFields.push({
+        field, memberName: context.memberName, type: typeContext, isOptional: context.isOptional, reusable,
+        differs, base: omittable ? base : undefined,
+      });
       // a reference member may be unset (null); `!` keeps T the codec's own non-nullable type
       const current = isValueType(field.node) ? 'default' : `${member}!`;
       // Presence is decided by whether the field was on the wire, not by what the member happens to hold.
@@ -206,9 +239,16 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       const implicitZero =
         field.cardinality === 'implicit' &&
         (collection || (!field.declaredDefault && (field.node.kind === 'scalar' || field.node.kind === 'enum')));
-      const tracked = required || implicitZero;
+      // an implicit scalar or enum with a declared default: left off by a codec that omits defaults, filled on read
+      const filled = omittable && field.declaredDefault;
+      const tracked = required || implicitZero || filled;
       readCases.push(
         `case ${field.id}: ${member} = DpField.Read(r, ${codec}, ${current}, ${reusable});${tracked ? ` seen${field.id} = true;` : ''} break;`,
+      );
+      // In write order: a reader that predicts the next header (dppack) reads the value with no dispatch; a miss
+      // consumes nothing and the loop below reads the rest.
+      orderedReads.push(
+        `if (dp.NextIs(${codec}.Wire, ${field.id})) { ${member} = ${codec}.Read(r, ${current}, ${reusable});${tracked ? ` seen${field.id} = true;` : ''} }`,
       );
 
       if (required) {
@@ -224,8 +264,16 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       } else if (implicitZero) {
         readDeclarations.push(`bool seen${field.id} = false;`);
         requiredChecks.push(`${member} = DpField.Absent(r, seen${field.id}, ${codec}, ${member});`);
+      } else if (filled) {
+        readDeclarations.push(`bool seen${field.id} = false;`);
+        requiredChecks.push(`if (!seen${field.id} && r.FillsDefaults) ${member} = ${base};`);
       }
     });
+    // the record's default value, after the field codecs it takes zero values from
+    codecFields.push(
+      `private static readonly ${projected.recordName} DpBase = DpMakeBase();`,
+      `private static ${projected.recordName} DpMakeBase() { var made = new ${projected.recordName}(); ${baseFills.join(' ')} return made; }`,
+    );
 
     return Object.freeze({
       recordName: projected.recordName,
@@ -242,7 +290,9 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       writeBody: indentBlock(writeBody, 8),
       readDeclarations: indentBlock(readDeclarations, 8),
       readCases: indentBlock(readCases, 16),
+      orderedReads: indentBlock(orderedReads, 12),
       requiredChecks: indentBlock(requiredChecks, 8),
+      ...emitCsharpDppackDirect(plan, directFields),
     });
   });
 

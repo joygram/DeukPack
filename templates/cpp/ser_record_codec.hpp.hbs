@@ -31,7 +31,12 @@ void DpZero({{record.qualifiedType}}& record);
 void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpWriter& w);
 void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r);
 
-// The format is picked once per call.
+// The dppack dedicated path: the same bodies over the dppack writer / reader by their own (final) type, so no
+// call in them is virtual.
+void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPackWriter& w);
+void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPackReader& r);
+
+// The format is picked once per call; dppack goes the dedicated path.
 std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::string_view format);
 void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>& data, std::string_view format);
 
@@ -42,6 +47,8 @@ template <>
 struct {{runtimeNamespace}}::DpCodec<{{record.qualifiedType}}> {
     static void Write(const {{record.qualifiedType}}& record, DpWriter& w) { ::{{namespaceName}}::DpWrite(record, w); }
     static void Read({{record.qualifiedType}}& record, DpReader& r) { ::{{namespaceName}}::DpRead(record, r); }
+    static void Write(const {{record.qualifiedType}}& record, DpPackWriter& w) { ::{{namespaceName}}::DpWrite(record, w); }
+    static void Read({{record.qualifiedType}}& record, DpPackReader& r) { ::{{namespaceName}}::DpRead(record, r); }
     static void Zero({{record.qualifiedType}}& record) { ::{{namespaceName}}::DpZero(record); }
 };
 

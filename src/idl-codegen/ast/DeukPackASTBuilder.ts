@@ -662,7 +662,20 @@ export class DeukPackASTBuilder {
   /**
    * Parse field declaration. Deuk: id> [Attr]… type name [= default]. Legacy .thrift: id: [required|optional] type name [= default]
    */
-  // A field name sits after its type, so a word the lexer keeps as a keyword (`set`, `i8`) is still a name here.
+  // .deuk: a reserved word is not a field name. The schema is the one place a model is named for every language
+  // and format, so the name is changed there rather than escaped.
+  private expectDeukFieldName(): string {
+    const token = this.peek();
+    if (token.type !== TokenType.IDENTIFIER && /^[A-Za-z_]\w*$/.test(token.value)) {
+      throw new Error(
+        `Reserved word "${token.value}" cannot be a field name at line ${token.line}, column ${token.column}: rename the field`,
+      );
+    }
+    return this.expect(TokenType.IDENTIFIER).value;
+  }
+
+  // Legacy .thrift: a field name sits after its type, so a word the lexer keeps as a keyword (`set`, `i8`) is
+  // still a name here (schemas written for Thrift, whose reserved words are its own).
   private expectFieldName(): string {
     const token = this.peek();
     if (token.type !== TokenType.IDENTIFIER && /^[A-Za-z_]\w*$/.test(token.value)) {
@@ -699,7 +712,7 @@ export class DeukPackASTBuilder {
         this.advance();
       }
       const typeSpec = this.parseType();
-      const name = this.expectFieldName();
+      const name = this.expectDeukFieldName();
       let defaultValue: unknown = undefined;
       if (this.check(TokenType.EQUALS)) {
         this.advance();
@@ -1190,6 +1203,7 @@ export class DeukPackASTBuilder {
 
     const values: { [key: string]: number | bigint } = {};
     const valueComments: { [key: string]: string } = {};
+    const valueTexts: { [key: string]: string } = {};
     let currentValue: number | bigint = 0;
 
     while (!this.check(TokenType.RIGHT_BRACE)) {
@@ -1204,6 +1218,8 @@ export class DeukPackASTBuilder {
       }
 
       values[enumName] = currentValue;
+      // a string after the member is its text: what the json format reads and writes for it
+      if (this.check(TokenType.STRING_LITERAL)) valueTexts[enumName] = this.advance().value;
       if (memberComment) valueComments[enumName] = memberComment;
       currentValue++;
 
@@ -1225,6 +1241,7 @@ export class DeukPackASTBuilder {
       if (parsed.languageAttributes) result.languageAttributes = parsed.languageAttributes;
     }
     if (Object.keys(valueComments).length) result.valueComments = valueComments;
+    if (Object.keys(valueTexts).length) result.valueTexts = valueTexts;
     if (annotations) result.annotations = annotations;
     return result;
   }

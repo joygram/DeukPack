@@ -1,10 +1,164 @@
-# DeukPack
+<p align="center"><img src="docs/public/assets/deuki.png" alt="득팩 마스코트 득이" width="160"></p>
 
-IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
+<h1 align="center">DeukPack</h1>
+
+<p align="center"><b>데이터의 모양은 한 번만 정한다. 맞추는 일은 사람도 AI도 아닌, 생성기가 한다.</b></p>
+
+<p align="center">스키마 하나 → TypeScript, JavaScript, Python, C#, C++, Rust 타입과 직렬화 코드.<br>
+언어가 몇 개든, 코드를 누가 쓰든, 바이트는 하나.</p>
+
+<p align="center">protobuf 호환보다 <b>최대 21배</b> 빠름 | JSON 보다 <b>최대 37배</b> 빠름 | 6언어 × 6포맷 교차 검증 | 런타임 의존 0</p>
+
+## AI 시대에 왜 득팩인가
+
+- AI 가 쓰는 코드가 늘수록, 언어와 서비스 사이 경계의 어긋남도 같이 늘어남
+- 에이전트는 필드 이름과 타입을 기억으로 추측함 → `id` 대신 `Id`, `1` 대신 `"1"`
+- 이 어긋남은 컴파일을 통과함. 배포 뒤 다른 언어 쪽에서 터짐
+- **득팩 = 에이전트에게 추측 대신 계약.** 스키마 파일이 정답지
+- 에이전트 할 일 = 스키마 수정, `deukpack gen`, 생성된 타입으로 로직 작성. 끝
+- 직렬화와 바이트 호환은 AI 가 새로 짜지 않음 → 생성기가 매번 똑같이 만듦
+- 틀린 필드 = 컴파일 에러. 런타임 사고가 빌드 단계로 당겨짐
+- `npm i deukpack` → 득팩 스킬 자동 등록. Claude Code, Codex, Gemini CLI 가 쓰는 법을 바로 앎
+
+## 연구와 트렌드가 가리키는 방향
+
+| 연구 | 발견 | 득팩과의 연결 |
+|---|---|---|
+| [Mündler 외, PLDI 2025][r1] | LLM 컴파일 오류의 94% = 타입 검사 실패 | 타입은 스키마에서 생성. 추측할 타입이 없음 |
+| 〃 | 타입 제약만으로 컴파일 오류 절반 이상 감소 | 생성된 타입 = 에이전트의 제약 |
+| [Zhang 외, ISSTA 2025][r2] | 실무 코드 환각 = API 지식, 프로젝트 맥락 충돌 | 필드와 타입의 정답지 = 스키마 파일 |
+| [Spracklen 외, USENIX Sec 2025][r3] | AI 추천 패키지 5.2%~21.7% 가 존재하지 않음 | 런타임 내장. 설치할 직렬화 패키지 없음 |
+| [JSONSchemaBench, 2025][r4] | 스키마로 출력 제약 → 생성 빨라지고 품질 개선 | 스키마 우선 = 업계가 가는 길 |
+
+[r1]: https://arxiv.org/abs/2504.09246
+[r2]: https://arxiv.org/abs/2409.20550
+[r3]: https://www.usenix.org/conference/usenixsecurity25/presentation/spracklen
+[r4]: https://arxiv.org/abs/2501.10868
+
+- 주요 LLM API = JSON Schema 기반 structured output 지원 → 스키마가 AI 출력의 계약이 됨
+- Agent Skills = 에이전트에게 사용법을 붙이는 표준 → 득팩 스킬 기본 탑재. 에이전트는 CLI 만 실행
+- 흐름 = "프롬프트를 더 잘 쓰기" 에서 "에이전트에게 계약을 주기" 로
+
+## 만들고 나서 터지는 기술 부채, 미리 막는다
+
+| 나중에 터지는 부채 | 득팩에서는 |
+|---|---|
+| 최적화: 처음엔 JSON, 트래픽 늘면 바이너리로 재작성 | 포맷 = 인자 하나. `'dpjson'` → `'dppack'`, 호출 코드 그대로 |
+| 언어 추가: 새 클라이언트마다 손 포팅 | `--lang` 에 하나 더 |
+| 정합성: 손으로 맞춘 DTO 가 서서히 어긋남 | 스키마 수정 + 재생성이 유일한 경로 |
+| 의존성: 언어별 직렬화 라이브러리 버전 지옥 | 런타임이 생성물 안에. 맞출 버전 없음 |
+| AI 코드: 에이전트가 짠 직렬화가 쌓임 | 직렬화는 생성기 몫. AI 코드엔 로직만 |
+| 도구 종속: 도구를 빼면 다 깨짐 | 생성물 = 평범한 소스. 득팩을 빼도 빌드 |
+
+## 같은 데이터가 네 벌로 산다
+
+- 서버는 C++, 클라이언트는 C#, 툴은 Python, 웹은 TS → 같은 `Hero` 가 네 벌
+- 필드 하나 추가 = 네 군데 수정. 한 군데 빠지면 배포 뒤 런타임에서 터짐
+- 직렬화 라이브러리도 언어마다 따로 → 정수 폭, 빈 값, 누락 필드 처리가 조금씩 다름
+
+## 득팩의 철학
+
+- **정본은 스키마 한 곳.** 언어별 코드는 그 그림자
+- **사람과 AI는 로직을 쓴다.** 타입과 바이트는 생성기가 쓴다
+- **같은 스키마 → 같은 코드, 같은 바이트.** 몇 번을 돌려도
+- **생성물은 평범한 소스.** 득팩을 지워도 프로젝트는 그대로 빌드됨
+
+## 레거시에도, AI 네이티브에도
+
+| | 레거시 시스템 | AI 네이티브 프로젝트 |
+|---|---|---|
+| 출발점 | 지금 쓰는 `.proto` `.thrift` 그대로 | `.deuk` 로 처음부터 정의 |
+| 기존 상대 | protobuf, Thrift 바이트와 그대로 호환 | 처음부터 `dppack` 최고 속도 |
+| 도입 단위 | 메시지 하나, 서비스 하나부터 | 에이전트가 스키마 수정 → 재생성 |
+| 기존 코드 | `--no-serializer` 로 객체만 교체 가능 | 생성 타입이 곧 계약 |
+| 얻는 것 | 재작성 없이 새 언어, 더 빠른 포맷 | 추측 없는 타입, 재현되는 생성 |
+
+- Python 은 지금 쓰는 pydantic 모델을 그대로 직렬화 (`python.models`)
+- 생성 코드에 런타임 포함 → 앱에 추가 패키지 없음, 버전 맞출 일 없음
+
+## 속도: 포맷만 바꿔도 빨라진다
+
+- `dppack` vs protobuf 호환: pack **×3.3~×21**, unpack **×3.2~×14** 빠름
+- `dppack` vs JSON: pack **×4.8~×37**, unpack **×9.8~×26** 빠름
+- 크기: 큰 트리 record 기준 JSON 7,038 바이트 → `dppack` 2,780 바이트
+- 측정 = 언어별 표준 도구 (tinybench, pyperf, Google Benchmark, BenchmarkDotNet, criterion)
+- 전체 표 = [성능](#성능)
+
+## 호환성: 말이 아니라 대조로
+
+- 공식 구현과 양방향 대조: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`
+- 6언어 교차: 한 언어가 쓴 바이트를 다른 다섯 언어가 읽어 원래 값과 비교
+- 30방향 × 6포맷 전부 통과한 칸만 ✅. [지원 표](#지원-표)
+
+## 여러 언어를 이을 때 터지던 곳
+
+| 늘 터지던 곳 | 득팩의 답 |
+|---|---|
+| 언어마다 따로 쓴 타입 | 스키마 하나에서 전부 생성 |
+| 빠진 필드, 빈 값 | `required` `optional` 이 스키마에 명시 |
+| 정수 폭, 부호 | 스키마의 폭 그대로. Python 은 범위 검사 |
+| 직렬화 라이브러리 버전 | 런타임이 생성물에 포함 |
+| 언어 추가 | `--lang` 에 하나 더 |
+
+## 어디에 쓰나
+
+- 게임 서버와 클라이언트(Unity C#, 웹 TS) 사이 패킷
+- 언어가 다른 서비스 사이 메시지 (큐, RPC, 소켓)
+- 저장 파일, 캐시, 로그처럼 바이트로 남기는 데이터
+- 프론트와 백엔드가 손으로 맞추던 DTO
 
 **언어 / Languages:** [English](README.md) · [한국어](README.ko.md)
 
 제작 = deuklab. 홈페이지와 매뉴얼 = [deuklab.com/deukpack](https://deuklab.com/deukpack). npm = `deukpack`.
+
+## 빠른 시작
+
+```bash
+npm i -D deukpack                  # 프로젝트별 (전역 CLI = npm i -g deukpack)
+npx deukpack gen hero.deuk --lang typescript --out generated
+```
+
+`hero.deuk`:
+
+```deuk
+namespace Dto
+
+struct Hero {
+  1> required int32 id
+  2> required string name
+  3> optional float hp
+}
+```
+
+`main.ts`:
+
+```ts
+import { Hero } from './generated/hero';
+import { HeroCodec } from './generated/hero.codec';
+
+const hero = new Hero();
+hero.id = 1;
+hero.name = 'Deuki';
+const bytes = HeroCodec.pack(hero, 'dppack');      // Uint8Array
+const back = HeroCodec.unpack(bytes, 'dppack');    // Hero
+```
+
+- Node.js 18 이상. CLI 에만 필요
+- `generated/` = 객체 + 코덱 + 런타임. 앱에 따로 설치할 것 없음
+- 다른 언어 = `--lang csharp,python,cpp,rust,javascript`
+- 언어별 호출 = [생성 코드 쓰기](#생성-코드-쓰기)
+
+## 업데이트
+
+```bash
+npm i -D deukpack@latest           # 프로젝트별 (전역 = npm i -g deukpack@latest)
+npx deukpack --version
+npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 같은 gen 인자
+```
+
+- 업데이트마다 재생성. 생성된 런타임 = 그것을 만든 버전
+- 재생성한 폴더를 버전 변경과 함께 커밋
+- 릴리스와 변경 = [GitHub 릴리스](https://github.com/joygram/DeukPack/releases)
 
 ## 범위
 
@@ -47,8 +201,8 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 
 | language | harness | runtime | memory |
 |---|---|---|---|
-| typescript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | heapUsed growth after gc |
-| javascript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | heapUsed growth after gc |
+| typescript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | V8 sampling heap profiler |
+| javascript | [tinybench 6.2.5](https://github.com/tinylibs/tinybench) | Node.js v22.17.0 | V8 sampling heap profiler |
 | python | [pyperf 2.11.0](https://github.com/psf/pyperf) | CPython 3.14.5 | tracemalloc peak |
 | cpp | [Google Benchmark 1.9.1](https://github.com/google/benchmark) | MSVC 195136260 | operator new counter |
 | csharp | [BenchmarkDotNet 0.15.8.0](https://github.com/dotnet/BenchmarkDotNet) | .NET 11.0.0 | MemoryDiagnoser |
@@ -58,23 +212,23 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 
 | dppack, ops/s (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 2.36M / 6.07M | 540K / 775K | 154K / 236K | 16K / 26K |
-| javascript | 2.81M / 11.5M | 697K / 1.30M | 183K / 301K | 19K / 38K |
-| python | 604K / 374K | 103K / 65K | 26K / 17K | 4K / 2K |
-| cpp | 16.4M / 20.1M | 7.15M / 2.53M | 2.46M / 462K | 357K / 133K |
-| csharp | 24.4M / 18.2M | 4.77M / 2.77M | 1.19M / 623K | 167K / 76K |
-| rust | 7.49M / 12.8M | 2.89M / 2.52M | 1.39M / 530K | 274K / 73K |
+| typescript | 39.8M / 79.4M | 2.62M / 2.50M | 711K / 556K | 149K / 92K |
+| javascript | 39.1M / 78.5M | 2.79M / 2.50M | 696K / 556K | 146K / 103K |
+| python | 1.01M / 572K | 270K / 141K | 32K / 20K | 11K / 3K |
+| cpp | 32.6M / 60.8M | 17.2M / 10.5M | 3.31M / 556K | 835K / 199K |
+| csharp | 49.7M / 86.4M | 11.6M / 14.0M | 2.44M / 1.52M | 421K / 247K |
+| rust | 35.9M / 116.6M | 16.8M / 6.10M | 5.66M / 696K | 1.07M / 125K |
 
 **2. 다른 포맷 대비 배수**: ×N = dppack 이 N배 빠름 (record 기하평균). ×1 미만 = 느림
 
 | dppack speed vs (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×2.3 / ×2.5 | ×1.0 / ×1.0 | ×1.3 / ×1.6 | ×4.8 / ×5.7 |
-| javascript | ×2.7 / ×3.8 | ×1.0 / ×1.0 | ×1.3 / ×2.0 | ×5.4 / ×8.2 |
-| python | ×1.7 / ×1.9 | ×1.2 / ×1.2 | ×1.4 / ×1.2 | ×2.4 / ×6.4 |
-| cpp | ×1.5 / ×1.4 | ×1.2 / ×1.0 | ×1.3 / ×1.1 | ×3.2 / ×4.7 |
-| csharp | ×1.5 / ×1.3 | ×1.2 / ×1.0 | ×1.3 / ×1.1 | ×4.0 / ×6.1 |
-| rust | ×1.7 / ×1.4 | ×1.0 / ×1.0 | ×1.2 / ×1.1 | ×3.4 / ×6.2 |
+| typescript | ×21 / ×14 | ×7.6 / ×4.2 | ×9.8 / ×7.0 | ×37 / ×26 |
+| javascript | ×21 / ×12 | ×6.7 / ×3.0 | ×8.8 / ×5.5 | ×35 / ×25 |
+| python | ×4.0 / ×3.2 | ×2.4 / ×1.9 | ×2.9 / ×1.9 | ×4.8 / ×10.0 |
+| cpp | ×3.6 / ×3.8 | ×2.3 / ×2.1 | ×2.7 / ×2.3 | ×6.4 / ×9.8 |
+| csharp | ×3.3 / ×5.0 | ×2.7 / ×3.1 | ×2.8 / ×3.6 | ×9.1 / ×22 |
+| rust | ×8.0 / ×4.5 | ×5.0 / ×2.6 | ×5.5 / ×3.1 | ×16 / ×17 |
 
 **3. 인코딩 크기**: record 하나의 바이트. 작을수록 네트워크, 디스크 절약
 
@@ -83,34 +237,36 @@ IDL 하나에서 타입 객체와 serializer를 생성하는 코드 생성기.
 | Point | 17 | 17 | 15 | 9 | 24 |
 | Flat | 130 | 122 | 162 | 83 | 316 |
 | Bundles | 596 |  | 722 | 483 | 1215 |
-| Tree | 3462 | 2839 | 4849 | 2851 | 7038 |
+| Tree | 2780 | 2839 | 4849 | 2851 | 7038 |
 
 **4. 메모리**: 호출당 힙 바이트 pack / unpack, 다른 포맷보다 몇 배 덜 쓰는지. 작을수록 GC 부담 적음. Python = 호출 중 최대 점유, 나머지 = 총 할당
 
 | dppack heap bytes per call (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 715 / 334 | 1K / 1K | 12K / 12K | 41K / 66K |
-| javascript | 810 / 316 | 1K / 2K | 12K / 11K | 41K / 66K |
-| python | 767 / 1K | 702 / 4K | 1K / 8K | 7K / 105K |
-| cpp | 41 / 32 | 154 / 37 | 620 / 2K | 6K / 13K |
-| csharp | 400 / 104 | 512 / 312 | 3K / 4K | 12K / 23K |
-| rust | 72 / 41 | 520 / 180 | 2K / 3K | 8K / 15K |
+| typescript | 224 / 40 | 257 / 610 | 7K / 6K | 5K / 24K |
+| javascript | 225 / 40 | 272 / 791 | 8K / 6K | 5K / 24K |
+| python | 736 / 1K | 685 / 4K | 1K / 8K | 6K / 104K |
+| cpp | 17 / 0 | 130 / 5 | 596 / 2K | 3K / 13K |
+| csharp | 48 / 72 | 160 / 280 | 624 / 3K | 3K / 21K |
+| rust | 17 / 0 | 130 / 26 | 596 / 2K | 3K / 12K |
 
 | dppack uses N× less memory than (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×3.2 / ×5.2 | ×1.1 / ×1.0 | ×1.4 / ×1.7 | ×5.1 / ×3.7 |
-| javascript | ×3.1 / ×5.2 | ×1.0 / ×1.0 | ×1.4 / ×1.8 | ×1.8 / ×3.5 |
-| python | ×0.9 / ×1.0 | ×1.1 / ×1.0 | ×0.9 / ×1.0 | ×1.6 / ×1.2 |
-| cpp | ×8.3 / ×39 | ×1.3 / ×1.0 | ×2.2 / ×3.1 | ×7.4 / ×11 |
-| csharp | ×1.2 / ×1.6 | ×1.2 / ×1.0 | ×0.9 / ×1.2 | ×6.4 / ×5.4 |
-| rust | ×1.3 / ×3.3 | ×1.0 / ×1.1 | ×0.8 / ×1.1 | ×2.4 / ×3.7 |
+| typescript | ×16 / ×18 | ×2.8 / ×3.1 | ×4.3 / ×5.2 | ×19 / ×18 |
+| javascript | ×16 / ×17 | ×2.7 / ×3.1 | ×4.1 / ×5.0 | ×17 / ×17 |
+| python | ×1.0 / ×1.0 | ×1.2 / ×1.0 | ×1.0 / ×1.0 | ×1.7 / ×1.2 |
+| cpp | ×15 / ×46 | ×2.1 / ×2.0 | ×3.5 / ×4.1 | ×12 / ×12 |
+| csharp | ×2.2 / ×2.0 | ×1.5 / ×1.2 | ×1.5 / ×1.5 | ×23 / ×6.6 |
+| rust | ×4.9 / ×5.4 | ×3.7 / ×2.5 | ×2.8 / ×2.2 | ×8.9 / ×6.8 |
 <!-- bench:end -->
 
 - 기기, 방법, 전 포맷 = [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
 
 ## AI 에이전트
 
-- `npm i -g deukpack` = 득팩 스킬을 `~/.claude/skills/deukpack/` 에 등록
+- `npm i deukpack` (전역, 프로젝트 모두) = 득팩 스킬을 세 에이전트에 자동 등록
+- Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
+- 대상 = 홈에 있는 에이전트. 하나도 없으면 셋 모두
 - Agent Skills 를 읽는 에이전트(Claude Code 등) = IDL 쓰기, 생성, 코덱 호출법을 앎
 - 다시 등록 = `deukpack skill`. 설치 때 건너뜀 = `DEUKPACK_NO_SKILL=1`
 - 스킬 원본 = [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
@@ -128,16 +284,6 @@ struct Hero {
 ```
 
 - 전체 문법 = [docs/public/IDL.md](docs/public/IDL.md)
-
-## 설치
-
-```bash
-npm i -g deukpack                  # PATH 에 deukpack 명령
-npx deukpack --version             # 설치 없이 실행
-```
-
-- Node.js 18 이상
-- 생성 코드에는 DeukPack 패키지 불필요. 산출마다 런타임 포함
 
 ## 쓰기
 
@@ -190,6 +336,7 @@ deukpack gen --config <파일>       # 다른 설정 파일
 - `deukpack.json` `python.models` = 사용자 pydantic 모델을 코덱이 바로 읽고 씀. 객체 모듈 생성 없음
 - `python.scalarChoice` = `bool | int | float | str` 필드 ↔ record 하나
 - `python.native: true` = pyo3 크레이트(`native/`) + `dp_native.py`. 같은 스키마 Rust 코덱이 모델을 바로 읽고 씀
+- `python.models` 없이 `python.native: true` = pyo3 크레이트만 출력 (모듈 `dp_native_obj`). record = Rust 레코드를 든 클래스: `Point(x=1)`, `p.x`, `p.pack()`, `Point.unpack(data)`. pydantic, Python 코덱 없음
 - `python.native` 빌드 = Python 이 도는 머신에서 cargo
 
 ## 개발
@@ -226,7 +373,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <언어> [--idl <파일>] [--fuz
 
 ## 보류
 
-- Excel 연동 · Unity(UPM) · VS Code 확장 · DB · MCP
+- Excel 연동 · Unity(UPM) · VS Code 확장 · DB
 - 언어: Java, Elixir
 
 ## 라이선스

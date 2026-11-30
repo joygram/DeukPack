@@ -149,6 +149,8 @@ export interface TypescriptEnumMemberContext {
   readonly memberName: string;
   readonly schemaName: string;
   readonly wireValue: string;
+  // the member's text in the json format, as a string literal
+  readonly jsonText: string;
 }
 
 export interface TypescriptEnumContext {

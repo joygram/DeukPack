@@ -125,7 +125,24 @@ export class DpOutput {
   }
 
   text(value) {
-    this.bytes(UTF8_ENCODER.encode(value));
+    const count = value.length;
+    // a UTF-16 unit is at most three UTF-8 bytes
+    this.room(count * 3);
+    if (count < 64) {
+      const buf = this.buf;
+      let at = this.len;
+      let i = 0;
+      for (; i < count; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code > 127) break;
+        buf[at++] = code;
+      }
+      if (i === count) {
+        this.len = at;
+        return;
+      }
+    }
+    this.len += UTF8_ENCODER.encodeInto(value, this.buf.subarray(this.len)).written;
   }
 
   u16(value, little) {
@@ -247,6 +264,43 @@ export class DpInput {
     return this.buf[this.pos++];
   }
 
+  // json: the string ahead up to its closing quote, consumed with the quote, when the bytes at hand hold all of it
+  // and it has no escape; otherwise undefined and nothing consumed
+  quotedSpan() {
+    const buf = this.buf;
+    const end = this.end;
+    let at = this.pos;
+    let ascii = true;
+    for (; at < end; at += 1) {
+      const b = buf[at];
+      if (b === 34) break;
+      if (b === 92 || b < 32) return undefined;
+      if (b > 127) ascii = false;
+    }
+    if (at >= end) return undefined;
+    const count = at - this.pos;
+    if (count > DP_MAX_LENGTH) fail(`length exceeds limit ${DP_MAX_LENGTH}`);
+    let text;
+    if (ascii && count < 24) {
+      text = '';
+      for (let i = this.pos; i < at; i += 1) text += String.fromCharCode(buf[i]);
+    } else {
+      text = utf8Decode(buf.subarray(this.pos, at));
+    }
+    this.pos = at + 1;
+    return text;
+  }
+
+  // the next two bytes are a, b: consumed and true; otherwise nothing consumed
+  takeIf2(a, b) {
+    if (this.end - this.pos < 2 && !this.ensure(2))
+      return false;
+    if (this.buf[this.pos] !== a || this.buf[this.pos + 1] !== b)
+      return false;
+    this.pos += 2;
+    return true;
+  }
+
   peekAt(offset) {
     if (!this.ensure(offset + 1))
       return -1;
@@ -348,6 +402,10 @@ function typeMismatch(expected, actual) {
 export class DpPackWriter {
   constructor(out) {
     this.out = out;
+    // an empty collection is not written, whatever the field's cardinality
+    this.dropsEmpty = true;
+    // codec to codec: an implicit scalar or enum that holds its default is not sent, the reading codec fills it
+    this.omitsDefaults = true;
     this.depth = 0;
   }
 
@@ -453,6 +511,10 @@ export class DpPackReader {
   constructor(input) {
     this.input = input;
     this.absentIsZero = false;
+    // an absent collection reads as empty
+    this.absentIsEmpty = true;
+    // the writing codec leaves off a field that holds its default: an absent one is filled with this codec's
+    this.fillsDefaults = true;
     this.depth = 0;
     this.lastType = 0;
   }
@@ -488,6 +550,15 @@ export class DpPackReader {
     if (id === 0)
       fail('field id 0 is reserved');
     return id;
+  }
+
+  // header = [type][varint id]: ids below 128 are one byte, so the prediction is one two-byte compare; a miss
+  // consumes nothing
+  nextIs(type, id) {
+    if (id >= 0x80 || !this.input.takeIf2(type, id))
+      return false;
+    this.lastType = type;
+    return true;
   }
 
   fieldEnd() { }
@@ -1442,6 +1513,25 @@ function parseIntText(text, min, max) {
   return value;
 }
 
+// parseIntText for a range a number holds exactly: no bigint for the usual short text
+function parseIntNumber(text, min, max) {
+  const count = text.length;
+  const negative = text.charCodeAt(0) === 45;
+  const start = negative ? 1 : 0;
+  if (count === start || count > 11 || (text.charCodeAt(start) === 48 && count > start + 1)) {
+    return Number(parseIntText(text, BigInt(min), BigInt(max)));
+  }
+  let value = 0;
+  for (let i = start; i < count; i += 1) {
+    const digit = text.charCodeAt(i) - 48;
+    if (digit < 0 || digit > 9) fail(`"${text}" is not an integer`);
+    value = value * 10 + digit;
+  }
+  if (negative && value !== 0) value = -value;
+  if (value < min || value > max) fail(`integer ${text} is out of range [${min}, ${max}]`);
+  return value;
+}
+
 function parseBoolText(text) {
   if (text === 'true')
     return true;
@@ -1514,9 +1604,13 @@ function jsonQuote(value) {
 }
 
 export class DpJsonWriter {
-  constructor(out) {
+  // `plain`: the json format (enum as member text, 64-bit integers as numbers). `sparse`: json-sparse, an implicit scalar or enum that holds its default is left off.
+  constructor(out, plain = false, sparse = false) {
     this.out = out;
     this.frames = [{ kind: JSON_TOP, index: 0 }];
+    this.plain = plain;
+    this.omitsDefaults = sparse;
+    this.enumText = plain ? (text) => this.quoted(jsonQuote(text)) : undefined;
   }
 
   before() {
@@ -1616,11 +1710,13 @@ export class DpJsonWriter {
   }
 
   i64(value) {
-    this.quoted(`"${value}"`);
+    if (this.plain) this.bare(String(value));
+    else this.quoted(`"${value}"`);
   }
 
   u64(value) {
-    this.quoted(`"${value}"`);
+    if (this.plain) this.bare(String(value));
+    else this.quoted(`"${value}"`);
   }
 
   f32(value) {
@@ -1668,10 +1764,21 @@ export class DpJsonWriter {
 }
 
 export class DpJsonReader {
-  constructor(input) {
+  // `plain`: the json format (an enum is its member text or its wire value, an absent implicit field holds this
+  // codec's default)
+  constructor(input, plain = false) {
     this.input = input;
     this.absentIsZero = false;
     this.frames = [{ kind: JSON_TOP, index: 0, ids: undefined }];
+    this.plain = plain;
+    this.fillsDefaults = plain;
+    this.enumWire = plain
+      ? (byText) => {
+        const text = this.scalarText();
+        const wire = byText.get(text);
+        return wire === undefined ? Number(parseIntText(text, I32_MIN, I32_MAX)) : wire;
+      }
+      : undefined;
   }
 
   ws() {
@@ -1729,6 +1836,8 @@ export class DpJsonReader {
 
   stringToken() {
     this.want(34);
+    const whole = this.input.quotedSpan();
+    if (whole !== undefined) return whole;
     const bytes = [];
     for (;;) {
       const b = this.input.byte();
@@ -1947,27 +2056,27 @@ export class DpJsonReader {
   }
 
   i8() {
-    return Number(parseIntText(this.scalarText(), I8_MIN, I8_MAX));
+    return parseIntNumber(this.scalarText(), -128, 127);
   }
 
   u8() {
-    return Number(parseIntText(this.scalarText(), 0n, U8_MAX));
+    return parseIntNumber(this.scalarText(), 0, 255);
   }
 
   i16() {
-    return Number(parseIntText(this.scalarText(), I16_MIN, I16_MAX));
+    return parseIntNumber(this.scalarText(), -32768, 32767);
   }
 
   u16() {
-    return Number(parseIntText(this.scalarText(), 0n, U16_MAX));
+    return parseIntNumber(this.scalarText(), 0, 65535);
   }
 
   i32() {
-    return Number(parseIntText(this.scalarText(), I32_MIN, I32_MAX));
+    return parseIntNumber(this.scalarText(), -2147483648, 2147483647);
   }
 
   u32() {
-    return Number(parseIntText(this.scalarText(), 0n, U32_MAX));
+    return parseIntNumber(this.scalarText(), 0, 4294967295);
   }
 
   i64() {
@@ -2951,6 +3060,10 @@ export function createWriter(format, out) {
       return new XtCompactWriter(out);
     case 'dpjson':
       return new DpJsonWriter(out);
+    case 'json':
+      return new DpJsonWriter(out, true);
+    case 'json-sparse':
+      return new DpJsonWriter(out, true, true);
     case 'dpcsv':
       return new DpCsvWriter(out);
     case 'xpb':
@@ -2970,6 +3083,9 @@ export function createReader(format, input) {
       return new XtCompactReader(input);
     case 'dpjson':
       return new DpJsonReader(input);
+    case 'json':
+    case 'json-sparse':
+      return new DpJsonReader(input, true);
     case 'dpcsv':
       return new DpCsvReader(input);
     case 'xpb':
@@ -3004,9 +3120,29 @@ export const dpBinary = dpScalar(DpType.Binary, (w, v) => w.binary(v), (r) => r.
 
 // An enum rides as i32 through its own checked conversion both ways: a value naming no member fails.
 // `first`: the wire value of the first member the definition declares, the enum's default
-export function dpEnum(fromWire, first) {
+// `texts`: each member's wire value and its text, for a format that writes an enum as text (json)
+export function dpEnum(fromWire, first, texts = []) {
   const initial = fromWire(first);
-  return dpScalar(DpType.Int32, (w, v) => w.i32(fromWire(v)), (r) => fromWire(r.i32()), (v) => v === initial, () => initial);
+  let toText;
+  let byText;
+  return dpScalar(
+    DpType.Int32,
+    (w, v) => {
+      const wire = fromWire(v);
+      if (!w.enumText) return w.i32(wire);
+      toText ??= new Map(texts);
+      const text = toText.get(wire);
+      if (text === undefined) fail(`enum value ${wire} has no text`);
+      return w.enumText(text);
+    },
+    (r) => {
+      if (!r.enumWire) return fromWire(r.i32());
+      byText ??= new Map(texts.map(([wire, text]) => [text, wire]));
+      return fromWire(r.enumWire(byText));
+    },
+    (v) => v === initial,
+    () => initial,
+  );
 }
 
 // `codec` is looked up when used: two modules may each hold a record of the other.
@@ -3101,9 +3237,17 @@ function dpPut(w, id, name, codec, value, unpacked) {
   w.fieldEnd();
 }
 
+// a collection, a string or a binary that is not optional: empty and absent are the same value, so a format that
+// drops empties (dppack) leaves the empty one off and reads an absent one as empty
+function dpNoPresence(codec) {
+  return codec.collection || codec.wire === DpType.String || codec.wire === DpType.Binary;
+}
+
 // required: an unset member is an error
 export function dpWriteRequired(w, id, name, codec, value, field, unpacked = false) {
   if (value === undefined || value === null) throw new {{errorType}}(`required field ${field} is unset`);
+  // a format that drops empty collections (dppack) leaves one off, whatever the cardinality
+  if (dpNoPresence(codec) && w.dropsEmpty && codec.isZero(value)) return;
   dpPut(w, id, name, codec, value, unpacked);
 }
 
@@ -3117,6 +3261,8 @@ export function dpWriteOptional(w, id, name, codec, value, unpacked = false) {
 export function dpWriteImplicit(w, id, name, codec, value, hasDefault, unpacked = false) {
   if (value === undefined || value === null) return;
   if (!hasDefault && !codec.record && w.dropsZero && codec.isZero(value)) return;
+  // a string with a declared default is written while empty: absent means the default there
+  if ((codec.collection || !hasDefault) && dpNoPresence(codec) && w.dropsEmpty && codec.isZero(value)) return;
   dpPut(w, id, name, codec, value, unpacked);
 }
 
@@ -3128,7 +3274,7 @@ export function dpRead(r, codec) {
 // a required field that was not on the wire: an error unless the format reads it as zero
 export function dpMissing(r, seen, codec, current, field) {
   if (seen) return current;
-  if (r.absentIsZero) return codec.zero();
+  if (r.absentIsZero || (dpNoPresence(codec) && r.absentIsEmpty)) return codec.zero();
   throw new {{errorType}}(`required field ${field} is missing`);
 }
 
@@ -3139,7 +3285,7 @@ export function dpMissingSelf(seen, field) {
 
 // a field without presence not on the wire of a format that drops zero values is zero there
 export function dpAbsent(r, seen, codec, current) {
-  return !seen && r.absentIsZero ? codec.zero() : current;
+  return !seen && (r.absentIsZero || r.fillsDefaults || (dpNoPresence(codec) && r.absentIsEmpty)) ? codec.zero() : current;
 }
 
 export function dpPack(codec, record, format) {
@@ -3152,6 +3298,352 @@ export function dpUnpack(codec, make, data, format, name) {
   const reader = createReader(format, new DpInput(data));
   const record = codec.read(make(), reader);
   if (!reader.atEnd()) throw new {{errorType}}(`trailing bytes after record ${name}`);
+  return record;
+}
+
+// ── dppack dedicated path ───────────────────────────────────────────────
+// The state of the one pack and the one unpack in progress (both run to completion synchronously). The
+// per-record functions a codec module generates (<Record>_dpw, <Record>_dpr) write `s` at `q` and read `b` at `p`
+// directly. Wire and behaviour are DpPackWriter's and DpPackReader's.
+//   s, sv, q, wd = scratch output, its DataView, write position, write nesting
+//   b, v, p, e, d = input, its DataView (made on first use), read position, end, read nesting
+export const dpx = { s: new Uint8Array(4096), sv: undefined, q: 0, wd: 0, b: undefined, v: undefined, p: 0, e: 0, d: 0 };
+dpx.sv = new DataView(dpx.s.buffer);
+dpx.b = dpx.s;
+const X = dpx;
+
+export function dpxFail(message) {
+  return fail(message);
+}
+
+export function dpxRoom(extra) {
+  if (X.q + extra <= X.s.length)
+    return;
+  let size = X.s.length * 2;
+  while (size < X.q + extra)
+    size *= 2;
+  const next = new Uint8Array(size);
+  next.set(X.s.subarray(0, X.q));
+  X.s = next;
+  X.sv = new DataView(next.buffer);
+}
+
+// the caller reserved 5 bytes
+export function dpxVarint(value) {
+  let rest = value >>> 0;
+  while (rest >= 0x80) {
+    X.s[X.q++] = (rest & 0x7f) | 0x80;
+    rest >>>= 7;
+  }
+  X.s[X.q++] = rest;
+}
+
+export function dpxString(value) {
+  const n = value.length;
+  dpxRoom(n * 3 + 5);
+  if (n < 128) {
+    // ASCII: one byte per unit and a one-byte length
+    let q = X.q + 1;
+    let i = 0;
+    for (; i < n; i += 1) {
+      const c = value.charCodeAt(i);
+      if (c > 127)
+        break;
+      X.s[q++] = c;
+    }
+    if (i === n) {
+      X.s[X.q] = n;
+      X.q = q;
+      return;
+    }
+  }
+  const written = UTF8_ENCODER.encodeInto(value, X.s.subarray(X.q + 5)).written;
+  let lead = 1;
+  for (let rest = written >>> 7; rest > 0; rest >>>= 7)
+    lead += 1;
+  X.s.copyWithin(X.q + lead, X.q + 5, X.q + 5 + written);
+  dpxVarint(written);
+  X.q += written;
+}
+
+export function dpxBinary(value) {
+  dpxRoom(value.length + 5);
+  dpxVarint(value.length);
+  X.s.set(value, X.q);
+  X.q += value.length;
+}
+
+// whether two binaries hold the same bytes (a field is compared to its default before it is sent)
+export function dpSameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export function dpxUnset(field) {
+  throw new {{errorType}}(`required field ${field} is unset`);
+}
+
+export function dpxEnter() {
+  checkDepth(++X.wd);
+}
+
+export function dpxPack(write, record) {
+  X.q = 0;
+  X.wd = 0;
+  dpxRoom(4);
+  X.s[0] = DP_MAGIC_0;
+  X.s[1] = DP_MAGIC_1;
+  X.s[2] = DP_VERSION;
+  X.s[3] = DP_FORMAT_PACK;
+  X.q = 4;
+  write(record);
+  return X.s.slice(0, X.q);
+}
+
+export function dpxNeed(count) {
+  if (X.p + count > X.e)
+    fail(`unexpected end of input, ${count} more byte(s) required`);
+}
+
+export function dpxView() {
+  return X.v ?? (X.v = new DataView(X.b.buffer, X.b.byteOffset, X.b.byteLength));
+}
+
+export function dpxDescend() {
+  checkDepth(++X.d);
+}
+
+export function dpxReadVarint() {
+  // one byte: most ids, lengths and counts
+  if (X.p < X.e) {
+    const first = X.b[X.p];
+    if (first < 0x80) {
+      X.p += 1;
+      return first;
+    }
+  }
+  let result = 0;
+  for (let shift = 0; shift < 35; shift += 7) {
+    if (X.p >= X.e)
+      fail('unexpected end of input, 1 more byte(s) required');
+    const b = X.b[X.p++];
+    result += (b & 0x7f) * 2 ** shift;
+    if ((b & 0x80) === 0) {
+      if (result > 0xffffffff)
+        fail('varint exceeds 32 bits');
+      return result;
+    }
+  }
+  return fail('varint exceeds 5 bytes');
+}
+
+function dpxLength() {
+  const length = dpxReadVarint();
+  if (length > DP_MAX_LENGTH)
+    fail(`length ${length} exceeds limit ${DP_MAX_LENGTH}`);
+  dpxNeed(length);
+  return length;
+}
+
+export function dpxCount() {
+  return checkCount(dpxReadVarint());
+}
+
+// the caller checked one byte is there
+export function dpxBool() {
+  const value = X.b[X.p++];
+  if (value > 1)
+    fail(`bool byte ${value} is neither 0 nor 1`);
+  return value === 1;
+}
+
+// A short string decoded here, strictly (no overlong form, no surrogate, nothing past U+10FFFF): a decoder call per
+// short string costs more than the loop. null = not valid UTF-8; the caller's decoder then reports it.
+function dpxShortText(b, from, end) {
+  let text = '';
+  let i = from;
+  while (i < end) {
+    const c = b[i++];
+    if (c < 0x80) {
+      text += String.fromCharCode(c);
+    } else if (c >= 0xc2 && c <= 0xdf) {
+      if (i >= end)
+        return null;
+      const d = b[i++];
+      if ((d & 0xc0) !== 0x80)
+        return null;
+      text += String.fromCharCode(((c & 0x1f) << 6) | (d & 0x3f));
+    } else if (c >= 0xe0 && c <= 0xef) {
+      if (i + 1 >= end)
+        return null;
+      const d = b[i++];
+      const e = b[i++];
+      if ((d & 0xc0) !== 0x80 || (e & 0xc0) !== 0x80)
+        return null;
+      const point = ((c & 0x0f) << 12) | ((d & 0x3f) << 6) | (e & 0x3f);
+      if (point < 0x800 || (point >= 0xd800 && point <= 0xdfff))
+        return null;
+      text += String.fromCharCode(point);
+    } else if (c >= 0xf0 && c <= 0xf4) {
+      if (i + 2 >= end)
+        return null;
+      const d = b[i++];
+      const e = b[i++];
+      const f = b[i++];
+      if ((d & 0xc0) !== 0x80 || (e & 0xc0) !== 0x80 || (f & 0xc0) !== 0x80)
+        return null;
+      const point = ((c & 0x07) << 18) | ((d & 0x3f) << 12) | ((e & 0x3f) << 6) | (f & 0x3f);
+      if (point < 0x10000 || point > 0x10ffff)
+        return null;
+      text += String.fromCharCode(0xd800 + ((point - 0x10000) >> 10), 0xdc00 + ((point - 0x10000) & 0x3ff));
+    } else {
+      return null;
+    }
+  }
+  return text;
+}
+
+// Node's own decoder over the buffer, where there is one. It writes U+FFFD for bytes that are not UTF-8, so a
+// result holding U+FFFD goes to the strict decoder, which tells a real U+FFFD from an invalid payload.
+const dpxNodeText = typeof Buffer === 'function' && typeof Buffer.prototype.utf8Slice === 'function'
+  ? Buffer.prototype.utf8Slice
+  : null;
+
+export function dpxReadString() {
+  const n = dpxLength();
+  const start = X.p;
+  X.p += n;
+  // under 8 bytes of ASCII: one string made of its units at once (a string grown unit by unit allocates each step)
+  if (n < 8) {
+    const b = X.b;
+    let ascii = true;
+    for (let i = start; i < X.p; i += 1) {
+      if (b[i] > 127) {
+        ascii = false;
+        break;
+      }
+    }
+    if (ascii) {
+      switch (n) {
+        case 0: return '';
+        case 1: return String.fromCharCode(b[start]);
+        case 2: return String.fromCharCode(b[start], b[start + 1]);
+        case 3: return String.fromCharCode(b[start], b[start + 1], b[start + 2]);
+        case 4: return String.fromCharCode(b[start], b[start + 1], b[start + 2], b[start + 3]);
+        case 5: return String.fromCharCode(b[start], b[start + 1], b[start + 2], b[start + 3], b[start + 4]);
+        case 6: return String.fromCharCode(b[start], b[start + 1], b[start + 2], b[start + 3], b[start + 4], b[start + 5]);
+        default: return String.fromCharCode(b[start], b[start + 1], b[start + 2], b[start + 3], b[start + 4], b[start + 5], b[start + 6]);
+      }
+    }
+  }
+  // from 8 bytes Node's decoder (one string, no pieces); under that the strict loop
+  if (n >= 8 && dpxNodeText !== null) {
+    const text = dpxNodeText.call(X.b, start, X.p);
+    if (text.indexOf('�') < 0)
+      return text;
+  } else if (n < 24) {
+    const text = dpxShortText(X.b, start, X.p);
+    if (text !== null)
+      return text;
+  }
+  return utf8Decode(X.b.subarray(start, X.p));
+}
+
+export function dpxReadBinary() {
+  const n = dpxLength();
+  const piece = X.b.slice(X.p, X.p + n);
+  X.p += n;
+  return piece;
+}
+
+export function dpxMismatch(expected, actual) {
+  return typeMismatch(expected, actual);
+}
+
+export function dpxSkip(type, depth) {
+  checkDepth(depth);
+  switch (type) {
+    case DpType.Bool:
+    case DpType.Byte:
+    case DpType.SByte:
+      dpxNeed(1);
+      X.p += 1;
+      return;
+    case DpType.Int16:
+    case DpType.UInt16:
+      dpxNeed(2);
+      X.p += 2;
+      return;
+    case DpType.Int32:
+    case DpType.UInt32:
+    case DpType.Float:
+      dpxNeed(4);
+      X.p += 4;
+      return;
+    case DpType.Int64:
+    case DpType.UInt64:
+    case DpType.Double:
+      dpxNeed(8);
+      X.p += 8;
+      return;
+    case DpType.String:
+    case DpType.Binary:
+    {
+      // the length is read first: `X.p += dpxLength()` would add to the position from before the length
+      const length = dpxLength();
+      X.p += length;
+      return;
+    }
+    case DpType.Struct:
+      for (;;) {
+        dpxNeed(1);
+        const inner = X.b[X.p++];
+        if (inner === DpType.Stop)
+          return;
+        dpxReadVarint();
+        dpxSkip(inner, depth + 1);
+      }
+    case DpType.List:
+    case DpType.Set: {
+      dpxNeed(1);
+      const element = X.b[X.p++];
+      for (let count = dpxCount(); count > 0; count -= 1)
+        dpxSkip(element, depth + 1);
+      return;
+    }
+    case DpType.Map: {
+      dpxNeed(2);
+      const key = X.b[X.p++];
+      const value = X.b[X.p++];
+      for (let count = dpxCount(); count > 0; count -= 1) {
+        dpxSkip(key, depth + 1);
+        dpxSkip(value, depth + 1);
+      }
+      return;
+    }
+    default:
+      fail(`unknown dppack wire type ${type}`);
+  }
+}
+
+export function dpxUnpack(read, record, data, name) {
+  X.b = data;
+  X.v = undefined;
+  X.p = 0;
+  X.e = data.length;
+  X.d = 0;
+  dpxNeed(4);
+  if (data[0] !== DP_MAGIC_0 || data[1] !== DP_MAGIC_1)
+    fail('dppack magic missing');
+  if (data[2] !== DP_VERSION)
+    fail(`unsupported dppack version ${data[2]}`);
+  if (data[3] !== DP_FORMAT_PACK)
+    fail(`envelope format ${data[3]} is not dppack`);
+  X.p = 4;
+  read(record);
+  if (X.p !== X.e)
+    throw new {{errorType}}(`trailing bytes after record ${name}`);
   return record;
 }
 

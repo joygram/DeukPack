@@ -46,7 +46,11 @@ fn allocated(mut work: impl FnMut()) -> usize {
     (DP_ALLOCATED.load(Ordering::Relaxed) - before) / 256
 }
 
+// unpack and pack as the record's dp_unpack / dp_pack do: dppack the dedicated path, the rest a reader / writer
 fn read_record<T: DpRecord>(format: &str, data: &[u8]) -> DpResult<T> {
+    if format == "dppack" {
+        return dp_direct_unpack(data, "bench");
+    }
     let mut input = DpInput::new(data.to_vec());
     let mut record = T::default();
     let mut reader = dp_create_reader(format, &mut input)?;
@@ -55,6 +59,9 @@ fn read_record<T: DpRecord>(format: &str, data: &[u8]) -> DpResult<T> {
 }
 
 fn pack<T: DpRecord>(record: &T, format: &str) -> DpResult<Vec<u8>> {
+    if format == "dppack" {
+        return dp_direct_pack(record);
+    }
     let mut out = DpOutput::new();
     {
         let mut writer = dp_create_writer(format, &mut out)?;

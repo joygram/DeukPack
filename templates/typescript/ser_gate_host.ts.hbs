@@ -30,6 +30,8 @@ interface Codec<T> {
   equals(a: T, b: T): string | undefined;
   write(record: T, w: DpWriter): void;
   read(record: T, r: DpReader): T;
+  pack(record: T, format: DpFormatName): Uint8Array;
+  unpack(data: Uint8Array, format: DpFormatName): T;
 }
 
 function runRecord<T>(stage: string, name: string, codec: Codec<T>, make: () => T): number {
@@ -61,7 +63,15 @@ function runRecord<T>(stage: string, name: string, codec: Codec<T>, make: () => 
       // foreign bytes -> object, compared field by field in memory with the record under test
       const foreign = fs.readFileSync(path.join(oracle, stem));
       const back = codec.read(make(), createReader(format, new DpInput(foreign)));
-      console.log(`read\t${stem}\t${codec.equals(record, back) ?? 'ok'}`);
+      let readDiff = codec.equals(record, back);
+      if (format === 'dppack' && readDiff === undefined) {
+        // the dedicated path (pack / unpack) must agree with the writer / reader path: same bytes out, same record in
+        const direct = codec.pack(record, 'dppack');
+        const written = packed.toBytes();
+        const same = direct.length === written.length && direct.every((b, i) => b === written[i]);
+        readDiff = same ? codec.equals(record, codec.unpack(foreign, 'dppack')) : '<dedicated pack bytes>';
+      }
+      console.log(`read\t${stem}\t${readDiff ?? 'ok'}`);
 
       steps += 2;
       // A protobuf message has no boundary of its own, so xpb carries one record per input.
@@ -98,6 +108,15 @@ function runRecord<T>(stage: string, name: string, codec: Codec<T>, make: () => 
       codec.read(make(), reader);
     } catch (error) {
       verdict = error instanceof {{errorType}} ? 'protocol-error' : `other-error ${String(error)}`;
+    }
+    if (format === 'dppack' && verdict === 'protocol-error') {
+      // the dedicated path rejects what the reader path rejects
+      try {
+        codec.unpack(fs.readFileSync(path.join(malformedDir, entry)), 'dppack');
+        verdict = 'accepted by the dedicated path';
+      } catch (error) {
+        if (!(error instanceof {{errorType}})) verdict = `other-error ${String(error)}`;
+      }
     }
     console.log(`malformed\t${entry}\t${verdict}`);
   }

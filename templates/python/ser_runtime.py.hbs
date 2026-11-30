@@ -308,6 +308,20 @@ class DpInput:
         self._pos = pos + 1
         return self._buf[pos]
 
+    def take_if2(self, a, b):
+        # the next two bytes are a, b: consumed and True; otherwise nothing consumed
+        pos = self._pos
+        buf = self._buf
+        if len(buf) - pos < 2:
+            if not self.ensure(2):
+                return False
+            pos = self._pos
+            buf = self._buf
+        if buf[pos] != a or buf[pos + 1] != b:
+            return False
+        self._pos = pos + 2
+        return True
+
     def peek_at(self, offset):
         if not self.ensure(offset + 1):
             return -1
@@ -419,6 +433,10 @@ def _check_length(length):
 
 class DpPackWriter:
     drops_zero = False
+    # an empty collection is not written, whatever the field's cardinality
+    drops_empty = True
+    # codec to codec: an implicit scalar or enum that holds its default is not sent, the reading codec fills it
+    omits_defaults = True
 
     def unpacked(self):
         pass
@@ -513,6 +531,12 @@ class DpPackWriter:
 
 class DpPackReader:
     absent_is_zero = False
+    # an absent collection reads as empty
+    absent_is_empty = True
+    # the writing codec leaves off a field that holds its default: an absent one is filled with this codec's
+    fills_defaults = True
+    # the schema predicts the next header: next_is
+    predicts = True
 
     def __init__(self, source):
         self._in = source
@@ -547,6 +571,14 @@ class DpPackReader:
         if field_id == 0:
             _fail("field id 0 is reserved")
         return field_id
+
+    def next_is(self, wire_type, field_id):
+        # header = [type][varint id]: ids below 128 are one byte, the prediction is one two-byte compare; a miss
+        # consumes nothing
+        if field_id >= 0x80 or not self._in.take_if2(wire_type, field_id):
+            return False
+        self._last_type = wire_type
+        return True
 
     def field_end(self):
         pass
@@ -706,6 +738,7 @@ def _thrift_type(wire_type):
 
 class XtBinaryWriter:
     drops_zero = False
+    omits_defaults = False
 
     def unpacked(self):
         pass
@@ -797,6 +830,7 @@ class XtBinaryWriter:
 
 class XtBinaryReader:
     absent_is_zero = False
+    predicts = False
 
     def __init__(self, source):
         self._in = source
@@ -1012,6 +1046,7 @@ def _bool_as_true(compact_type):
 
 class XtCompactWriter:
     drops_zero = False
+    omits_defaults = False
 
     def unpacked(self):
         pass
@@ -1130,6 +1165,7 @@ class XtCompactWriter:
 
 class XtCompactReader:
     absent_is_zero = False
+    predicts = False
 
     def __init__(self, source):
         self._in = source
@@ -1396,6 +1432,7 @@ def _is_space(b):
 
 class DpJsonWriter:
     drops_zero = False
+    omits_defaults = False
 
     def unpacked(self):
         pass
@@ -1526,6 +1563,7 @@ class DpJsonWriter:
 
 class DpJsonReader:
     absent_is_zero = False
+    predicts = False
 
     def __init__(self, source):
         self._in = source
@@ -1831,6 +1869,7 @@ def _csv_flat_only():
 
 class DpCsvWriter:
     drops_zero = False
+    omits_defaults = False
 
     def unpacked(self):
         pass
@@ -1927,6 +1966,7 @@ class DpCsvWriter:
 
 class DpCsvReader:
     absent_is_zero = False
+    predicts = False
 
     def __init__(self, source):
         self._in = source
@@ -2145,6 +2185,7 @@ class _PbWriteFrame:
 class DpXpbWriter:
     # proto3: zero values of fields without presence or declared default stay off the wire
     drops_zero = True
+    omits_defaults = False
 
     def __init__(self, out):
         self._sink = out
@@ -2331,6 +2372,7 @@ class _PbReadFrame:
 
 class DpXpbReader:
     absent_is_zero = True
+    predicts = False
 
     def __init__(self, source):
         self._cur = source
@@ -2952,7 +2994,16 @@ def dp_write_required(w, field_id, name, codec, value, field, unpacked=False):
     # required: an unset member is an error
     if value is None:
         raise {{errorType}}("required field " + field + " is unset")
+    # a format that drops empty collections (dppack) leaves one off, whatever the cardinality
+    if _dp_no_presence(codec) and len(value) == 0 and getattr(w, 'drops_empty', False):
+        return
     _dp_put(w, field_id, name, codec, value, unpacked)
+
+
+def _dp_no_presence(codec):
+    # a collection, a string or a binary that is not optional: empty and absent are the same value, so a format
+    # that drops empties (dppack) leaves the empty one off and reads an absent one as empty
+    return codec.collection or codec.wire == DpType.String or codec.wire == DpType.Binary
 
 
 def dp_write_optional(w, field_id, name, codec, value, unpacked=False):
@@ -2968,6 +3019,9 @@ def dp_write_implicit(w, field_id, name, codec, value, has_default, unpacked=Fal
         return
     if not has_default and not codec.record and codec.is_zero is not None and w.drops_zero and codec.is_zero(value):
         return
+    # a string with a declared default is written while empty: absent means the default there
+    if (codec.collection or not has_default) and _dp_no_presence(codec) and len(value) == 0 and getattr(w, 'drops_empty', False):
+        return
     _dp_put(w, field_id, name, codec, value, unpacked)
 
 
@@ -2980,7 +3034,7 @@ def dp_missing(r, seen, codec, current, field):
     # a required field that was not on the wire: an error unless the format reads it as zero
     if seen:
         return current
-    if r.absent_is_zero and codec.zero is not None:
+    if codec.zero is not None and (r.absent_is_zero or (_dp_no_presence(codec) and getattr(r, 'absent_is_empty', False))):
         return codec.zero()
     raise {{errorType}}("required field " + field + " is missing")
 
@@ -2991,9 +3045,16 @@ def dp_missing_self(seen, field):
         raise {{errorType}}("required field " + field + " is missing")
 
 
+def dp_same_float(a, b):
+    # the same float by its bits where that matters: -0.0 is not 0.0 (a NaN is the same as nothing)
+    return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
+
+
 def dp_absent(r, seen, codec, current):
     # a field without presence not on the wire of a format that drops zero values is zero there
-    if not seen and r.absent_is_zero and codec.zero is not None:
+    # an absent collection is the empty one where the format drops empty collections (dppack)
+    # a codec that leaves a default off the wire (dppack): an absent field without a declared default is zero
+    if not seen and codec.zero is not None and (r.absent_is_zero or getattr(r, 'fills_defaults', False) or (_dp_no_presence(codec) and getattr(r, 'absent_is_empty', False))):
         return codec.zero()
     return current
 

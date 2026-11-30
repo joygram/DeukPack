@@ -27,6 +27,7 @@ import { TypescriptSerializerBackend } from './serializer/typescript/TypescriptS
 import { JavascriptSerializerBackend } from './serializer/javascript/JavascriptSerializerBackend';
 import { PythonSerializerBackend } from './serializer/python/PythonSerializerBackend';
 import type { PythonBind } from './serializer/python/PythonCodecProjector';
+import { generatePythonNativeObjects } from './serializer/python/PythonNativeObjects';
 import { projectPythonNative } from './serializer/python/PythonNativeBridge';
 import { CppSerializerBackend } from './serializer/cpp/CppSerializerBackend';
 import { CsharpSerializerBackend } from './serializer/csharp/CsharpSerializerBackend';
@@ -63,6 +64,9 @@ export interface GenerateOptions {
   // Python only. The caller's pydantic models stand for the schema: codecs read into and write from them, and no
   // object module is generated (deukpack.json python.models).
   readonly pythonBind?: PythonBind;
+  // Python only. The output is the native objects alone: a pyo3 crate whose classes hold the Rust records. No
+  // pydantic model and no python codec is generated (deukpack.json python.native without python.models).
+  readonly pythonNativeObjects?: boolean;
 }
 
 const GATE_ARTIFACTS: readonly string[] = ['deukpack-observe', 'ser-gate-host', 'ser-bench-host'];
@@ -315,6 +319,11 @@ export function generate(
   const backends = BACKENDS[language];
   bindTypeNameScope(schema);
   const renderer = new StrictTemplateRenderer();
+  if (language === 'python' && options.pythonNativeObjects) {
+    if (options.pythonBind !== undefined) throw new GeneratorError('python native objects do not go with bound models');
+    if (!options.serializer) throw new GeneratorError('python native objects need the serializer');
+    return generatePythonNativeObjects(schema, options.templateRoot);
+  }
   const bound = language === 'python' && options.pythonBind !== undefined;
   if (bound && !options.serializer) throw new GeneratorError('python models bound to the caller need the serializer');
   const files: OutputFile[] = bound

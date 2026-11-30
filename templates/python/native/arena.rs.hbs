@@ -1,0 +1,238 @@
+// DeukPack python native objects: the arena a record read from bytes lives in. Generated: edit the schema, not this file.
+//
+// While a read runs on a thread, every heap piece the record takes (a text, a list, a held record) is cut from
+// one block instead of being an allocation of its own. The object that holds the record keeps the block and
+// frees it whole. Outside a read every allocation is the system allocator's, untouched.
+//
+// What the holders (objects.rs) keep to, since a piece is never freed on its own once the read is over:
+//   a record in an arena is not changed in place, not dropped, and no piece of it is moved out and freed.
+use std::alloc::{GlobalAlloc, Layout};
+use std::cell::Cell;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{fence, AtomicUsize, Ordering};
+
+static SYSTEM: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+// The head of a block; the pieces follow it. Blocks of one read form a chain, newest first.
+#[repr(C, align(16))]
+struct Block {
+    holders: AtomicUsize, // of the newest block: the objects that keep the chain
+    older: *mut Block,
+    size: usize, // of the whole block, this head included
+    used: usize, // cut so far, this head included
+}
+
+const HEAD: usize = ::std::mem::size_of::<Block>();
+const ALIGN: usize = ::std::mem::align_of::<Block>();
+
+thread_local! {
+    // the newest block of the read running on this thread; null outside a read
+    static OPEN: Cell<*mut Block> = const { Cell::new(ptr::null_mut()) };
+}
+
+fn layout_of(size: usize) -> Layout {
+    match Layout::from_size_align(size, ALIGN) {
+        Ok(layout) => layout,
+        Err(_) => panic!("arena block of {} bytes", size),
+    }
+}
+
+unsafe fn block_new(size: usize, older: *mut Block) -> *mut Block {
+    let size = size.checked_add(ALIGN - 1).map(|v| v & !(ALIGN - 1)).unwrap_or(usize::MAX);
+    let layout = layout_of(size);
+    let block = SYSTEM.alloc(layout) as *mut Block;
+    if block.is_null() {
+        ::std::alloc::handle_alloc_error(layout);
+    }
+    block.write(Block { holders: AtomicUsize::new(1), older, size, used: HEAD });
+    block
+}
+
+unsafe fn chain_free(mut block: *mut Block) {
+    while !block.is_null() {
+        let older = (*block).older;
+        SYSTEM.dealloc(block as *mut u8, layout_of((*block).size));
+        block = older;
+    }
+}
+
+// whether the piece lies in a block of the chain
+#[inline]
+unsafe fn holds(mut block: *mut Block, piece: *mut u8) -> bool {
+    while !block.is_null() {
+        if (piece as usize).wrapping_sub(block as usize) < (*block).size {
+            return true;
+        }
+        block = (*block).older;
+    }
+    false
+}
+
+#[inline]
+unsafe fn cut(open: *mut Block, layout: Layout) -> *mut u8 {
+    let base = open as usize;
+    let start = (base + (*open).used + layout.align() - 1) & !(layout.align() - 1);
+    match start.checked_add(layout.size()) {
+        Some(end) if end <= base + (*open).size => {
+            (*open).used = end - base;
+            start as *mut u8
+        }
+        _ => cut_more(open, layout),
+    }
+}
+
+// the open block is full: a new one, large enough for this piece and at least half the one before
+#[cold]
+unsafe fn cut_more(open: *mut Block, layout: Layout) -> *mut u8 {
+    let need = match HEAD.checked_add(layout.size()).and_then(|v| v.checked_add(layout.align())) {
+        Some(need) => need,
+        None => ::std::alloc::handle_alloc_error(layout),
+    };
+    let block = block_new(need.max((*open).size / 2), open);
+    OPEN.with(|slot| slot.set(block));
+    let base = block as usize;
+    let start = (base + HEAD + layout.align() - 1) & !(layout.align() - 1);
+    (*block).used = start + layout.size() - base;
+    start as *mut u8
+}
+
+pub struct DpAlloc;
+
+unsafe impl GlobalAlloc for DpAlloc {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let open = OPEN.with(|slot| slot.get());
+        if open.is_null() {
+            return SYSTEM.alloc(layout);
+        }
+        cut(open, layout)
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, piece: *mut u8, layout: Layout) {
+        let open = OPEN.with(|slot| slot.get());
+        if open.is_null() {
+            return SYSTEM.dealloc(piece, layout);
+        }
+        if !holds(open, piece) {
+            return SYSTEM.dealloc(piece, layout);
+        }
+        // a piece of the running read: nothing to free; the last piece cut is given back
+        if piece as usize + layout.size() == open as usize + (*open).used {
+            (*open).used = piece as usize - open as usize;
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let open = OPEN.with(|slot| slot.get());
+        if open.is_null() {
+            return SYSTEM.alloc_zeroed(layout);
+        }
+        let piece = cut(open, layout);
+        ptr::write_bytes(piece, 0, layout.size());
+        piece
+    }
+
+    unsafe fn realloc(&self, piece: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let open = OPEN.with(|slot| slot.get());
+        if open.is_null() || !holds(open, piece) {
+            return SYSTEM.realloc(piece, layout, size);
+        }
+        // the last piece cut grows or shrinks where it is
+        let base = open as usize;
+        if piece as usize + layout.size() == base + (*open).used {
+            if let Some(end) = (piece as usize).checked_add(size) {
+                if end <= base + (*open).size {
+                    (*open).used = end - base;
+                    return piece;
+                }
+            }
+        }
+        let fresh = cut(open, Layout::from_size_align_unchecked(size, layout.align()));
+        ptr::copy_nonoverlapping(piece, fresh, layout.size().min(size));
+        fresh
+    }
+}
+
+// Keeps the blocks of one read. The last holder frees them.
+pub struct DpArena(NonNull<Block>);
+
+// SAFETY: the blocks are not written after the read; the holder count is atomic
+unsafe impl Send for DpArena {}
+unsafe impl Sync for DpArena {}
+
+impl DpArena {
+    // bytes the read cut from the blocks
+    pub fn used(&self) -> usize {
+        let mut total = 0;
+        let mut block = self.0.as_ptr();
+        while !block.is_null() {
+            unsafe {
+                total += (*block).used - HEAD;
+                block = (*block).older;
+            }
+        }
+        total
+    }
+}
+
+impl Clone for DpArena {
+    fn clone(&self) -> Self {
+        unsafe { (*self.0.as_ptr()).holders.fetch_add(1, Ordering::Relaxed) };
+        DpArena(self.0)
+    }
+}
+
+impl Drop for DpArena {
+    fn drop(&mut self) {
+        unsafe {
+            if (*self.0.as_ptr()).holders.fetch_sub(1, Ordering::Release) == 1 {
+                fence(Ordering::Acquire);
+                chain_free(self.0.as_ptr());
+            }
+        }
+    }
+}
+
+// ends the read on every way out, a panic included: the blocks go, nothing was handed over
+struct Reading;
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        let open = OPEN.with(|slot| slot.replace(ptr::null_mut()));
+        unsafe { chain_free(open) };
+    }
+}
+
+// Runs `read` with its allocations cut from one arena whose first block has room for `room` bytes.
+// Ok: the value and the arena holding its heap pieces (None when it took none; the value is then an ordinary one).
+// Err: the error's text, written outside the arena; whatever the read had built is gone with the blocks.
+pub fn dp_read_in_arena<T, E: ::std::fmt::Debug>(room: usize, read: impl FnOnce() -> Result<T, E>) -> Result<(T, Option<DpArena>), String> {
+    if !OPEN.with(|slot| slot.get()).is_null() {
+        panic!("a read is already running on this thread");
+    }
+    let block = unsafe { block_new(HEAD.saturating_add(room.max(64)), ptr::null_mut()) };
+    OPEN.with(|slot| slot.set(block));
+    let reading = Reading;
+    match read() {
+        Ok(value) => {
+            let open = OPEN.with(|slot| slot.replace(ptr::null_mut()));
+            ::std::mem::forget(reading);
+            unsafe {
+                if (*open).older.is_null() && (*open).used == HEAD {
+                    chain_free(open);
+                    return Ok((value, None));
+                }
+                Ok((value, Some(DpArena(NonNull::new_unchecked(open)))))
+            }
+        }
+        Err(error) => {
+            let open = OPEN.with(|slot| slot.replace(ptr::null_mut()));
+            let text = format!("{error:?}");
+            OPEN.with(|slot| slot.set(open));
+            drop(error);
+            drop(reading);
+            Err(text)
+        }
+    }
+}

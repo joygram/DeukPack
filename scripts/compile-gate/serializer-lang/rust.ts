@@ -58,7 +58,12 @@ export const spec: LanguageSpec = {
     const target = path.join(root, 'test-output', 'generated', 'serializer-gate', 'rust-target');
     const env = { ...process.env, CARGO_TARGET_DIR: target };
     const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
-    const build = runWith(cargo, ['build', '--release', '--quiet', '--manifest-path', manifestPath], root, env);
+    // Windows: the host that just ran stays locked for a moment (os error 5 / 32 on replacing the exe); retry
+    let build = runWith(cargo, ['build', '--release', '--quiet', '--manifest-path', manifestPath], root, env);
+    for (let attempt = 0; attempt < 8 && build.status !== 0 && /os error (5|32)\b/.test(build.stderr); attempt += 1) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * (attempt + 1));
+      build = runWith(cargo, ['build', '--release', '--quiet', '--manifest-path', manifestPath], root, env);
+    }
     if (build.status !== 0) return failed('cargo build', build);
     const binary = path.join(target, 'release', process.platform === 'win32' ? `${bin}.exe` : bin);
     const result = run(binary, [stage], root);

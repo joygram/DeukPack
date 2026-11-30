@@ -52,7 +52,14 @@ function runRecord(stage, name, codec, make) {
       // foreign bytes -> object, compared field by field in memory with the record under test
       const foreign = fs.readFileSync(path.join(oracle, stem));
       const back = codec.read(make(), createReader(format, new DpInput(foreign)));
-      console.log(`read\t${stem}\t${codec.equals(record, back) ?? 'ok'}`);
+      let readDiff = codec.equals(record, back);
+      if (format === 'dppack' && readDiff === undefined) {
+        // the dedicated path (pack / unpack) must agree with the writer / reader path: same bytes out, same record in
+        const direct = codec.pack(record, 'dppack');
+        const same = direct.length === packed.toBytes().length && direct.every((b, i) => b === packed.toBytes()[i]);
+        readDiff = same ? codec.equals(record, codec.unpack(foreign, 'dppack')) : '<dedicated pack bytes>';
+      }
+      console.log(`read\t${stem}\t${readDiff ?? 'ok'}`);
 
       steps += 2;
       // A protobuf message has no boundary of its own, so xpb carries one record per input.
@@ -89,6 +96,15 @@ function runRecord(stage, name, codec, make) {
       codec.read(make(), reader);
     } catch (error) {
       verdict = error instanceof {{errorType}} ? 'protocol-error' : `other-error ${String(error)}`;
+    }
+    if (format === 'dppack' && verdict === 'protocol-error') {
+      // the dedicated path rejects what the reader path rejects
+      try {
+        codec.unpack(fs.readFileSync(path.join(malformedDir, entry)), 'dppack');
+        verdict = 'accepted by the dedicated path';
+      } catch (error) {
+        if (!(error instanceof {{errorType}})) verdict = `other-error ${String(error)}`;
+      }
     }
     console.log(`malformed\t${entry}\t${verdict}`);
   }

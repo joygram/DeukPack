@@ -10,6 +10,13 @@ export const {{enumName}} = Object.freeze({
 // the default value: the first member the definition declares
 export const {{enumName}}First = {{#each members}}{{#if @first}}{{../enumName}}.{{memberName}}{{/if}}{{/each}};
 
+// each member's wire value and its text in the json format
+export const {{enumName}}Texts = Object.freeze([
+{{#each members}}
+  [{{wireValue}}, {{{jsonText}}}],
+{{/each}}
+]);
+
 // Named after the enum: several enums share one module file.
 const {{enumName}}_WIRE_TO_MEMBER = new Map([
 {{#each members}}

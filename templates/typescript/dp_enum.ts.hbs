@@ -22,6 +22,13 @@ const {{enumName}}_SCHEMA_NAMES: readonly string[] = [
 {{/each}}
 ];
 
+// each member's wire value and its text in the json format
+export const {{enumName}}Texts: readonly (readonly [number, string])[] = [
+{{#each members}}
+  [{{wireValue}}, {{{jsonText}}}],
+{{/each}}
+];
+
 const {{enumName}}_WIRE_TO_MEMBER = new Map<number, {{enumName}}>();
 const {{enumName}}_SCHEMA_TO_MEMBER = new Map<string, {{enumName}}>();
 const {{enumName}}_MEMBER_TO_SCHEMA = new Map<{{enumName}}, string>();

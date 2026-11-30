@@ -115,15 +115,18 @@ for (const language of registry.registeredLanguages()) {
   const records = generated.filter((f) => f.artifact === 'deukpack-record').length;
   const enums = generated.filter((f) => f.artifact === 'deukpack-enum').length;
 
-  if (records !== expectedRecords) {
-    throw new Error(
-      `[emit-all] ${language}: emitted ${records} record files for ${expectedRecords} canonical records`,
-    );
+  // A language lays its declarations out its own way (a file per record, or one file per IDL source file):
+  // what is checked is that every canonical record and enum is declared in what was emitted.
+  const declares = (name: string): boolean => {
+    const word = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+    return generated.some((file) => word.test(file.content));
+  };
+  if (records === 0 && expectedRecords > 0) {
+    throw new Error(`[emit-all] ${language}: emitted no record file for ${expectedRecords} canonical records`);
   }
-  if (enums !== expectedEnums) {
-    throw new Error(
-      `[emit-all] ${language}: emitted ${enums} enum files for ${expectedEnums} canonical enums`,
-    );
+  const missing = [...schema.records, ...schema.enums].map((one) => one.name).filter((name) => !declares(name));
+  if (missing.length > 0) {
+    throw new Error(`[emit-all] ${language}: no declaration emitted for ${missing.join(', ')}`);
   }
 
   for (const file of generated) {

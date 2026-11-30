@@ -24,7 +24,8 @@ const CLAUSES = [
   { key: 'cardinality', patterns: [/cardinality|Cardinality/] },
   { key: 'typeShape', patterns: [/schemaKind|schema_kind|SchemaKind/] },
   { key: 'default', patterns: [/hasDefault|has_default|HasDefault|defaultValue|default_value/] },
-  { key: 'nestedShape', patterns: [/element\s*[:=]|"element"|'element'|dp_element_|Element:|\.element\b/] },
+  // `{ schemaKind: 'list', element }`: the shorthand member is the same nested shape
+  { key: 'nestedShape', patterns: [/element\s*[:=]|"element"|'element'|dp_element_|Element:|\.element\b|\belement\s*\}/] },
   { key: 'rejectUnknownId', patterns: [/unknown field id|unknown_field_id|UnknownFieldId/] },
   { key: 'dpDump', patterns: [/dpDump|dp_dump|DpDump/] },
   { key: 'dpClone', patterns: [/dpClone|dp_clone|DpClone/] },

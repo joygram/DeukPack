@@ -2,12 +2,36 @@
 import {
   dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
   dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead,
-  dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack,
+  dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack, dpSameBytes,
 } from './{{runtimeModule}}';
+import * as dpRuntime from './{{runtimeModule}}';
 import type { DpWriter, DpReader, DpFieldTable, DpFormatName } from './{{runtimeModule}}';
 {{#each imports}}
 import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
 {{/each}}
+
+// The dedicated path's state and helpers as constants of this module: a name imported from a module compiled to
+// CommonJS is looked up on that module's exports at every use.
+const X = dpRuntime.dpx;
+const dpxFail: (message: string) => never = dpRuntime.dpxFail;
+const dpxRoom = dpRuntime.dpxRoom;
+const dpxVarint = dpRuntime.dpxVarint;
+const dpxString = dpRuntime.dpxString;
+const dpxBinary = dpRuntime.dpxBinary;
+const dpxUnset: (field: string) => never = dpRuntime.dpxUnset;
+const dpxEnter = dpRuntime.dpxEnter;
+const dpxPack = dpRuntime.dpxPack;
+const dpxNeed = dpRuntime.dpxNeed;
+const dpxView = dpRuntime.dpxView;
+const dpxDescend = dpRuntime.dpxDescend;
+const dpxReadVarint = dpRuntime.dpxReadVarint;
+const dpxCount = dpRuntime.dpxCount;
+const dpxBool = dpRuntime.dpxBool;
+const dpxReadString = dpRuntime.dpxReadString;
+const dpxReadBinary = dpRuntime.dpxReadBinary;
+const dpxMismatch: (expected: number, actual: number) => never = dpRuntime.dpxMismatch;
+const dpxSkip = dpRuntime.dpxSkip;
+const dpxUnpack = dpRuntime.dpxUnpack;
 
 {{#each records}}
 const {{recordName}}Fields: DpFieldTable = [
@@ -16,6 +40,9 @@ const {{recordName}}Fields: DpFieldTable = [
 {{/each}}
 ];
 {{{codecConsts}}}
+
+// dppack dedicated path: bytes written and read directly, same wire as write / read through the dppack writer
+{{{directFunctions}}}
 
 export const {{recordName}}Codec = {
   fields: {{recordName}}Fields,
@@ -38,6 +65,9 @@ export const {{recordName}}Codec = {
   read(record: {{recordName}}, r: DpReader): {{recordName}} {
     r.structBegin({{recordName}}Fields);
 {{{seenDeclarations}}}
+    if (r.nextIs) {
+{{{orderedReads}}}
+    }
     for (;;) {
       const id = r.fieldBegin();
       if (id === 0) break;
@@ -53,9 +83,15 @@ export const {{recordName}}Codec = {
     return record;
   },
 
-  pack: (record: {{recordName}}, format: DpFormatName): Uint8Array => dpPack({{recordName}}Codec, record, format),
-  unpack: (data: Uint8Array, format: DpFormatName): {{recordName}} =>
-    dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}'),
+  dpWrite: {{recordName}}_dpw,
+  dpRead: {{recordName}}_dpr,
+
+  pack: (record: {{recordName}}, format: DpFormatName): Uint8Array => (format === 'dppack'
+    ? dpxPack({{recordName}}_dpw, record)
+    : dpPack({{recordName}}Codec, record, format)),
+  unpack: (data: Uint8Array, format: DpFormatName): {{recordName}} => (format === 'dppack'
+    ? dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}')
+    : dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}')),
 };
 
 {{/each}}

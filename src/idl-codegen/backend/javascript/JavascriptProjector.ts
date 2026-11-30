@@ -451,6 +451,7 @@ export function projectJavascriptEnum(source: CanonicalEnum): JavascriptEnumCont
           memberName: scopedMemberName(value.name),
           schemaName: value.name,
           wireValue: value.integer.decimal,
+          jsonText: JSON.stringify(value.text),
         }),
       ),
     ),

@@ -57,7 +57,8 @@ public static class Program
 {
     private static readonly string[] Formats = { {{#each formats}}"{{this}}"{{#unless @last}}, {{/unless}}{{/each}} };
 
-    private static void AddRecord<T>(string stage, string name, bool flat, bool proto, Action<T, IDpWriter> write, Func<T, IDpReader, T> read, Func<T> make)
+    // Pack / Unpack = the codec's own entry points: what an application calls
+    private static void AddRecord<T>(string stage, string name, bool flat, bool proto, Func<T, IDpReader, T> read, Func<T, string, byte[]> pack, Func<byte[], string, T> unpack, Func<T> make)
     {
         byte[] seed = File.ReadAllBytes(Path.Combine(stage, "oracle", name + ".filled.seed"));
         T record = read(make(), DpSerializer.CreateReader(DpFormat.DpPack, new DpInput(seed)));
@@ -65,21 +66,14 @@ public static class Program
         {
             if (format == DpFormat.DpCsv && !flat) continue;
             if (format == DpFormat.Xpb && !proto) continue;
-            var first = new DpOutput();
-            write(record, DpSerializer.CreateWriter(format, first));
-            byte[] data = first.ToBytes();
+            byte[] data = pack(record, format);
             DpCodecBench.Cases[name + "|" + format] = new DpBenchCase
             {
                 Record = name,
                 Format = format,
                 Bytes = data.Length,
-                Pack = () =>
-                {
-                    var packed = new DpOutput();
-                    write(record, DpSerializer.CreateWriter(format, packed));
-                    packed.ToBytes();
-                },
-                Unpack = () => read(make(), DpSerializer.CreateReader(format, new DpInput(data))),
+                Pack = () => pack(record, format),
+                Unpack = () => unpack(data, format),
             };
         }
     }
@@ -96,7 +90,7 @@ public static class Program
         var invariant = System.Globalization.CultureInfo.InvariantCulture;
         double budgetMs = double.Parse(File.ReadAllText(Path.Combine(stage, "bench.ms")).Trim(), invariant);
 {{#each records}}
-        AddRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Write, {{qualifiedType}}Codec.Read, () => new {{qualifiedType}}());
+        AddRecord<{{qualifiedType}}>(stage, "{{canonicalName}}", {{qualifiedType}}Codec.DpIsFlat, {{qualifiedType}}Codec.DpIsProto, {{qualifiedType}}Codec.Read, {{qualifiedType}}Codec.Pack, {{qualifiedType}}Codec.Unpack, () => new {{qualifiedType}}());
 {{/each}}
 
         var job = Job.Default

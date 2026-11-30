@@ -44,6 +44,10 @@ writeRecord(record):
 | map | `[keyType:1][valType:1][varint count]` + 엔트리 재귀 |
 | nested struct | `[wireType][id]` 후 `writeRecord` 재귀, magic 없이 |
 
+- 빈 list, set, map 필드 = 미기록 (`required` 포함). 읽는 쪽 = 미등장 컬렉션을 빈 컬렉션으로 둠
+- 빈 string, binary 필드 = 미기록 (`optional`, 선언 기본값 있는 `implicit` 제외). 미등장 = 빈 값
+- 기본값과 같은 `implicit` scalar, enum 필드 = 미기록. 읽는 코덱이 자기 기본값으로 채움
+
 ## read 흐름
 
 ```

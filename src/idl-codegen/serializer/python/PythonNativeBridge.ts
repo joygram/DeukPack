@@ -5,7 +5,7 @@
 // Rust member types come from the Rust model the same run generates; meaning (cardinality, enums, scalar choices)
 // from the canonical schema. Python containers (tuple, frozenset, ...) and enum members are the caller's: dp_native.py
 // reads them from the bound models once at import and hands them to the crate.
-import type { CanonicalObjectSchema, CanonicalRecord } from '../../contracts/CanonicalObjectSchema';
+import type { CanonicalObjectSchema, CanonicalRecord, CanonicalType } from '../../contracts/CanonicalObjectSchema';
 import type { PythonBind } from './PythonCodecProjector';
 
 export interface NativeSourceFile {
@@ -13,14 +13,14 @@ export interface NativeSourceFile {
   readonly content: string;
 }
 
-interface RustField {
+export interface RustField {
   readonly member: string;
   readonly type: string;
 }
 
 const MODEL_PATH = /crate::dp_model::[\w:]*?::(\w+)\b/g;
 
-function rustStructs(models: readonly NativeSourceFile[]): Map<string, Map<string, RustField>> {
+export function rustStructs(models: readonly NativeSourceFile[]): Map<string, Map<string, RustField>> {
   const out = new Map<string, Map<string, RustField>>();
   for (const file of models) {
     for (const struct of file.content.matchAll(/pub struct (\w+) \{([^}]*)\}/g)) {
@@ -40,7 +40,12 @@ function rustStructs(models: readonly NativeSourceFile[]): Map<string, Map<strin
   return out;
 }
 
-function split(type: string): { head: string; args: string[] } {
+// the Rust member of a field
+export function rustFieldOf(fields: ReadonlyMap<string, RustField>, schemaName: string): RustField | undefined {
+  return fields.get(schemaName);
+}
+
+export function split(type: string): { head: string; args: string[] } {
   const lt = type.indexOf('<');
   if (lt < 0) return { head: type.trim(), args: [] };
   const inner = type.slice(lt + 1, type.lastIndexOf('>'));
@@ -80,8 +85,13 @@ export function projectPythonNative(
   };
   let tmp = 0;
 
+  // The schema type one level down: Vec<u8> is both binary and list<byte>, so the Rust type alone cannot say.
+  const isBinary = (canon?: CanonicalType): boolean => canon?.kind === 'scalar' && canon.scalar === 'binary';
+  const elementOf = (canon?: CanonicalType): CanonicalType | undefined =>
+    canon?.kind === 'list' || canon?.kind === 'set' ? canon.element : undefined;
+
   // Rust value (expr: &T) → python object; shape = the python container string from this level down
-  const toPy = (type: string, expr: string, shape: string, out: string[]): string => {
+  const toPy = (type: string, expr: string, shape: string, out: string[], canon?: CanonicalType): string => {
     const { head, args } = split(type);
     const v = `v${tmp++}`;
     if (SCALARS.has(head)) {
@@ -90,24 +100,31 @@ export function projectPythonNative(
     }
     switch (head) {
       case 'Box':
-        return toPy(args[0]!, `&**(${expr})`, shape, out);
+        return toPy(args[0]!, `&**(${expr})`, shape, out, canon);
       case 'Option': {
         const inner: string[] = [];
-        const r = toPy(args[0]!, 'x', shape, inner);
+        const r = toPy(args[0]!, 'x', shape, inner, canon);
         out.push(`let ${v} = match ${expr} { None => py.None().into_bound(py), Some(x) => { ${inner.join(' ')} ${r} } };`);
         return v;
       }
-      case 'Vec': {
+      case 'Vec':
+      case 'BTreeSet': {
+        if (head === 'Vec' && isBinary(canon)) {
+          out.push(`let ${v} = PyBytes::new(py, ${expr}).into_any();`);
+          return v;
+        }
         const inner: string[] = [];
-        const r = toPy(args[0]!, 'x', `rest(${shape})`, inner);
-        out.push(`let ${v} = { let mut items = Vec::with_capacity((${expr}).len()); for x in (${expr}).iter() { ${inner.join(' ')} items.push(${r}); } seq(py, ${shape}, items)? };`);
+        const r = toPy(args[0]!, 'x', `rest(${shape})`, inner, elementOf(canon));
+        // a schema set whose model annotation names no container is a python set
+        const made = canon?.kind === 'set' ? `{ let shape = ${shape}; if shape.is_empty() { "s" } else { shape } }` : shape;
+        out.push(`let ${v} = { let mut items = Vec::with_capacity((${expr}).len()); for x in (${expr}).iter() { ${inner.join(' ')} items.push(${r}); } seq(py, ${made}, items)? };`);
         return v;
       }
       case 'BTreeMap': {
         const ki: string[] = [];
         const vi: string[] = [];
-        const kr = toPy(args[0]!, 'k', '""', ki);
-        const vr = toPy(args[1]!, 'x', `rest(${shape})`, vi);
+        const kr = toPy(args[0]!, 'k', '""', ki, canon?.kind === 'map' ? canon.key : undefined);
+        const vr = toPy(args[1]!, 'x', `rest(${shape})`, vi, canon?.kind === 'map' ? canon.value : undefined);
         out.push(`let ${v} = { let d = PyDict::new(py); for (k, x) in (${expr}).iter() { ${ki.join(' ')} ${vi.join(' ')} d.set_item(${kr}, ${vr})?; } d.into_any() };`);
         return v;
       }
@@ -126,18 +143,21 @@ export function projectPythonNative(
   };
 
   // python object (expr: &Bound<PyAny>) → Rust value
-  const fromPy = (type: string, expr: string): string => {
+  const fromPy = (type: string, expr: string, canon?: CanonicalType): string => {
     const { head, args } = split(type);
     if (SCALARS.has(head)) return `(${expr}).extract::<${head}>()?`;
     switch (head) {
       case 'Box':
-        return `Box::new(${fromPy(args[0]!, expr)})`;
+        return `Box::new(${fromPy(args[0]!, expr, canon)})`;
       case 'Option':
-        return `{ let o = ${expr}; if o.is_none() { None } else { Some(${fromPy(args[0]!, '&o')}) } }`;
+        return `{ let o = ${expr}; if o.is_none() { None } else { Some(${fromPy(args[0]!, '&o', canon)}) } }`;
       case 'Vec':
-        return `{ let o = ${expr}; let mut out = Vec::with_capacity(o.len().unwrap_or(0)); for x in o.try_iter()? { let x = x?; out.push(${fromPy(args[0]!, '&x')}); } out }`;
+        if (isBinary(canon)) return `(${expr}).clone().cast_into::<PyBytes>()?.as_bytes().to_vec()`;
+        return `{ let o = ${expr}; let mut out = Vec::with_capacity(o.len().unwrap_or(0)); for x in o.try_iter()? { let x = x?; out.push(${fromPy(args[0]!, '&x', elementOf(canon))}); } out }`;
+      case 'BTreeSet':
+        return `{ let o = ${expr}; let mut out = ::std::collections::BTreeSet::new(); for x in o.try_iter()? { let x = x?; out.insert(${fromPy(args[0]!, '&x', elementOf(canon))}); } out }`;
       case 'BTreeMap':
-        return `{ let o = (${expr}).clone().cast_into::<PyDict>()?; let mut out = ::std::collections::BTreeMap::new(); for (k, x) in o.iter() { out.insert(${fromPy(args[0]!, '&k')}, ${fromPy(args[1]!, '&x')}); } out }`;
+        return `{ let o = (${expr}).clone().cast_into::<PyDict>()?; let mut out = ::std::collections::BTreeMap::new(); for (k, x) in o.iter() { out.insert(${fromPy(args[0]!, '&k', canon?.kind === 'map' ? canon.key : undefined)}, ${fromPy(args[1]!, '&x', canon?.kind === 'map' ? canon.value : undefined)}); } out }`;
       default: {
         const e = enumIndex.get(head);
         if (e !== undefined) {
@@ -155,7 +175,7 @@ export function projectPythonNative(
     const fields = structs.get(record.name);
     if (!fields) throw new Error(`[python native] no Rust struct for ${record.name}`);
     const rust = (schemaName: string): RustField => {
-      const found = fields.get(schemaName);
+      const found = rustFieldOf(fields, schemaName);
       if (!found) throw new Error(`[python native] no Rust member ${record.name}.${schemaName}`);
       return found;
     };
@@ -194,13 +214,13 @@ fn choice_back_${k}(v: &Bound<'_, PyAny>) -> PyResult<${path(record)}> {
       // an optional collection rides without presence: empty = absent = None (SERIALIZER_CONTRACT)
       const optionalCollection = field.cardinality === 'optional' && ['list', 'set', 'map'].includes(field.type.kind);
       const out: string[] = [];
-      const r = toPy(member.type, `&v.${member.member}`, `c.shapes[${k}][${fi}].as_str()`, out);
+      const r = toPy(member.type, `&v.${member.member}`, `c.shapes[${k}][${fi}].as_str()`, out, field.type);
       const value = optionalCollection ? `if (v.${member.member}).is_empty() { py.None().into_bound(py) } else { ${r} }` : r;
       sets.push(`{ ${out.join(' ')} d.set_item(c.keys[${k}][${fi}].bind(py), ${value})?; }`);
       const get = `&d.get_item(c.keys[${k}][${fi}].bind(py))?.ok_or_else(|| err("${record.name}.${field.schemaName} missing"))?`;
       const back = optionalCollection
-        ? `{ let o = ${get}; if o.is_none() { Default::default() } else { ${fromPy(member.type, 'o')} } }`
-        : fromPy(member.type, get);
+        ? `{ let o = ${get}; if o.is_none() { Default::default() } else { ${fromPy(member.type, 'o', field.type)} } }`
+        : fromPy(member.type, get, field.type);
       inits.push(`${member.member}: ${back},`);
     }
     parts.push(`fn rec_${k}<'py>(py: Python<'py>, c: &Ctx, v: &${path(record)}) -> PyResult<Bound<'py, PyAny>> {

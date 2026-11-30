@@ -471,6 +471,7 @@ export function projectTypescriptEnum(source: CanonicalEnum): TypescriptEnumCont
           memberName: scopedMemberName(value.name),
           schemaName: value.name,
           wireValue: value.integer.decimal,
+          jsonText: JSON.stringify(value.text),
         }),
       ),
     ),

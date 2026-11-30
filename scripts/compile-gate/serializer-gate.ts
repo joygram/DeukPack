@@ -33,7 +33,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const TEMPLATE_ROOT = path.join(ROOT, 'templates');
 const FIXTURES = path.join(ROOT, 'test', 'fixtures', 'idl');
 const STREAM_COUNT = 3;
-const CASES = ['filled', 'sparse'] as const;
+export const CASES = ['filled', 'sparse'] as const;
 type CaseName = (typeof CASES)[number];
 
 const WIRE: Readonly<Record<string, number>> = {
@@ -72,7 +72,7 @@ export function checkCount(): number {
   return checks;
 }
 
-function report(where: string, detail: string): void {
+export function report(where: string, detail: string): void {
   errors.push(`${where}: ${detail}`);
 }
 
@@ -139,6 +139,16 @@ function enumValues(typeName: string): number[] {
   const leaf = typeName.split('.').pop()!.split('::').pop()!;
   const found = enumValuesByName.get(typeName.replace(/::/g, '.')) ?? enumValuesByName.get(leaf);
   if (!found || found.length === 0) throw new Error(`no enum values for ${typeName}`);
+  return found;
+}
+
+// each member's text in the json format, by wire value
+let enumTextsByName = new Map<string, Map<number, string>>();
+
+function enumTexts(typeName: string): Map<number, string> {
+  const leaf = typeName.split('.').pop()!.split('::').pop()!;
+  const found = enumTextsByName.get(typeName.replace(/::/g, '.')) ?? enumTextsByName.get(leaf);
+  if (!found) throw new Error(`no enum texts for ${typeName}`);
   return found;
 }
 
@@ -377,6 +387,10 @@ function canonText(node: SerNode, value: Value): string {
       const actual = value as RecordValue;
       const parts = record.fields
         .filter((field) => actual.fields.has(field.schemaName))
+        // a collection carries no presence: absent and empty are the same observation, in a held record too
+        .filter((field) => !(noPresence(field) && isEmptyValue(actual.fields.get(field.schemaName))))
+        // nor does an implicit scalar or enum that holds its default
+        .filter((field) => !holdsDefault(record, field, actual.fields.get(field.schemaName)))
         .map((field) => `${field.schemaName}=${canonText(field.node, actual.fields.get(field.schemaName)!)}`);
       return `{${parts.join(';')}}`;
     }
@@ -392,6 +406,33 @@ function canonText(node: SerNode, value: Value): string {
   }
 }
 
+// A field whose empty value and absence are the same observation: a collection; a string or binary that is not
+// optional and has no declared default for an absent one to come back as.
+function noPresence(field: SerRecord['fields'][number]): boolean {
+  if (field.node.kind === 'list' || field.node.kind === 'set' || field.node.kind === 'map') return true;
+  const text = field.node.kind === 'scalar' && (field.node.op === 'string' || field.node.op === 'binary');
+  return text && field.cardinality !== 'optional' && !(field.cardinality === 'implicit' && field.declaredDefault);
+}
+
+// The value an absent field reads back as, for a field a DeukPack codec does not send while it holds its default:
+// an implicit scalar or enum. The declared default, or the zero value without one. Undefined for any other field.
+function codecDefault(record: SerRecord, field: SerRecord['fields'][number]): Value | undefined {
+  if (field.cardinality !== 'implicit' || (field.node.kind !== 'scalar' && field.node.kind !== 'enum')) return undefined;
+  return declaredDefault(record, field.schemaName, false) ?? sample(field.node, 0, true, 0);
+}
+
+// whether the field holds its codec default (a float by its bits: -0 is not 0)
+function holdsDefault(record: SerRecord, field: SerRecord['fields'][number], value: Value | undefined): boolean {
+  const base = codecDefault(record, field);
+  return base !== undefined && value !== undefined && canonText(field.node, value) === canonText(field.node, base);
+}
+
+function isEmptyValue(value: Value | undefined): boolean {
+  if (typeof value === 'string') return value.length === 0;
+  if (value instanceof Uint8Array) return value.length === 0;
+  return isEmptyCollection(value);
+}
+
 function isEmptyCollection(value: Value | undefined): boolean {
   if (value === undefined) return true;
   if (Array.isArray(value)) return value.length === 0;
@@ -401,13 +442,18 @@ function isEmptyCollection(value: Value | undefined): boolean {
 export function compare(record: SerRecord, expected: RecordValue, actual: RecordValue, where: string): void {
   for (const field of record.fields) {
     checks += 1;
-    const a = expected.fields.get(field.schemaName);
-    const b = actual.fields.get(field.schemaName);
+    // a field a codec leaves off while it holds its default: absent and that default are the same observation
+    const base = codecDefault(record, field);
+    const a = expected.fields.get(field.schemaName) ?? base;
+    const b = actual.fields.get(field.schemaName) ?? base;
     // A collection carries no presence: absent and empty are the same observation.
     if (field.node.kind === 'list' || field.node.kind === 'set' || field.node.kind === 'map') {
       const size = (value: Value | undefined): number =>
         value === undefined ? 0 : field.node.kind === 'map' ? (value as MapValue).entries.length : (value as Value[]).length;
       if (size(a) === 0 && size(b) === 0) continue;
+    } else if (noPresence(field) && isEmptyValue(a) && isEmptyValue(b)) {
+      // an empty string or binary without presence: absent and empty are the same observation
+      continue;
     }
     if (a === undefined || b === undefined) {
       if (a !== b) report(`${where}.${field.schemaName}`, `presence expected=${a !== undefined} actual=${b !== undefined}`);
@@ -421,30 +467,45 @@ export function compare(record: SerRecord, expected: RecordValue, actual: Record
 
 // ── dpjson oracle (JSON.parse / JSON.stringify) ─────────────────────────
 
-export function toJson(node: SerNode, value: Value): unknown {
+// `plain`: the json format (specs/json.md): an enum is its member text, a 64-bit integer a number.
+// `sparse`: json-sparse, a field that holds its codec default is left off.
+type JsonMode = 'dpjson' | 'json' | 'json-sparse';
+
+const rawJson = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON;
+
+function jsonKey(_mode: JsonMode, schemaName: string): string {
+  return schemaName;
+}
+
+export function toJson(node: SerNode, value: Value, mode: JsonMode = 'dpjson'): unknown {
+  const plain = mode !== 'dpjson';
   switch (node.kind) {
     case 'scalar':
-      if (node.op === 'i64' || node.op === 'u64') return String(value);
+      if (node.op === 'i64' || node.op === 'u64') return plain ? rawJson(String(value)) : String(value);
       if (node.op === 'binary') return Buffer.from(value as Uint8Array).toString('base64');
       return value;
     case 'enum':
-      return value;
+      return plain ? enumTexts(node.typeName).get(value as number)! : value;
     case 'record': {
       const record = recordOf(node.typeName);
       const actual = value as RecordValue;
       const out: Record<string, unknown> = { '~unknown': { nested: [1, 'two', { three: null }], text: 'a"}]' } };
       for (const field of [...record.fields].reverse()) {
         if (!actual.fields.has(field.schemaName)) continue;
-        out[field.schemaName] = toJson(field.node, actual.fields.get(field.schemaName)!);
+        if (mode === 'json-sparse' && holdsDefault(record, field, actual.fields.get(field.schemaName))) continue;
+        out[jsonKey(mode, field.schemaName)] = toJson(field.node, actual.fields.get(field.schemaName)!, mode);
       }
       return out;
     }
     case 'list':
     case 'set':
-      return (value as Value[]).map((item) => toJson(node.element, item));
+      return (value as Value[]).map((item) => toJson(node.element, item, mode));
     case 'map': {
       const out: Record<string, unknown> = {};
-      for (const [key, item] of (value as MapValue).entries) out[keyText(key)] = toJson(node.value, item);
+      for (const [key, item] of (value as MapValue).entries) {
+        const text = plain && node.key.kind === 'enum' ? enumTexts(node.key.typeName).get(key as number)! : keyText(key);
+        out[text] = toJson(node.value, item, mode);
+      }
       return out;
     }
   }
@@ -469,54 +530,81 @@ function scalarFromText(op: string, text: string): Value {
   }
 }
 
-function fromJson(node: SerNode, json: unknown, where: string): Value {
+// the wire value of an enum the json format wrote: its member text
+function enumFromText(typeName: string, text: unknown, where: string): number {
+  for (const [wire, member] of enumTexts(typeName)) if (member === text) return wire;
+  report(where, `json enum text expected, got ${JSON.stringify(text)}`);
+  return 0;
+}
+
+function fromJson(node: SerNode, json: unknown, where: string, mode: JsonMode = 'dpjson'): Value {
+  const plain = mode !== 'dpjson';
   switch (node.kind) {
     case 'scalar': {
-      if (node.op === 'i64' || node.op === 'u64') return BigInt(json as string | number);
+      if (node.op === 'i64' || node.op === 'u64') {
+        if (plain && typeof json === 'string') report(where, 'json number expected, got string');
+        return BigInt(json as string | number | bigint);
+      }
       if (node.op === 'binary') return Uint8Array.from(Buffer.from(json as string, 'base64'));
       if (node.op === 'bool' && typeof json !== 'boolean') report(where, `json bool expected, got ${typeof json}`);
       if (node.op === 'string' && typeof json !== 'string') report(where, `json string expected, got ${typeof json}`);
-      if ((node.op === 'f32' || node.op === 'f64') && typeof json === 'string') return Number(json);
+      if ((node.op === 'f32' || node.op === 'f64') && typeof json !== 'number') return Number(json);
       return json as Value;
     }
     case 'enum':
-      return json as number;
+      return plain ? enumFromText(node.typeName, json, where) : (json as number);
     case 'record': {
       const record = recordOf(node.typeName);
       const object = json as Record<string, unknown>;
       const fields = new Map<string, Value>();
       for (const field of record.fields) {
-        if (object[field.schemaName] === undefined || object[field.schemaName] === null) continue;
-        fields.set(field.schemaName, fromJson(field.node, object[field.schemaName], `${where}.${field.schemaName}`));
+        const held = object[jsonKey(mode, field.schemaName)];
+        if (held === undefined || held === null) continue;
+        fields.set(field.schemaName, fromJson(field.node, held, `${where}.${field.schemaName}`, mode));
       }
       return { record: record.name, fields };
     }
     case 'list':
     case 'set':
-      return (json as unknown[]).map((item, i) => fromJson(node.element, item, `${where}[${i}]`));
-    case 'map':
+      return (json as unknown[]).map((item, i) => fromJson(node.element, item, `${where}[${i}]`, mode));
+    case 'map': {
+      const keyOf = (key: string): Value => {
+        if (node.key.kind !== 'enum') return scalarFromText((node.key as { op: string }).op, key);
+        return plain ? enumFromText(node.key.typeName, key, where) : Number(key);
+      };
       return {
         entries: Object.entries(json as Record<string, unknown>).map(([key, item]): [Value, Value] => [
-          node.key.kind === 'enum' ? Number(key) : scalarFromText((node.key as { op: string }).op, key),
-          fromJson(node.value, item, `${where}[${key}]`),
+          keyOf(key),
+          fromJson(node.value, item, `${where}[${key}]`, mode),
         ]),
       };
+    }
   }
 }
 
-export function parseJsonLines(record: SerRecord, bytes: Buffer, where: string): RecordValue[] {
+// an integer a number cannot hold exactly is kept by its text (the json format writes a 64-bit integer as a number)
+function parseExact(line: string): unknown {
+  const parse = JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown) => unknown;
+  return parse(line, (_key, value, context) => (
+    typeof value === 'number' && !Number.isSafeInteger(value) && context.source !== undefined && /^-?\d+$/.test(context.source)
+      ? BigInt(context.source)
+      : value
+  ));
+}
+
+export function parseJsonLines(record: SerRecord, bytes: Buffer, where: string, mode: JsonMode = 'dpjson'): RecordValue[] {
   const text = bytes.toString('utf8');
   const out: RecordValue[] = [];
   for (const line of text.split('\n')) {
     if (line.trim().length === 0) continue;
     let json: unknown;
     try {
-      json = JSON.parse(line);
+      json = mode === 'dpjson' ? JSON.parse(line) : parseExact(line);
     } catch (error) {
       report(where, `JSON.parse rejected the output: ${String(error)}`);
       continue;
     }
-    out.push(fromJson({ kind: 'record', typeName: record.name, wire: 'Struct' }, json, where) as RecordValue);
+    out.push(fromJson({ kind: 'record', typeName: record.name, wire: 'Struct' }, json, where, mode) as RecordValue);
   }
   return out;
 }
@@ -596,6 +684,11 @@ function packRecord(w: Bytes, record: SerRecord, value: RecordValue, top: boolea
   if (top) { w.byte(0x44); w.byte(0x50); w.byte(0x03); w.byte(2); }
   for (const field of record.fields) {
     if (!value.fields.has(field.schemaName)) continue;
+    // dppack leaves an empty collection off the wire whatever the field's cardinality, and an empty string or
+    // binary that is not optional and has no declared default
+    if (noPresence(field) && isEmptyValue(value.fields.get(field.schemaName))) continue;
+    // nor an implicit scalar or enum that holds its default: the reading codec fills it in
+    if (holdsDefault(record, field, value.fields.get(field.schemaName))) continue;
     w.byte(WIRE[field.node.wire]!);
     w.varint(field.id);
     packValue(w, field.node, value.fields.get(field.schemaName)!);
@@ -984,6 +1077,13 @@ function protoTypeOf(node: SerNode): string {
 }
 
 let pbRoot: protobuf.Root | undefined;
+let pbText = '';
+
+// The proto3 definition of the bound schema's proto-expressible records (package gate; a record a.B is message
+// a_B): what protoc compiles for the official-library benchmarks.
+export function protoText(): string {
+  return pbText;
+}
 
 // The proto definition the oracle reads is written here from the schema, independently of the generator.
 function bindProto(schema: CanonicalObjectSchema, plans: readonly SerRecord[]): void {
@@ -1035,6 +1135,7 @@ function bindProto(schema: CanonicalObjectSchema, plans: readonly SerRecord[]): 
     }
     lines.push('}', '');
   }
+  pbText = capable.length > 0 ? `${lines.join('\n')}\n` : '';
   pbRoot = capable.length > 0 ? protobuf.parse(lines.join('\n'), { keepCase: true }).root : undefined;
   pbRoot?.resolveAll();
 }
@@ -1147,6 +1248,13 @@ function pbType(record: SerRecord): protobuf.Type {
   return pbRoot.lookupType(`gate.${pbName(record.name)}`);
 }
 
+// The protobufjs type of a record and a sampled value as its message: what the official-library benchmark times.
+export function protobufjsMessage(record: SerRecord, value: RecordValue): { type: protobuf.Type; message: protobuf.Message } {
+  const type = pbType(record);
+  const message = type.fromObject(toPb({ kind: 'record', typeName: record.name, wire: 'Struct' }, value) as Record<string, unknown>);
+  return { type, message };
+}
+
 // An unknown field the reader must skip: id 9000 LEN "abc", then id 9001 varint 150.
 const PB_UNKNOWN_TAIL = Buffer.from([0xc2, 0xb2, 0x04, 3, 0x61, 0x62, 0x63, 0xc8, 0xb2, 0x04, 0x96, 0x01]);
 
@@ -1163,10 +1271,10 @@ function pbDecode(record: SerRecord, data: Buffer): RecordValue {
 }
 
 // Formats whose encoding of a record is fully determined by the spec once element order is fixed.
-const BYTE_EXACT_FORMATS: readonly string[] = ['dppack', 'xtbinary', 'xtcompact'];
+export const BYTE_EXACT_FORMATS: readonly string[] = ['dppack', 'xtbinary', 'xtcompact'];
 
 // A set or a map has no order on the wire, so two correct writers may differ byte for byte.
-function hasUnorderedField(record: SerRecord, visiting: Set<string> = new Set()): boolean {
+export function hasUnorderedField(record: SerRecord, visiting: Set<string> = new Set()): boolean {
   if (visiting.has(record.name)) return false;
   visiting.add(record.name);
   const unordered = (node: SerNode): boolean => {
@@ -1178,7 +1286,7 @@ function hasUnorderedField(record: SerRecord, visiting: Set<string> = new Set())
   return record.fields.some((field) => unordered(field.node));
 }
 
-function exactBytes(format: SerializerFormat, record: SerRecord, value: RecordValue): Buffer {
+export function exactBytes(format: SerializerFormat, record: SerRecord, value: RecordValue): Buffer {
   plantUnknown = false;
   try {
     return oracleEncode(format, record, value);
@@ -1205,6 +1313,12 @@ export function oracleEncode(format: SerializerFormat, record: SerRecord, value:
         JSON.stringify(toJson({ kind: 'record', typeName: record.name, wire: 'Struct' }, value), null, 2),
         'utf8',
       );
+    case 'json':
+    case 'json-sparse':
+      return Buffer.from(
+        JSON.stringify(toJson({ kind: 'record', typeName: record.name, wire: 'Struct' }, value, format), null, 2),
+        'utf8',
+      );
     case 'dpcsv':
       return csvEncode(record, value);
     case 'xpb':
@@ -1212,7 +1326,7 @@ export function oracleEncode(format: SerializerFormat, record: SerRecord, value:
   }
 }
 
-function oracleDecodeAll(format: SerializerFormat, record: SerRecord, data: Buffer, where: string): RecordValue[] {
+export function oracleDecodeAll(format: SerializerFormat, record: SerRecord, data: Buffer, where: string): RecordValue[] {
   switch (format) {
     case 'dppack': {
       const cursor = new Cursor(data);
@@ -1226,6 +1340,9 @@ function oracleDecodeAll(format: SerializerFormat, record: SerRecord, data: Buff
       return thriftDecodeAll(thrift.TCompactProtocol, record, data, where);
     case 'dpjson':
       return parseJsonLines(record, data, where);
+    case 'json':
+    case 'json-sparse':
+      return parseJsonLines(record, data, where, format);
     case 'dpcsv':
       return csvDecodeAll(record, data, where);
     case 'xpb':
@@ -1253,7 +1370,7 @@ function fieldHeader(format: 'dppack' | 'xtbinary' | 'xtcompact', id: number, wi
 const DPPACK_MAGIC = [0x44, 0x50, 0x03, 2];
 
 // Every case is built from the record's own fields, so a schema change moves the cases with it.
-function malformedCases(record: SerRecord, filled: RecordValue): { name: string; data: Buffer }[] {
+export function malformedCases(record: SerRecord, filled: RecordValue): { name: string; data: Buffer }[] {
   const cases: { name: string; data: Buffer }[] = [];
   const add = (label: string, format: string, data: number[] | Buffer | string): void => {
     cases.push({ name: `${record.name}.${label}.${format}`, data: Buffer.from(data as never) });
@@ -1325,6 +1442,12 @@ export function bindSchema(schema: CanonicalObjectSchema): readonly SerRecord[] 
       return [[entry.name, values], [entry.qualifiedName.replace(/::/g, '.'), values]] as [string, number[]][];
     }),
   );
+  enumTextsByName = new Map(
+    schema.enums.flatMap((entry) => {
+      const texts = new Map(entry.values.map((value) => [Number(value.integer.decimal), value.text]));
+      return [[entry.name, texts], [entry.qualifiedName.replace(/::/g, '.'), texts]] as [string, Map<number, string>][];
+    }),
+  );
   bindDefaults(schema, plans);
   bindProto(schema, plans);
   return plans;
@@ -1386,7 +1509,7 @@ export function convertedInput(file: string, syntax: 'proto' | 'thrift'): Schema
   };
 }
 
-const DEFAULT_INPUTS: readonly SchemaInput[] = [
+export const DEFAULT_INPUTS: readonly SchemaInput[] = [
   fileInput(path.join(FIXTURES, 'serializer.deuk')),
   // the proto and thrift parser paths, fed from one schema instead of hand-kept copies
   convertedInput(CATALOG, 'proto'),
@@ -1451,7 +1574,8 @@ function main(): void {
 
   for (const input of inputs) {
   const stage = path.join(ROOT, 'test-output', 'generated', 'serializer-gate', stageNameOf(language), input.label);
-  fs.rmSync(stage, { recursive: true, force: true });
+  // a file a just-ended host or an indexer still holds is released within moments (Windows: EBUSY)
+  fs.rmSync(stage, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   fs.mkdirSync(path.join(stage, 'oracle', 'malformed'), { recursive: true });
 
   const schema = input.load();
@@ -1500,7 +1624,7 @@ function main(): void {
   malformedCount += malformed.length;
 
   for (const platform of platforms) {
-    fs.rmSync(path.join(stage, 'out'), { recursive: true, force: true });
+    fs.rmSync(path.join(stage, 'out'), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     const run = spec.buildAndRun(stage, sources, ROOT, platform);
     if (run.status !== 0) {
       throw new Error(`${language}@${platform.name} host exited ${run.status}:\n${run.stdout}\n${run.stderr}`);

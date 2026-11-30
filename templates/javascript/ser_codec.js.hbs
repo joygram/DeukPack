@@ -2,7 +2,9 @@
 import {
   dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
   dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead,
-  dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack,
+  dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack, dpSameBytes,
+  dpx as X, dpxFail, dpxRoom, dpxVarint, dpxString, dpxBinary, dpxUnset, dpxEnter, dpxPack, dpxNeed, dpxView,
+  dpxDescend, dpxReadVarint, dpxCount, dpxBool, dpxReadString, dpxReadBinary, dpxMismatch, dpxSkip, dpxUnpack,
 } from './{{runtimeModule}}.js';
 {{#each imports}}
 import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
@@ -15,6 +17,9 @@ const {{recordName}}Fields = Object.freeze([
 {{/each}}
 ]);
 {{{codecConsts}}}
+
+// dppack dedicated path: bytes written and read directly, same wire as write / read through the dppack writer
+{{{directFunctions}}}
 
 export const {{recordName}}Codec = Object.freeze({
   fields: {{recordName}}Fields,
@@ -37,6 +42,9 @@ export const {{recordName}}Codec = Object.freeze({
   read(record, r) {
     r.structBegin({{recordName}}Fields);
 {{{seenDeclarations}}}
+    if (r.nextIs) {
+{{{orderedReads}}}
+    }
     for (;;) {
       const id = r.fieldBegin();
       if (id === 0) break;
@@ -52,8 +60,15 @@ export const {{recordName}}Codec = Object.freeze({
     return record;
   },
 
-  pack: (record, format) => dpPack({{recordName}}Codec, record, format),
-  unpack: (data, format) => dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}'),
+  dpWrite: {{recordName}}_dpw,
+  dpRead: {{recordName}}_dpr,
+
+  pack: (record, format) => (format === 'dppack'
+    ? dpxPack({{recordName}}_dpw, record)
+    : dpPack({{recordName}}Codec, record, format)),
+  unpack: (data, format) => (format === 'dppack' && data instanceof Uint8Array
+    ? dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}')
+    : dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}')),
 });
 
 {{/each}}
