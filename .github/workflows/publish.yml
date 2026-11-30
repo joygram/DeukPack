@@ -1,12 +1,12 @@
 name: Publish to npm
 
-# A published release (sync-to-oss/mirror-to-oss.js --apply) publishes its version to npm.
+# A pushed v<version> tag (sync-to-oss/mirror-to-oss.js --apply) publishes its version to npm. No GitHub Release.
 # No token and no login: npm trusted publishing, the registry takes this workflow's OIDC identity.
 # One-time setup on npmjs.com: package deukpack -> Settings -> Trusted Publisher -> GitHub Actions,
 # repository joygram/DeukPack, workflow file publish.yml.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -32,11 +32,11 @@ jobs:
       - run: npm install -g npm@latest
 
       - name: The tag is the package version
-        if: github.event_name == 'release'
+        if: github.ref_type == 'tag'
         run: |
           version="v$(node -p "require('./package.json').version")"
-          if [ "$version" != "${{ github.event.release.tag_name }}" ]; then
-            echo "package.json is $version, the release is ${{ github.event.release.tag_name }}"
+          if [ "$version" != "${{ github.ref_name }}" ]; then
+            echo "package.json is $version, the tag is ${{ github.ref_name }}"
             exit 1
           fi
 
