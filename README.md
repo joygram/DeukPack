@@ -70,7 +70,7 @@ However many languages, whoever writes the code: one set of bytes.</p>
 
 | | Legacy system | AI-native project |
 |---|---|---|
-| Start from | your `.proto` `.thrift` as they are | `.deuk` from day one |
+| Start from | your `.proto` `.thrift` as they are | your types as they are; `.deuk` optional |
 | Existing peers | protobuf, Thrift bytes stay compatible | `dppack` at full speed |
 | Adopt by | one message, one service at a time | agent edits schema → regenerate |
 | Existing code | `--no-serializer`: swap in objects only | generated types are the contract |
@@ -78,6 +78,8 @@ However many languages, whoever writes the code: one set of bytes.</p>
 
 - Python serializes the pydantic models you already have (`python.models`)
 - Generated code carries its runtime → no extra package, no versions to keep in step
+- AI-native needs no `.deuk` either: start from `.proto`, or `deukpack schema` on TS types, JSON Schema, pydantic
+- `.deuk` only for extras: inheritance, required and defaults, small ints, sets. [`.deuk` extras](docs/public/DEUK_EXTRAS.md)
 
 ## Speed: change the format, get the speed
 

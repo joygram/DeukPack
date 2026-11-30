@@ -12,7 +12,7 @@ import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '
 
 // The dedicated path's state and helpers as constants of this module: a name imported from a module compiled to
 // CommonJS is looked up on that module's exports at every use.
-const X = dpRuntime.dpx;
+const dpx = dpRuntime.dpx;
 const dpxFail: (message: string) => never = dpRuntime.dpxFail;
 const dpxRoom = dpRuntime.dpxRoom;
 const dpxVarint = dpRuntime.dpxVarint;

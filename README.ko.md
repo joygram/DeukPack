@@ -69,7 +69,7 @@
 
 | | 레거시 시스템 | AI 네이티브 프로젝트 |
 |---|---|---|
-| 출발점 | 지금 쓰는 `.proto` `.thrift` 그대로 | `.deuk` 로 처음부터 정의 |
+| 출발점 | 지금 쓰는 `.proto` `.thrift` 그대로 | 지금 타입 그대로. `.deuk` 는 선택 |
 | 기존 상대 | protobuf, Thrift 바이트와 그대로 호환 | 처음부터 `dppack` 최고 속도 |
 | 도입 단위 | 메시지 하나, 서비스 하나부터 | 에이전트가 스키마 수정 → 재생성 |
 | 기존 코드 | `--no-serializer` 로 객체만 교체 가능 | 생성 타입이 곧 계약 |
@@ -77,6 +77,8 @@
 
 - Python 은 지금 쓰는 pydantic 모델을 그대로 직렬화 (`python.models`)
 - 생성 코드에 런타임 포함 → 앱에 추가 패키지 없음, 버전 맞출 일 없음
+- AI 네이티브도 `.deuk` 불필요: `.proto`, 또는 TS 타입, JSON Schema, pydantic 에서 `deukpack schema` 로 시작
+- `.deuk` = 추가 기능이 필요할 때만: 상속, 필수와 기본값, 작은 정수, set 등. [`.deuk` 추가 기능](docs/public/DEUK_EXTRAS.ko.md)
 
 ## 속도: 포맷만 바꿔도 빨라진다
 

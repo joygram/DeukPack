@@ -1,7 +1,7 @@
 import type { SerField, SerNode, SerRecord } from './SerializerPlan';
 
 // The dppack dedicated path of one record, JavaScript and TypeScript: two functions that write and read dppack
-// bytes straight on the runtime's pack / unpack state (`X`, ser_runtime "dppack dedicated path") — no writer /
+// bytes straight on the runtime's pack / unpack state (`dpx`, ser_runtime "dppack dedicated path") — no writer /
 // reader object, no dispatch per value. Same wire and same schema-change behaviour as the codec's write / read
 // through DpPackWriter / DpPackReader: an unknown id is skipped, a wire type that differs from the schema fails,
 // a missing required field fails.
@@ -68,7 +68,7 @@ class Emitter {
 
   // 4 little-endian bytes of the 32-bit value `v`
   private static put32(v: string): string {
-    return `X.s[X.q++] = ${v} & 255; X.s[X.q++] = (${v} >> 8) & 255; X.s[X.q++] = (${v} >> 16) & 255; X.s[X.q++] = (${v} >>> 24) & 255;`;
+    return `dpx.s[dpx.q++] = ${v} & 255; dpx.s[dpx.q++] = (${v} >> 8) & 255; dpx.s[dpx.q++] = (${v} >> 16) & 255; dpx.s[dpx.q++] = (${v} >>> 24) & 255;`;
   }
 
   // `roomed`: the caller reserved this value's fixed width
@@ -83,13 +83,13 @@ class Emitter {
         return `${this.options.write(type.recordType!)}(${v});`;
       case 'scalar':
         switch (node.op) {
-          case 'bool': return `${reserve(1)}X.s[X.q++] = ${v} ? 1 : 0;`;
-          case 'i8': case 'u8': return `${reserve(1)}X.s[X.q++] = ${v} & 255;`;
-          case 'i16': case 'u16': return `${reserve(2)}X.s[X.q++] = ${v} & 255; X.s[X.q++] = (${v} >> 8) & 255;`;
+          case 'bool': return `${reserve(1)}dpx.s[dpx.q++] = ${v} ? 1 : 0;`;
+          case 'i8': case 'u8': return `${reserve(1)}dpx.s[dpx.q++] = ${v} & 255;`;
+          case 'i16': case 'u16': return `${reserve(2)}dpx.s[dpx.q++] = ${v} & 255; dpx.s[dpx.q++] = (${v} >> 8) & 255;`;
           case 'i32': case 'u32': return `${reserve(4)}${Emitter.put32(v)}`;
-          case 'i64': case 'u64': return `${reserve(8)}X.sv.setBigUint64(X.q, BigInt.asUintN(64, ${v}), true); X.q += 8;`;
-          case 'f32': return `${reserve(4)}X.sv.setFloat32(X.q, ${v}, true); X.q += 4;`;
-          case 'f64': return `${reserve(8)}X.sv.setFloat64(X.q, ${v}, true); X.q += 8;`;
+          case 'i64': case 'u64': return `${reserve(8)}dpx.sv.setBigUint64(dpx.q, BigInt.asUintN(64, ${v}), true); dpx.q += 8;`;
+          case 'f32': return `${reserve(4)}dpx.sv.setFloat32(dpx.q, ${v}, true); dpx.q += 4;`;
+          case 'f64': return `${reserve(8)}dpx.sv.setFloat64(dpx.q, ${v}, true); dpx.q += 8;`;
           case 'string': return `dpxString(${v});`;
           case 'binary': return `dpxBinary(${v});`;
         }
@@ -100,12 +100,12 @@ class Emitter {
         const count = node.kind === 'list' ? `${v}.length` : `${v}.size`;
         const w = widthOf(node.element);
         const bulk = w > 0 ? ` dpxRoom(${count} * ${w});` : '';
-        return `dpxRoom(6); X.s[X.q++] = ${WIRE[node.element.wire]}; dpxVarint(${count});${bulk} for (const ${x} of ${v}) { ${this.write(node.element, type.element!, x, w > 0)} }`;
+        return `dpxRoom(6); dpx.s[dpx.q++] = ${WIRE[node.element.wire]}; dpxVarint(${count});${bulk} for (const ${x} of ${v}) { ${this.write(node.element, type.element!, x, w > 0)} }`;
       }
       case 'map': {
         const k = this.fresh('k');
         const x = this.fresh('x');
-        return `dpxRoom(7); X.s[X.q++] = ${WIRE[node.key.wire]}; X.s[X.q++] = ${WIRE[node.value.wire]}; dpxVarint(${v}.size); `
+        return `dpxRoom(7); dpx.s[dpx.q++] = ${WIRE[node.key.wire]}; dpx.s[dpx.q++] = ${WIRE[node.value.wire]}; dpxVarint(${v}.size); `
           + `for (const [${k}, ${x}] of ${v}) { ${this.write(node.key, type.key!, k, false)} ${this.write(node.value, type.value!, x, false)} }`;
       }
     }
@@ -116,8 +116,8 @@ class Emitter {
   readExpr(node: SerNode, type: DirectType, checked: boolean): string | undefined {
     const need = (w: number): string => (checked ? '' : `dpxNeed(${w}), `);
     const fixed = (w: number, value: (at: (k: number) => string) => string): string => {
-      const at = (k: number): string => `X.b[X.p - ${w - k}]${this.bang}`;
-      return `(${need(w)}X.p += ${w}, ${value(at)})`;
+      const at = (k: number): string => `dpx.b[dpx.p - ${w - k}]${this.bang}`;
+      return `(${need(w)}dpx.p += ${w}, ${value(at)})`;
     };
     const le32 = (at: (k: number) => string): string => `${at(0)} | ${at(1)} << 8 | ${at(2)} << 16 | ${at(3)} << 24`;
     switch (node.kind) {
@@ -132,10 +132,10 @@ class Emitter {
           case 'u16': return fixed(2, (at) => `${at(0)} | ${at(1)} << 8`);
           case 'i32': return fixed(4, le32);
           case 'u32': return fixed(4, (at) => `(${le32(at)}) >>> 0`);
-          case 'i64': return `(${need(8)}X.p += 8, dpxView().getBigInt64(X.p - 8, true))`;
-          case 'u64': return `(${need(8)}X.p += 8, dpxView().getBigUint64(X.p - 8, true))`;
-          case 'f32': return `(${need(4)}X.p += 4, dpxView().getFloat32(X.p - 4, true))`;
-          case 'f64': return `(${need(8)}X.p += 8, dpxView().getFloat64(X.p - 8, true))`;
+          case 'i64': return `(${need(8)}dpx.p += 8, dpxView().getBigInt64(dpx.p - 8, true))`;
+          case 'u64': return `(${need(8)}dpx.p += 8, dpxView().getBigUint64(dpx.p - 8, true))`;
+          case 'f32': return `(${need(4)}dpx.p += 4, dpxView().getFloat32(dpx.p - 4, true))`;
+          case 'f64': return `(${need(8)}dpx.p += 8, dpxView().getFloat64(dpx.p - 8, true))`;
           case 'string': return 'dpxReadString()';
           case 'binary': return 'dpxReadBinary()';
         }
@@ -157,7 +157,7 @@ class Emitter {
     const a = this.fresh('a');
     const n = this.fresh('n');
     const x = this.fresh('x');
-    const at = (offset: string): string => `X.b[X.p${offset}]${this.bang}`;
+    const at = (offset: string): string => `dpx.b[dpx.p${offset}]${this.bang}`;
     // A record's own member (o.<member>) is filled in place when it holds the empty collection its constructor
     // made: a second one per record is the larger part of what a tree of small records allocates.
     const held = target.startsWith('o.');
@@ -171,13 +171,13 @@ class Emitter {
         ? holder('[]', (v) => `Array.isArray(${v}) && ${v}.length === 0`)
         : holder('new Set()', (v) => `${v} instanceof Set && ${v}.size === 0`);
       const add = node.kind === 'list' ? 'push' : 'add';
-      return `{ dpxNeed(1); if (${at('')} !== ${WIRE[node.element.wire]}) dpxMismatch(${WIRE[node.element.wire]}, ${at('')}); X.p += 1; `
+      return `{ dpxNeed(1); if (${at('')} !== ${WIRE[node.element.wire]}) dpxMismatch(${WIRE[node.element.wire]}, ${at('')}); dpx.p += 1; `
         + `${made} for (let ${n} = dpxCount(); ${n} > 0; ${n} -= 1) { ${element(node.element, type.element!, x)} ${a}.${add}(${x}); } ${target} = ${a}; }`;
     }
     if (node.kind !== 'map') throw new Error('dppack direct: unreachable');
     const k = this.fresh('k');
     return `{ dpxNeed(2); if (${at('')} !== ${WIRE[node.key.wire]}) dpxMismatch(${WIRE[node.key.wire]}, ${at('')}); `
-      + `if (${at(' + 1')} !== ${WIRE[node.value.wire]}) dpxMismatch(${WIRE[node.value.wire]}, ${at(' + 1')}); X.p += 2; `
+      + `if (${at(' + 1')} !== ${WIRE[node.value.wire]}) dpxMismatch(${WIRE[node.value.wire]}, ${at(' + 1')}); dpx.p += 2; `
       + `${holder('new Map()', (v) => `${v} instanceof Map && ${v}.size === 0`)} for (let ${n} = dpxCount(); ${n} > 0; ${n} -= 1) { ${element(node.key, type.key!, k)} ${element(node.value, type.value!, x)} ${a}.set(${k}, ${x}); } ${target} = ${a}; }`;
   }
 }
@@ -226,7 +226,7 @@ export function emitDppackDirect(plan: SerRecord, recordName: string, fields: re
   const fixed = fields.reduce((sum, entry) => sum + headerOf(entry.field).length + widthOf(entry.field.node), 1);
   const writeLines = fields.map(({ field, memberName, type }) => {
     const v = `o.${memberName}`;
-    const head = headerOf(field).map((b) => `X.s[X.q++] = ${b};`).join(' ');
+    const head = headerOf(field).map((b) => `dpx.s[dpx.q++] = ${b};`).join(' ');
     // a value that reserves for itself may leave less than the fixed part behind it
     const again = widthOf(field.node) > 0 ? '' : ` dpxRoom(${fixed});`;
     const body = `${head} ${emitter.write(field.node, type, v, true)}${again}`;
@@ -254,8 +254,8 @@ export function emitDppackDirect(plan: SerRecord, recordName: string, fields: re
     `  dpxEnter();`,
     `  dpxRoom(${fixed});`,
     ...writeLines,
-    `  X.s[X.q++] = 0;`,
-    `  X.wd -= 1;`,
+    `  dpx.s[dpx.q++] = 0;`,
+    `  dpx.wd -= 1;`,
     `}`,
   ];
 
@@ -278,8 +278,8 @@ export function emitDppackDirect(plan: SerRecord, recordName: string, fields: re
   const predicted = fields.map(({ field, memberName, type }) => {
     const head = headerOf(field);
     const w = widthOf(field.node);
-    const match = head.map((b, k) => `X.b[X.p${k === 0 ? '' : ` + ${k}`}] === ${b}`).join(' && ');
-    return `  if (X.p + ${head.length + w} <= X.e && ${match}) { X.p += ${head.length}; ${emitter.readInto(field.node, type, `o.${memberName}`, w > 0)}${seen(field)} }`;
+    const match = head.map((b, k) => `dpx.b[dpx.p${k === 0 ? '' : ` + ${k}`}] === ${b}`).join(' && ');
+    return `  if (dpx.p + ${head.length + w} <= dpx.e && ${match}) { dpx.p += ${head.length}; ${emitter.readInto(field.node, type, `o.${memberName}`, w > 0)}${seen(field)} }`;
   });
   const cases = fields.map(({ field, memberName, type }) =>
     `      case ${field.id}: if (t !== ${WIRE[field.node.wire]}) dpxMismatch(${WIRE[field.node.wire]}, t); ${emitter.readInto(field.node, type, `o.${memberName}`, false)}${seen(field)} break;`);
@@ -290,16 +290,16 @@ export function emitDppackDirect(plan: SerRecord, recordName: string, fields: re
     ...predicted,
     `  for (;;) {`,
     `    dpxNeed(1);`,
-    `    const t = X.b[X.p++]${typed ? '!' : ''};`,
+    `    const t = dpx.b[dpx.p++]${typed ? '!' : ''};`,
     `    if (t === 0) break;`,
     `    const id = dpxReadVarint();`,
     `    if (id === 0) dpxFail('field id 0 is reserved');`,
     `    switch (id) {`,
     ...cases,
-    `      default: dpxSkip(t, X.d);`,
+    `      default: dpxSkip(t, dpx.d);`,
     `    }`,
     `  }`,
-    `  X.d -= 1;`,
+    `  dpx.d -= 1;`,
     ...required.map((entry) => `  if (!s${entry.field.id}) dpxFail('required field ${plan.name}.${entry.field.schemaName} is missing');`),
     ...emptied.map(({ field, memberName }) =>
       `  if (!s${field.id}) { const h = o.${memberName}; if (h === undefined || h === null || !(${isEmpty(field, 'h')})) o.${memberName} = ${emptyOf(field)}; }`),
