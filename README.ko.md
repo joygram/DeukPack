@@ -6,10 +6,10 @@
 
 <p align="center"><b>데이터의 모양은 한 번만 정한다. 맞추는 일은 사람도 AI도 아닌, 생성기가 한다.</b></p>
 
-<p align="center">스키마 하나 → TypeScript, JavaScript, Python, C#, C++, Rust 타입과 직렬화 코드.<br>
+<p align="center">스키마 하나 → TypeScript, JavaScript, Python, C#, C++, Rust, Go 타입과 직렬화 코드.<br>
 언어가 몇 개든, 코드를 누가 쓰든, 바이트는 하나.</p>
 
-<p align="center">protobuf 호환보다 <b>최대 21배</b> 빠름 | JSON 보다 <b>최대 37배</b> 빠름 | 6언어 × 6포맷 교차 검증 | 런타임 의존 0</p>
+<p align="center">protobuf 호환보다 <b>최대 21배</b> 빠름 | JSON 보다 <b>최대 37배</b> 빠름 | 6언어 × 6포맷 교차 검증 · Go는 dppack 양방향 검증 | 런타임 의존 0</p>
 
 
 [![DeukPack 스킬의 타입과 코덱 생성, 스키마 입력, 포맷 호환성과 dppack 성능](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
@@ -207,6 +207,8 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 | `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 <!-- support-matrix:end -->
 
+Go는 위 6개 언어와 dppack 바이트를 양방향 검증함 (12방향 × 8사례).
+
 - 각 칸 = 바이트 / 스트림 / 파일. `xpb` 만 입력 하나에 record 하나, proto3로 표현 가능한 record 대상
 - 판정 1 = 공식 구현과 양방향 대조: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`, 스펙에서 따로 짠 dppack 디코더
 - 판정 2 = 언어 간 교차: 한 언어가 pack 한 바이트를 다른 다섯 언어가 unpack 해 원래 값과 대조 (30방향 × 6포맷)
@@ -331,6 +333,7 @@ record 마다 코덱 하나. `format` = `dppack` `xpb` `xtbinary` `xtcompact` `d
 | C# | `HeroCodec.Pack(hero, "dppack")` | `HeroCodec.Unpack(bytes, "dppack")` |
 | C++ | `dto::DpPack(hero, "dppack")` | `dto::DpUnpack(hero, bytes, "dppack")` |
 | Rust | `hero.dp_pack("dppack")?` | `Hero::dp_unpack(bytes, "dppack")?` |
+| Go | `data, err := deukpack.Pack(hero)` | `err := deukpack.Unpack(data, &hero)` |
 
 - 파일 이름 = namespace 기준, IDL 파일 이름과 무관: `MyGame.Dto` → `my_game_dto`
 - `<ns>.codec.*` 코덱, `<ns>.*` 객체. Python = `<ns>_codec.py`, `<ns>.py`
@@ -373,7 +376,8 @@ deukpack gen --config <파일>       # 다른 설정 파일
 ### 공통
 
 - 입력 = `.deuk` · `.proto` · `.thrift` 파일 하나
-- `--lang` = `typescript` `javascript` `python` `cpp` `csharp` `rust`. 여럿이면 `<out>/<언어>/`
+- `--lang` = `typescript` `javascript` `python` `cpp` `csharp` `rust` `go`. 여럿이면 `<out>/<언어>/`
+- Go 생성 패키지 = `deukpack`. 스키마 기본값 초기화는 `New<레코드>()`, dppack 인코딩은 `Pack(record)`, 디코딩은 `Unpack(data, &record)`. Go 코덱은 표준 라이브러리만 사용하며 현재 dppack 지원.
 - 산출 = 객체 + 코덱 + 포맷 런타임. `--no-serializer` = 객체만
 - C++ 아레나 = `--cpp-allocator pmr`. 생성 객체가 `std::pmr` 컨테이너를 쓰고 넘긴 메모리 자원이 중첩 전체로 전파. 기본값은 표준 컨테이너 그대로. 아레나는 스레드나 메시지마다 따로 둠
 - C# 생성물 = netstandard2.1 과 설치된 .NET 런타임 양쪽으로 빌드, C# 9 문법

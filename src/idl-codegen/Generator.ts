@@ -39,7 +39,9 @@ import { CppSerializerBackend } from './serializer/cpp/CppSerializerBackend';
 import { CsharpSerializerBackend } from './serializer/csharp/CsharpSerializerBackend';
 import { RustIdlBackend, RustSerializerBackend } from './serializer/rust/RustSerializerBackend';
 
-export const GENERATOR_LANGUAGES = ['typescript', 'javascript', 'python', 'cpp', 'csharp', 'rust'] as const;
+import { goObjects, goSerializer } from './serializer/go/GoBackend';
+
+export const GENERATOR_LANGUAGES = ['typescript', 'javascript', 'python', 'cpp', 'csharp', 'rust', 'go'] as const;
 export type GeneratorLanguage = (typeof GENERATOR_LANGUAGES)[number];
 
 export { CPP_ALLOCATOR_MODES, type CppAllocatorMode };
@@ -297,6 +299,7 @@ const BACKENDS: Readonly<Record<GeneratorLanguage, LanguageBackends>> = {
     objects: (root, renderer) => new CsharpIdlBackend(createCsharpManifest(root), renderer),
     serializer: (root, renderer) => new CsharpSerializerBackend(root, renderer),
   },
+  go: { objects: () => goObjects, serializer: (root) => goSerializer(root) },
   rust: {
     objects: (root, renderer) => new RustIdlBackend(root, renderer),
     serializer: (root, renderer) => new RustSerializerBackend(root, renderer),

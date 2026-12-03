@@ -6,11 +6,11 @@
 
 <p align="center"><b>Shape your data once. Let the generator, not people and not AI, keep every language in line.</b></p>
 
-<p align="center">One schema → types and serializers for TypeScript, JavaScript, Python, C#, C++, Rust.<br>
+<p align="center">One schema → types and serializers for TypeScript, JavaScript, Python, C#, C++, Rust, and Go.<br>
 However many languages, whoever writes the code: one set of bytes.</p>
 
 <p align="center">Up to <b>21× faster</b> than protobuf-compatible | up to <b>37× faster</b> than JSON<br>
-6 languages × 6 formats cross-checked | zero runtime dependencies</p>
+6 languages × 6 formats cross-checked | Go cross-checked for dppack | zero runtime dependencies</p>
 
 
 [![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
@@ -208,6 +208,8 @@ Only cells whose gate (`npm run verify`) passes are listed. An empty cell means 
 | `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 <!-- support-matrix:end -->
 
+Go also supports dppack. Eight cases were checked in each of the 12 directions between Go and the six languages above.
+
 - Every cell covers bytes, streams and files. `xpb` alone carries one record per input and applies to records proto3 can express
 - Check 1, against official implementations in both directions: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`, and a dppack decoder written separately from the spec
 - Check 2, across languages: one language packs, the other five unpack and compare (30 directions × 6 formats)
@@ -332,6 +334,7 @@ One codec per record. `format` = `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` 
 | C# | `HeroCodec.Pack(hero, "dppack")` | `HeroCodec.Unpack(bytes, "dppack")` |
 | C++ | `dto::DpPack(hero, "dppack")` | `dto::DpUnpack(hero, bytes, "dppack")` |
 | Rust | `hero.dp_pack("dppack")?` | `Hero::dp_unpack(bytes, "dppack")?` |
+| Go | `data, err := deukpack.Pack(hero)` | `err := deukpack.Unpack(data, &hero)` |
 
 - Files are named by namespace, not by IDL file: `MyGame.Dto` → `my_game_dto`
 - `<ns>.codec.*` holds the codecs, `<ns>.*` the objects. Python: `<ns>_codec.py`, `<ns>.py`
@@ -374,7 +377,8 @@ deukpack gen --config <file>       # another config file
 ### Common
 
 - Input: one `.deuk`, `.proto` or `.thrift` file
-- `--lang`: `typescript` `javascript` `python` `cpp` `csharp` `rust`; several go to `<out>/<language>/`
+- `--lang`: `typescript` `javascript` `python` `cpp` `csharp` `rust` `go`; several go to `<out>/<language>/`
+- Go generates package `deukpack`. Use `New<Record>()` for schema defaults, `Pack(record)` and `Unpack(data, &record)` for dppack. The Go codec uses the standard library and currently supports dppack only.
 - Output: objects, codecs and the format runtime; `--no-serializer` emits objects only
 - C++ arena: `--cpp-allocator pmr` makes generated objects use `std::pmr` containers and propagates the memory resource you pass through every nested level. The default stays plain standard containers. Keep one arena per thread or per message
 - C# output builds for both netstandard2.1 and the installed .NET runtime, in C# 9 syntax

@@ -245,6 +245,7 @@ export const JSON_FORMATS = ['json', 'json-sparse'] as const;
 const JSON_LANGUAGES: ReadonlySet<string> = new Set(['rust', 'typescript', 'javascript']);
 
 export function formatsFor(language: string): readonly SerializerFormat[] {
+  if (language === 'go') return ['dppack'];
   return JSON_LANGUAGES.has(language) ? [...SERIALIZER_FORMATS, ...JSON_FORMATS] : SERIALIZER_FORMATS;
 }
 

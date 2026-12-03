@@ -108,17 +108,28 @@ if (!fs.existsSync(SOURCE_IDL)) {
 
 const allLanguages = emitAllLanguages();
 
+// Exercise the Go CLI target and its shipped dppack runtime against an independent wire vector.
+const goDir = path.join(LANG_STAGE, 'go-dppack');
+const goEmit = runTsx([path.join(ROOT, 'src/cli/main.ts'), 'gen', SOURCE_IDL, '--lang', 'go', '--out', goDir]);
+if (goEmit.status !== 0) fail(goEmit.stderr || 'Go generation failed');
+fs.copyFileSync(path.join(__dirname, 'compile-gate', 'go_dppack_test.go'), path.join(goDir, 'dp_codec_test.go'));
+const goCheck = runTool(['go', 'test', 'dp_model.go', 'dp_codec.go', 'dp_codec_test.go'], goDir);
+if (goCheck.status !== 0) fail(goCheck.stdout + goCheck.stderr);
+console.log('[compile] Go models and dppack wire vectors passed');
+
+
 // What the fixture must reach is the whole space, not a recorded snapshot of it: every schema kind the
 // object contract names, every cardinality, and every language that owns a template directory.
 // A language whose records come out of its serializer backend (rust: model and codec are one emission) has no
 // standalone object stage; its serializer gate below builds and runs them.
-const SERIALIZER_ONLY = ['rust'];
+// Native targets are verified through their dedicated gates.
+const NATIVE_TARGETS = ['rust', 'go'];
 const floor = {
   schemaKinds: ['bigint', 'binary', 'bool', 'enum', 'float', 'integer', 'list', 'map', 'record', 'set', 'string'],
   cardinalities: ['implicit', 'optional', 'required'],
   languages: fs
     .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !SERIALIZER_ONLY.includes(entry.name))
+    .filter((entry) => entry.isDirectory() && !NATIVE_TARGETS.includes(entry.name))
     .map((entry) => entry.name)
     .sort(),
 };
@@ -202,7 +213,7 @@ if (messageRules.status !== 0) {
 
 const declaredLanguages = fs
   .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && !SERIALIZER_ONLY.includes(entry.name))
+  .filter((entry) => entry.isDirectory() && !NATIVE_TARGETS.includes(entry.name))
   .map((entry) => entry.name)
   .sort();
 
@@ -270,7 +281,7 @@ if (emptyCells.length > 0) {
   );
 }
 
-for (const language of ['typescript', 'javascript', 'python', 'cpp', 'csharp', ...SERIALIZER_ONLY]) {
+for (const language of ['typescript', 'javascript', 'python', 'cpp', 'csharp', 'rust']) {
   const serializer = runTsx([path.join(__dirname, 'compile-gate', 'serializer-gate.ts'), language]);
   process.stdout.write(serializer.stdout ?? '');
   if (serializer.status !== 0) {
