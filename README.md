@@ -364,7 +364,8 @@ deukpack gen                       # every language deukpack.json names
 deukpack gen --config <file>       # another config file
 ```
 
-- `init` writes `deukpack.json` in the current directory: the IDL, an output directory per language, `--cpp-allocator`, `--no-serializer`
+- `init` writes `deukpack.json` in the current directory: the IDL, an output directory per language, `--cpp-allocator`, `--enum-text`, `--no-serializer`
+- `"enumText"` picks the json text of enum members: `snake_case` by default, `name` for the member as written (see IDL.md)
 - An existing file is an error; `--force` replaces it
 - Paths are relative to `deukpack.json`. An unknown key, an unknown language or empty `languages` is an error
 - Each language's output carries its own format runtime: no per-language DeukPack package to install

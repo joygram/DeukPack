@@ -5,9 +5,21 @@ from enum import IntEnum
 {{/each}}
 class {{enumName}}(IntEnum):
 {{#each members}}
+{{#each docLines}}
+    # {{{this}}}
+{{/each}}
     {{memberName}} = {{wireValue}}
 {{/each}}
 
+
+# each described member and its description: the comment the IDL writes on the member
+{{enumName}}_DOCS = {
+{{#each members}}
+{{#if hasDoc}}
+    {{../enumName}}.{{memberName}}: {{{docLiteral}}},
+{{/if}}
+{{/each}}
+}
 
 # the default value: the first member the definition declares
 {{#each members}}{{#if @first}}{{../enumName}}_FIRST = {{../enumName}}.{{memberName}}{{/if}}{{/each}}

@@ -1126,27 +1126,48 @@ export class DeukPackASTBuilder {
 
     const values: { [key: string]: number | bigint } = {};
     const valueComments: { [key: string]: string } = {};
-    const valueTexts: { [key: string]: string } = {};
     let currentValue: number | bigint = 0;
 
     while (!this.check(TokenType.RIGHT_BRACE)) {
       const memberComment = this.collectLeadingComments();
       if (this.check(TokenType.RIGHT_BRACE)) break;
 
-      const enumName = this.expect(TokenType.IDENTIFIER).value;
+      const nameToken = this.expect(TokenType.IDENTIFIER);
+      const enumName = nameToken.value;
+      let memberLine = nameToken.line;
 
       if (this.check(TokenType.EQUALS)) {
         this.advance();
-        currentValue = parseDeukNumericLiteral(this.expect(TokenType.NUMBER).value);
+        const valueToken = this.expect(TokenType.NUMBER);
+        memberLine = valueToken.line;
+        currentValue = parseDeukNumericLiteral(valueToken.value);
       }
 
       values[enumName] = currentValue;
-      // a string after the member is its text: what the json format reads and writes for it
-      if (this.check(TokenType.STRING_LITERAL)) valueTexts[enumName] = this.advance().value;
-      if (memberComment) valueComments[enumName] = memberComment;
+      // An enum member is its name and value. Its json text comes from the name by the enumText option, and a
+      // label or alias is the application's data, so a string here is refused.
+      if (this.check(TokenType.STRING_LITERAL)) {
+        const text = this.peek();
+        throw new DeukPackException(
+          `enum ${rawName}.${enumName}: a member takes no text. Its json text is its name under the enumText option (deukpack.json "enumText", --enum-text); write a description as a comment on the member's line`,
+          text?.line,
+          text?.column,
+          this.currentFile,
+        );
+      }
       currentValue++;
 
       if (this.check(TokenType.COMMA)) this.advance();
+      // The member's description: the comments above it, then the comment that ends its own line
+      // (`Gold = 2 // first place`). A comment on a later line belongs to the member below.
+      const described: string[] = memberComment ? [memberComment] : [];
+      while (
+        (this.check(TokenType.LINE_COMMENT) || this.check(TokenType.BLOCK_COMMENT)) && this.peek()?.line === memberLine
+      ) {
+        const text = (this.advance().value || '').trim();
+        if (text) described.push(text);
+      }
+      if (described.length > 0) valueComments[enumName] = described.join('\n');
       while (this.check(TokenType.WHITESPACE) || this.check(TokenType.NEWLINE)) {
         this.advance();
       }
@@ -1164,7 +1185,6 @@ export class DeukPackASTBuilder {
       if (parsed.languageAttributes) result.languageAttributes = parsed.languageAttributes;
     }
     if (Object.keys(valueComments).length) result.valueComments = valueComments;
-    if (Object.keys(valueTexts).length) result.valueTexts = valueTexts;
     if (annotations) result.annotations = annotations;
     return result;
   }

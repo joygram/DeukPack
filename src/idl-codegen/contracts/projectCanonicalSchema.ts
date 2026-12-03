@@ -13,7 +13,7 @@ import type {
   CanonicalRecord,
 } from './CanonicalObjectSchema';
 import { translateFieldDefault, translateFieldType, type RecordFieldLookup } from './translateAstSchema';
-import { fqnNamespaceSegments, fqnShortName, toSnakeCase } from '../lang/NamingConvention';
+import { fqnNamespaceSegments, fqnShortName, toSnakeCase, tokenizeIdentifier } from '../lang/NamingConvention';
 
 // The generation unit is the namespace (SERIALIZER_CONTRACT "생성 단위"): MyGame.Dto → my_game_dto.
 // The IDL file name plays no part, so the module is an identifier in every language.
@@ -148,7 +148,57 @@ function buildQualifiedName(name: string, namespace: readonly string[]): string 
   return [...namespace, fqnShortName(name)].join('.');
 }
 
-function projectEnumValues(source: DeukPackEnum): CanonicalEnum['values'] {
+// How an enum member is written in the json format (deukpack.json "enumText", --enum-text).
+// The names are serde's rename_all names; `name` is the member as the IDL writes it.
+export const ENUM_TEXT_RULES = [
+  'snake_case',
+  'name',
+  'camelCase',
+  'PascalCase',
+  'SCREAMING_SNAKE_CASE',
+  'kebab-case',
+  'lowercase',
+  'UPPERCASE',
+] as const;
+export type EnumTextRule = (typeof ENUM_TEXT_RULES)[number];
+export const DEFAULT_ENUM_TEXT: EnumTextRule = 'snake_case';
+
+export function isEnumTextRule(value: string): value is EnumTextRule {
+  return (ENUM_TEXT_RULES as readonly string[]).includes(value);
+}
+
+export function enumTextOf(member: string, rule: EnumTextRule): string {
+  // a single letter after a digit stays in the digit's word: THICK_3D is thick, 3d
+  const words: string[] = [];
+  for (const word of tokenizeIdentifier(member)) {
+    const last = words.length - 1;
+    if (last >= 0 && word.length === 1 && /[a-z]/.test(word) && /\d$/.test(words[last]!)) words[last] += word;
+    else words.push(word);
+  }
+  if (rule === 'name' || words.length === 0) return member;
+  const capital = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+  switch (rule) {
+    case 'snake_case': return words.join('_');
+    case 'SCREAMING_SNAKE_CASE': return words.join('_').toUpperCase();
+    case 'kebab-case': return words.join('-');
+    case 'lowercase': return words.join('');
+    case 'UPPERCASE': return words.join('').toUpperCase();
+    case 'PascalCase': return words.map(capital).join('');
+    case 'camelCase': return words.map((word, index) => (index === 0 ? word : capital(word))).join('');
+  }
+}
+
+// A comment as a description: one trimmed line per line, the leading `*` of a block comment dropped, and no
+// text that would close a comment in a generated file.
+function cleanDoc(comment: string | undefined): string {
+  return (comment ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^[/*]+\s?/, '').replace(/\*\//g, '* /').trim())
+    .filter((line) => line.length > 0)
+    .join('\n');
+}
+
+function projectEnumValues(source: DeukPackEnum, rule: EnumTextRule): CanonicalEnum['values'] {
   const declared = Object.entries(source.values);
   if (declared.length === 0) {
     throw new CanonicalProjectionError(`enum ${source.name}: no members declared`);
@@ -158,9 +208,10 @@ function projectEnumValues(source: DeukPackEnum): CanonicalEnum['values'] {
     Object.freeze({
       name: fqnShortName(name),
       integer: Object.freeze({ kind: 'integer' as const, decimal: String(integer) }),
-      // no text written: the json text is the member name in the json convention (snake_case), as each
-      // language gets the member in its own convention
-      text: source.valueTexts?.[name] ?? (toSnakeCase(fqnShortName(name)) || fqnShortName(name)),
+      // the json text is the member name under the schema's rule (snake_case unless chosen), as each language
+      // gets the member in its own convention
+      text: enumTextOf(fqnShortName(name), rule),
+      doc: cleanDoc(source.valueComments?.[name]),
     }),
   );
   const texts = new Set<string>();
@@ -196,7 +247,7 @@ export function projectRecord(
   });
 }
 
-export function projectEnum(source: DeukPackEnum): CanonicalEnum {
+export function projectEnum(source: DeukPackEnum, rule: EnumTextRule = DEFAULT_ENUM_TEXT): CanonicalEnum {
   const namespace = projectNamespace(source.namespace, source.name, `enum ${source.name}`);
 
   return Object.freeze({
@@ -204,7 +255,8 @@ export function projectEnum(source: DeukPackEnum): CanonicalEnum {
     name: fqnShortName(source.name),
     qualifiedName: buildQualifiedName(source.name, namespace),
     namespace,
-    values: projectEnumValues(source),
+    doc: cleanDoc(source.docComment),
+    values: projectEnumValues(source, rule),
     attributes: projectAttributes(
       source.languageAttributes,
       undefined,
@@ -214,7 +266,11 @@ export function projectEnum(source: DeukPackEnum): CanonicalEnum {
   });
 }
 
-export function projectCanonicalSchema(ast: DeukPackAST): CanonicalObjectSchema {
+export interface ProjectSchemaOptions {
+  readonly enumText?: EnumTextRule;
+}
+
+export function projectCanonicalSchema(ast: DeukPackAST, options: ProjectSchemaOptions = {}): CanonicalObjectSchema {
   const byName = new Map(ast.records.map((record) => [record.name, record] as const));
   const enumByName = new Map(ast.enums.map((source) => [source.name, source] as const));
   const has = (source: DeukPackEnum | undefined, member: string): boolean =>
@@ -249,7 +305,7 @@ export function projectCanonicalSchema(ast: DeukPackAST): CanonicalObjectSchema 
     };
   };
   const records = ast.records.map((record) => projectRecord(record, lookupFor(record)));
-  const enums = ast.enums.map(projectEnum);
+  const enums = ast.enums.map((source) => projectEnum(source, options.enumText ?? DEFAULT_ENUM_TEXT));
   // two namespaces, one module name (a.b_c and a_b.c) → their files would overwrite each other
   const owner = new Map<string, string>();
   for (const one of [...records, ...enums]) {

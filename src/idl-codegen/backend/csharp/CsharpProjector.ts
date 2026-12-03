@@ -7,6 +7,7 @@ import type {
   CanonicalType,
   CanonicalValue,
 } from '../../contracts/CanonicalObjectSchema';
+import { docContext } from '../../contracts/CanonicalObjectSchema';
 import { fqnShortName, toPascalCase, toSnakeCase } from '../../lang/NamingConvention';
 import type {
   CsharpEnumContext,
@@ -452,6 +453,7 @@ export function projectCsharpEnum(source: CanonicalEnum): CsharpEnumContext {
           memberName: csharpMemberName(value.name),
           schemaName: value.name,
           wireValue: value.integer.decimal,
+          ...docContext(value.doc),
         }),
       ),
     ),

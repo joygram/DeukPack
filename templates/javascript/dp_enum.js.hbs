@@ -1,40 +1,55 @@
 {{#each attributes}}
 // {{this}}
 {{/each}}
-export const {{enumName}} = Object.freeze({
+export const {{enumName}} = /* @__PURE__ */ Object.freeze({
 {{#each members}}
+{{#each docLines}}
+  // {{{this}}}
+{{/each}}
   {{memberName}}: {{wireValue}},
 {{/each}}
 });
 
+// each described member's wire value and its description: the comment the IDL writes on the member
+export const {{enumName}}Docs = /* @__PURE__ */ Object.freeze([
+{{#each members}}
+{{#if hasDoc}}
+  [{{wireValue}}, {{{docLiteral}}}],
+{{/if}}
+{{/each}}
+]);
+
 // the default value: the first member the definition declares
-export const {{enumName}}First = {{#each members}}{{#if @first}}{{../enumName}}.{{memberName}}{{/if}}{{/each}};
+export const {{enumName}}First = {{#each members}}{{#if @first}}{{wireValue}}{{/if}}{{/each}};
 
 // each member's wire value and its text in the json format
-export const {{enumName}}Texts = Object.freeze([
+export const {{enumName}}Texts = /* @__PURE__ */ Object.freeze([
 {{#each members}}
   [{{wireValue}}, {{{jsonText}}}],
 {{/each}}
 ]);
 
 // Named after the enum: several enums share one module file.
-const {{enumName}}_WIRE_TO_MEMBER = new Map([
+const {{enumName}}_SCHEMA_NAMES = [
 {{#each members}}
-  [{{wireValue}}, {{../enumName}}.{{memberName}}],
+  [{{wireValue}}, "{{schemaName}}"],
 {{/each}}
-]);
+];
 
-const {{enumName}}_SCHEMA_TO_MEMBER = new Map([
-{{#each members}}
-  ["{{schemaName}}", {{../enumName}}.{{memberName}}],
-{{/each}}
-]);
-
-const {{enumName}}_MEMBER_TO_SCHEMA = new Map([
-{{#each members}}
-  [{{../enumName}}.{{memberName}}, "{{schemaName}}"],
-{{/each}}
-]);
+// Filled at the first lookup, not at module load: an enum nothing uses stays droppable by a bundler.
+let {{enumName}}_LOOKUP;
+function {{enumName}}Maps() {
+  if ({{enumName}}_LOOKUP) return {{enumName}}_LOOKUP;
+  const wireToMember = new Map();
+  const schemaToMember = new Map();
+  const memberToSchema = new Map();
+  for (const [wire, name] of {{enumName}}_SCHEMA_NAMES) {
+    wireToMember.set(wire, wire);
+    schemaToMember.set(name, wire);
+    memberToSchema.set(wire, name);
+  }
+  return ({{enumName}}_LOOKUP = { wireToMember, schemaToMember, memberToSchema });
+}
 
 export class {{enumName}}ConversionError extends Error {
   constructor(message) {
@@ -44,14 +59,14 @@ export class {{enumName}}ConversionError extends Error {
 }
 
 export function {{enumName}}ToWire(member) {
-  if (!{{enumName}}_MEMBER_TO_SCHEMA.has(member)) {
+  if (!{{enumName}}Maps().memberToSchema.has(member)) {
     throw new {{enumName}}ConversionError(`unknown member ${String(member)}`);
   }
   return member;
 }
 
 export function {{enumName}}FromWire(wire) {
-  const member = {{enumName}}_WIRE_TO_MEMBER.get(wire);
+  const member = {{enumName}}Maps().wireToMember.get(wire);
   if (member === undefined) {
     throw new {{enumName}}ConversionError(`unknown wire value ${wire}`);
   }
@@ -59,7 +74,7 @@ export function {{enumName}}FromWire(wire) {
 }
 
 export function {{enumName}}ToSchemaName(member) {
-  const name = {{enumName}}_MEMBER_TO_SCHEMA.get(member);
+  const name = {{enumName}}Maps().memberToSchema.get(member);
   if (name === undefined) {
     throw new {{enumName}}ConversionError(`unknown member ${String(member)}`);
   }
@@ -67,7 +82,7 @@ export function {{enumName}}ToSchemaName(member) {
 }
 
 export function {{enumName}}FromSchemaName(name) {
-  const member = {{enumName}}_SCHEMA_TO_MEMBER.get(name);
+  const member = {{enumName}}Maps().schemaToMember.get(name);
   if (member === undefined) {
     throw new {{enumName}}ConversionError(`unknown schema name ${name}`);
   }
@@ -75,6 +90,6 @@ export function {{enumName}}FromSchemaName(name) {
 }
 
 export function {{enumName}}DumpName(wire) {
-  const name = {{enumName}}_MEMBER_TO_SCHEMA.get(wire);
+  const name = {{enumName}}Maps().memberToSchema.get(wire);
   return name === undefined ? `<unknown enum ${wire}>` : name;
 }

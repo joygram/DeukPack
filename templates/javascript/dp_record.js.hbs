@@ -6,17 +6,21 @@ import { DpTypeError, dpF, dpT, dpExpect, dpDumpAny, dpDumpEnum, dpCloneAny } fr
 {{#each attributes}}
 // {{this}}
 {{/each}}
+// Built at the first read, not at module load: a record nothing uses stays droppable by a bundler.
+let {{recordName}}_SCHEMA;
 export class {{recordName}} {
-  static dpSchema = Object.freeze({
-    recordName: '{{recordName}}',
-    qualifiedName: '{{qualifiedName}}',
-    declarationKind: '{{declarationKind}}',
-    fields: Object.freeze([
+  static get dpSchema() {
+    return ({{recordName}}_SCHEMA ??= Object.freeze({
+      recordName: '{{recordName}}',
+      qualifiedName: '{{qualifiedName}}',
+      declarationKind: '{{declarationKind}}',
+      fields: Object.freeze([
 {{#each fields}}
-      dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+        dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
 {{/each}}
-    ]),
-  });
+      ]),
+    }));
+  }
 
 {{#each fields}}
 {{#each attributes}}

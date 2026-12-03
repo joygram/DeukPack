@@ -58,6 +58,9 @@ const OP_CODEC: Readonly<Record<SerOp, string>> = {
   i64: 'dpI64', u64: 'dpU64', f32: 'dpF32', f64: 'dpF64', string: 'dpString', binary: 'dpBinary',
 };
 
+// A codec helper call has no effect but its result: marked so a bundler drops the codec of an unused record.
+const PURE = '/* @__PURE__ */ ';
+
 // The runtime value codec for this shape (ser_runtime "codec helpers"), built once per field at module load.
 // `first`: an enum's default, the wire value of the first member its definition declares
 function codecOf(node: SerNode, type: JavascriptTypeContext, first: (typeName: string) => string): string {
@@ -65,15 +68,15 @@ function codecOf(node: SerNode, type: JavascriptTypeContext, first: (typeName: s
     case 'scalar':
       return OP_CODEC[node.op];
     case 'enum':
-      return `dpEnum(${type.enumType}FromWire, ${first(node.typeName)}, ${type.enumType}Texts)`;
+      return `${PURE}dpEnum(${type.enumType}FromWire, ${first(node.typeName)}, ${type.enumType}Texts)`;
     case 'record':
-      return `dpRecord(() => ${type.recordType}Codec, () => new ${type.recordType}())`;
+      return `${PURE}dpRecord(() => ${type.recordType}Codec, () => new ${type.recordType}())`;
     case 'list':
-      return `dpListOf(${codecOf(node.element, type.element!, first)})`;
+      return `${PURE}dpListOf(${codecOf(node.element, type.element!, first)})`;
     case 'set':
-      return `dpSetOf(${codecOf(node.element, type.element!, first)})`;
+      return `${PURE}dpSetOf(${codecOf(node.element, type.element!, first)})`;
     case 'map':
-      return `dpMapOf(${codecOf(node.key, type.key!, first)}, ${codecOf(node.value, type.value!, first)})`;
+      return `${PURE}dpMapOf(${codecOf(node.key, type.key!, first)}, ${codecOf(node.value, type.value!, first)})`;
   }
 }
 

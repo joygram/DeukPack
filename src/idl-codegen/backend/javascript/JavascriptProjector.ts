@@ -7,6 +7,7 @@ import type {
   CanonicalType,
   CanonicalValue,
 } from '../../contracts/CanonicalObjectSchema';
+import { docContext } from '../../contracts/CanonicalObjectSchema';
 import { fqnShortName, toCamelCase, toPascalCase, toSnakeCase } from '../../lang/NamingConvention';
 import { scopedMemberName, scopedModuleName, scopedTypeName } from '../../lang/TypeNameScope';
 
@@ -451,6 +452,7 @@ export function projectJavascriptEnum(source: CanonicalEnum): JavascriptEnumCont
           memberName: scopedMemberName(value.name),
           schemaName: value.name,
           wireValue: value.integer.decimal,
+          ...docContext(value.doc),
           jsonText: JSON.stringify(value.text),
         }),
       ),

@@ -13,6 +13,9 @@ namespace {{namespaceName}} {
 {{/each}}
 enum class {{enumName}} : {{underlyingType}} {
 {{#each members}}
+{{#each docLines}}
+    // {{{this}}}
+{{/each}}
     {{memberName}} = {{wireValue}},
 {{/each}}
 };

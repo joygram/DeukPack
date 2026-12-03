@@ -105,13 +105,33 @@ export interface CanonicalRecord {
 export interface CanonicalEnumValue {
   readonly name: string;
   readonly integer: CanonicalInteger;
-  // the json format's form of the member: the text the IDL declares after it, the member's name otherwise
+  // the json format's form of the member: its name under the enumText rule
   readonly text: string;
+  // the member's description: the comments the IDL writes above it and at the end of its line; '' when none.
+  // One line of description per line, with no comment markers. It is in no format's bytes.
+  readonly doc: string;
+}
+
+// A description as a template reads it: the lines of a generated comment, and the whole as a string literal.
+export interface DocContext {
+  readonly hasDoc: boolean;
+  readonly docLines: readonly string[];
+  readonly docLiteral: string;
+}
+
+export function docContext(doc: string): DocContext {
+  return {
+    hasDoc: doc !== '',
+    docLines: Object.freeze(doc === '' ? [] : doc.split('\n')),
+    docLiteral: JSON.stringify(doc),
+  };
 }
 
 export interface CanonicalEnum {
   readonly kind: 'enum';
   readonly name: string;
+  // the enum's own description, in the same form as a member's
+  readonly doc: string;
   readonly qualifiedName: string;
   readonly namespace: readonly string[];
   readonly values: readonly CanonicalEnumValue[];

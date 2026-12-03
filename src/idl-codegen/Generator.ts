@@ -10,7 +10,13 @@ import { ProtoASTBuilder } from './ast/ProtoASTBuilder';
 import type { DeukPackAST } from './types/DeukPackASTTypes';
 import { DpWireType, type DpSchemaField } from './core-types/DeukProtocolCore';
 import { DeukPackASTUtils } from './utils/DeukPackASTUtils';
-import { projectCanonicalSchema } from './contracts/projectCanonicalSchema';
+import {
+  ENUM_TEXT_RULES,
+  isEnumTextRule,
+  projectCanonicalSchema,
+  type EnumTextRule,
+  type ProjectSchemaOptions,
+} from './contracts/projectCanonicalSchema';
 import { generateProtoSchemaFromAst } from './schema/ProtoSchemaEmit';
 import { generateThriftSchemaFromAst } from './schema/ThriftSchemaEmit';
 import type { CanonicalObjectSchema } from './contracts/CanonicalObjectSchema';
@@ -37,6 +43,7 @@ export const GENERATOR_LANGUAGES = ['typescript', 'javascript', 'python', 'cpp',
 export type GeneratorLanguage = (typeof GENERATOR_LANGUAGES)[number];
 
 export { CPP_ALLOCATOR_MODES, type CppAllocatorMode };
+export { ENUM_TEXT_RULES, isEnumTextRule, type EnumTextRule };
 
 export class GeneratorError extends Error {
   constructor(message: string) {
@@ -91,8 +98,8 @@ function parseSource(source: string, fileName: string, protoPackage?: string): D
   }
 }
 
-export function loadSchemaFromSource(source: string, fileName: string): CanonicalObjectSchema {
-  return finishSchema(parseSource(source, fileName), fileName);
+export function loadSchemaFromSource(source: string, fileName: string, options: ProjectSchemaOptions = {}): CanonicalObjectSchema {
+  return finishSchema(parseSource(source, fileName), fileName, options);
 }
 
 // Every record and enum a field names must be declared somewhere in the loaded files.
@@ -117,7 +124,7 @@ function assertTypesResolved(ast: DeukPackAST, fileName: string): void {
   }
 }
 
-function finishSchema(ast: DeukPackAST, fileName: string): CanonicalObjectSchema {
+function finishSchema(ast: DeukPackAST, fileName: string, options: ProjectSchemaOptions = {}): CanonicalObjectSchema {
   DeukPackASTResolver.resolveMessages(ast);
   DeukPackASTResolver.resolveExtends(ast);
   DeukPackASTResolver.resolveTypeNames(ast);
@@ -128,10 +135,10 @@ function finishSchema(ast: DeukPackAST, fileName: string): CanonicalObjectSchema
     );
   }
   assertTypesResolved(ast, fileName);
-  return projectCanonicalSchema(ast);
+  return projectCanonicalSchema(ast, options);
 }
 
-export interface LoadSchemaOptions {
+export interface LoadSchemaOptions extends ProjectSchemaOptions {
   // Directories searched for an include after the including file's own directory (thrift -I).
   readonly includeDirs?: readonly string[];
   // Directories searched with every directory below them.
@@ -261,7 +268,7 @@ export function convertIdl(file: string, syntax: 'proto' | 'thrift'): string {
 
 export function loadSchema(file: string, options: LoadSchemaOptions = {}): CanonicalObjectSchema {
   if (!fs.existsSync(file)) throw new GeneratorError(`idl file not found: ${file}`);
-  return finishSchema(loadWithIncludes(file, options), path.basename(file));
+  return finishSchema(loadWithIncludes(file, options), path.basename(file), options);
 }
 
 interface LanguageBackends {

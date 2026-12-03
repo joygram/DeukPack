@@ -7,6 +7,7 @@ import type {
   CanonicalType,
   CanonicalValue,
 } from '../../contracts/CanonicalObjectSchema';
+import { docContext } from '../../contracts/CanonicalObjectSchema';
 import {
   avoidReserved,
   CPP_RESERVED,
@@ -564,6 +565,7 @@ export function projectCppEnum(source: CanonicalEnum): CppEnumContext {
           memberName: scopedMemberName(value.name),
           schemaName: value.name,
           wireValue: value.integer.decimal,
+          ...docContext(value.doc),
         }),
       ),
     ),

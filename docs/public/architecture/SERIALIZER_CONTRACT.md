@@ -86,7 +86,7 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - 코덱 한 벌이 `dppack` · `xpb` · `xtbinary` · `xtcompact` · `dpjson` · `dpcsv`를 모두 구동
 
 - `json` = 다른 JSON 라이브러리와 호환되는 꼴. 정본 [json.md](../protocol/specs/json.md). 지원 = Rust, Python native, TypeScript, JavaScript
-- enum 멤버의 글 = IDL `Member = 1 "text"`. `json` 이 그 글로 읽고 씀
+- enum 멤버의 글 = 멤버 이름에 `enumText` 규칙을 적용한 것. `json` 이 그 글로 읽고 씀
 
 ### writer 연산
 

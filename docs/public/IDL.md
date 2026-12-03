@@ -79,8 +79,17 @@ record Node {
 - 멤버 이름은 한 번만 적음. 표기는 자유 (`Gold`, `GOLD`, `gold_medal`)
 - 생성물의 멤버 이름 = 각 언어 관례 (TS, JS, C#, C++, Rust = `GoldMedal`, Python = `GOLD_MEDAL`)
 - json 글 = 멤버 이름의 snake_case (`GoldMedal`, `GOLD_MEDAL` → `"gold_medal"`)
-- 관례와 다른 json 글이 필요할 때만 값 뒤에 문자열: `Gold = 2 "gold-medal"`
-- 한 enum 안에서 json 글은 하나뿐
+- 다른 규칙 = `deukpack.json` 의 `"enumText"` 또는 `--enum-text`. 스키마 전체에 적용
+- 규칙: `snake_case` (기본), `name` (적힌 그대로), `camelCase`, `PascalCase`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `lowercase`, `UPPERCASE`
+- 멤버 = 이름과 값뿐. 값 뒤 문자열 = 파싱 오류
+- 멤버의 설명 = 멤버 위 주석, 같은 줄 끝 주석 (`Gold = 2 // 1등`). 둘 다 있으면 위, 끝 순서
+- 설명은 생성물의 멤버 주석으로 나옴. 어떤 형식의 바이트에도 들어가지 않음
+- 설명 조회: TS, JS `<Enum>Docs` (값, 설명), Python `<Enum>_DOCS`, Rust `member.doc()`
+- 화면에 보일 글, 별칭 = 설명 주석으로 적거나 앱이 가짐
+- 숫자 뒤 한 글자는 같은 단어 (`THICK_3D` → `"thick_3d"`)
+- 서로 json 을 주고받는 쪽은 같은 규칙으로 생성
+- 규칙을 적용한 글이 한 enum 안에서 겹치면 생성 실패
+- json 글이 나오는 곳 = `json`, `json-sparse`, plain 객체. `dpjson` 과 바이너리 형식 = 정수
 
 ## 기본값
 

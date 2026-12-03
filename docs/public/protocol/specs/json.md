@@ -23,7 +23,10 @@
 
 ## enum 멤버의 글
 
-- IDL: `Member = 1 "text"`. 글 없는 멤버 = 멤버 이름
+- 글 = 멤버 이름의 snake_case (`GoldMedal`, `GOLD_MEDAL` → `"gold_medal"`)
+- 규칙 바꿈 = `deukpack.json` 의 `"enumText"` 또는 `--enum-text` (IDL.md enum 절). serde 기본 꼴 = `name`
+- IDL 은 멤버별 글을 받지 않음. 글은 이름과 규칙에서만 나옴
+- 글은 `json`, `json-sparse` 와 plain 객체에만 나옴. `dpjson` 과 바이너리 형식 = 정수
 - 한 enum 안 같은 글 둘 = 생성 실패
 
 ## read

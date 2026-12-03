@@ -47,7 +47,10 @@ record Item {
 - Field ids are the wire identity: never reuse or renumber one
 - Write `record`. `struct` is read as the same declaration, for older files
 - Enum member: write the name once. Languages get their own convention, json gets snake_case
-- `Gold = 2 "gold-medal"`: a string after the value only when the json text must differ
+- Another json rule for the whole schema: `"enumText"` in `deukpack.json` or `--enum-text` (`name` = as written, serde's default)
+- A member is a name and a value: a string after the value is a parse error
+- Describe a member with a comment above it or at the end of its line (`Gold = 2 // first place`)
+- The description is the member's comment in generated code; look it up with `<Enum>Docs` (TS, JS), `<Enum>_DOCS` (Python), `.doc()` (Rust)
 - Full grammar: `docs/public/IDL.md` in the repository
 
 ## Schema from what already exists

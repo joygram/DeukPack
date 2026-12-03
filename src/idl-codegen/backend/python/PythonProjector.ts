@@ -7,6 +7,7 @@ import type {
   CanonicalType,
   CanonicalValue,
 } from '../../contracts/CanonicalObjectSchema';
+import { docContext } from '../../contracts/CanonicalObjectSchema';
 import {
   avoidReserved,
   fqnShortName,
@@ -482,6 +483,7 @@ export function projectPythonEnum(source: CanonicalEnum): PythonEnumContext {
           memberName: pyMember(value.name),
           schemaName: value.name,
           wireValue: value.integer.decimal,
+          ...docContext(value.doc),
         }),
       ),
     ),

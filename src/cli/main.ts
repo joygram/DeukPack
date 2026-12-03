@@ -5,13 +5,16 @@ import { DEUKPACK_ENGINE_VERSION } from '../idl-codegen/core/engineVersion';
 import type { PythonBind } from '../idl-codegen/serializer/python/PythonCodecProjector';
 import {
   CPP_ALLOCATOR_MODES,
+  ENUM_TEXT_RULES,
   generate,
   GENERATOR_LANGUAGES,
   isCppAllocatorMode,
+  isEnumTextRule,
   isGeneratorLanguage,
   loadSchema,
   writeOutput,
   type CppAllocatorMode,
+  type EnumTextRule,
   type GeneratorLanguage,
 } from '../idl-codegen/Generator';
 
@@ -24,9 +27,9 @@ const SKILL_FILE = path.join(__dirname, '..', '..', 'skills', 'deukpack', 'SKILL
 const USAGE = `deukpack ${DEUKPACK_ENGINE_VERSION}
 
 usage:
-  deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--no-serializer] [--force]
+  deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--enum-text <rule>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
-  deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>]
+  deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>] [--enum-text <rule>]
   deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
   deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
   deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
@@ -44,6 +47,8 @@ usage:
   --out             output directory
   --no-serializer   objects only: skip codecs and the format runtime
   --cpp-allocator   C++ only. std (default): std containers. pmr: std::pmr containers in allocator-aware records.
+  --enum-text       the json text of an enum member that declares none: ${ENUM_TEXT_RULES.join(', ')}.
+                    snake_case is the default; name is the member as the IDL writes it. ${CONFIG_FILE}: "enumText"
 
   Each language's output carries its own format runtime: no per-language DeukPack package is installed.
 
@@ -65,6 +70,8 @@ interface DeukpackConfig {
   readonly idl: string;
   readonly languages: Readonly<Record<string, string>>;
   readonly cppAllocator?: string;
+  // the json text of an enum member that declares none (ENUM_TEXT_RULES); snake_case when absent
+  readonly enumText?: string;
   readonly serializer?: boolean;
   // python output over the caller's own pydantic models: { "models": [module, ...], "scalarChoice": [record, ...] }
   readonly python?: { readonly models?: unknown; readonly scalarChoice?: unknown; readonly native?: unknown };
@@ -75,6 +82,7 @@ interface GenJob {
   readonly targets: readonly { readonly language: GeneratorLanguage; readonly out: string }[];
   readonly serializer: boolean;
   readonly cppAllocator: CppAllocatorMode;
+  readonly enumText?: EnumTextRule;
   readonly pythonBind?: PythonBind;
   readonly pythonNativeObjects?: boolean;
 }
@@ -124,10 +132,16 @@ function allocator(mode: string): CppAllocatorMode {
   return mode;
 }
 
+function enumTextRule(rule: string, where: string): EnumTextRule {
+  if (!isEnumTextRule(rule)) fail(`unknown ${where} "${rule}"; use one of ${ENUM_TEXT_RULES.join(', ')}`);
+  return rule;
+}
+
 function init(argv: readonly string[]): void {
   let idl: string | undefined;
   const languages: Record<string, string> = {};
   let cppAllocator: CppAllocatorMode | undefined;
+  let enumText: EnumTextRule | undefined;
   let serializer = true;
   let force = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -141,6 +155,7 @@ function init(argv: readonly string[]): void {
       if (languages[name] !== undefined) fail(`--lang ${name} given twice`);
       languages[name] = value.slice(at + 1).replace(/\\/g, '/');
     } else if (arg === '--cpp-allocator') cppAllocator = allocator(argv[++i] ?? fail('--cpp-allocator needs a value'));
+    else if (arg === '--enum-text') enumText = enumTextRule(argv[++i] ?? fail('--enum-text needs a value'), '--enum-text');
     else if (arg === '--no-serializer') serializer = false;
     else if (arg === '--force') force = true;
     else fail(`unknown init option ${arg}`);
@@ -153,6 +168,7 @@ function init(argv: readonly string[]): void {
     idl: idl.replace(/\\/g, '/'),
     languages,
     ...(cppAllocator ? { cppAllocator } : {}),
+    ...(enumText ? { enumText } : {}),
     ...(serializer ? {} : { serializer: false }),
   };
   fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
@@ -169,7 +185,7 @@ function readConfig(file: string): GenJob {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${file}: not a JSON object`);
   const config = raw as Partial<DeukpackConfig>;
-  const known = new Set(['idl', 'languages', 'cppAllocator', 'serializer', 'python']);
+  const known = new Set(['idl', 'languages', 'cppAllocator', 'enumText', 'serializer', 'python']);
   for (const key of Object.keys(config)) if (!known.has(key)) fail(`${file}: unknown key "${key}"`);
   if (typeof config.idl !== 'string' || config.idl === '') fail(`${file}: "idl" must name the IDL file`);
   const languages = config.languages;
@@ -177,6 +193,7 @@ function readConfig(file: string): GenJob {
     fail(`${file}: "languages" must map at least one language to its output directory`);
   }
   if (config.serializer !== undefined && typeof config.serializer !== 'boolean') fail(`${file}: "serializer" must be true or false`);
+  if (config.enumText !== undefined && typeof config.enumText !== 'string') fail(`${file}: "enumText" must be one of ${ENUM_TEXT_RULES.join(', ')}`);
   const base = path.dirname(file);
   const targets = Object.entries(languages).map(([name, out]) => {
     if (typeof out !== 'string' || out === '') fail(`${file}: languages.${name} must be an output directory`);
@@ -187,6 +204,7 @@ function readConfig(file: string): GenJob {
     targets,
     serializer: config.serializer ?? true,
     cppAllocator: allocator(config.cppAllocator ?? 'std'),
+    ...(config.enumText !== undefined ? { enumText: enumTextRule(config.enumText, `${file}: "enumText"`) } : {}),
     ...pythonOf(file, config.python),
   };
 }
@@ -198,6 +216,7 @@ function genJob(argv: readonly string[]): GenJob {
   const languages: string[] = [];
   let serializer = true;
   let cppAllocator = 'std';
+  let enumText: EnumTextRule | undefined;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === '--lang') languages.push(...(argv[++i] ?? fail('--lang needs a value')).split(','));
@@ -205,12 +224,14 @@ function genJob(argv: readonly string[]): GenJob {
     else if (arg === '--config') config = argv[++i] ?? fail('--config needs a value');
     else if (arg === '--no-serializer') serializer = false;
     else if (arg === '--cpp-allocator') cppAllocator = argv[++i] ?? fail('--cpp-allocator needs a value');
+    else if (arg === '--enum-text') enumText = enumTextRule(argv[++i] ?? fail('--enum-text needs a value'), '--enum-text');
     else if (arg.startsWith('--')) fail(`unknown option ${arg}`);
     else if (idl === undefined) idl = arg;
     else fail(`unexpected argument ${arg}`);
   }
   if (idl === undefined) {
     if (out !== undefined || languages.length > 0) fail(`--out and --lang go with an idl file; without one, gen reads ${CONFIG_FILE}`);
+    if (enumText !== undefined) fail(`--enum-text goes with an idl file; without one, gen reads "enumText" of ${CONFIG_FILE}`);
     return readConfig(path.resolve(config ?? CONFIG_FILE));
   }
   if (config !== undefined) fail('--config and an idl file do not go together');
@@ -222,11 +243,12 @@ function genJob(argv: readonly string[]): GenJob {
     targets: languages.map((name) => ({ language: language(name), out: languages.length === 1 ? root : path.join(root, name) })),
     serializer,
     cppAllocator: allocator(cppAllocator),
+    ...(enumText ? { enumText } : {}),
   };
 }
 
 function gen(job: GenJob): void {
-  const schema = loadSchema(job.idl);
+  const schema = loadSchema(job.idl, job.enumText ? { enumText: job.enumText } : {});
   const templateRoot = path.join(__dirname, '..', '..', 'templates');
   for (const { language: lang, out } of job.targets) {
     const files = generate(schema, lang, {

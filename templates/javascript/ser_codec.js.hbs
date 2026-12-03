@@ -11,7 +11,7 @@ import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '
 {{/each}}
 
 {{#each records}}
-const {{recordName}}Fields = Object.freeze([
+const {{recordName}}Fields = /* @__PURE__ */ Object.freeze([
 {{#each fields}}
   [{{id}}, '{{schemaName}}'],
 {{/each}}
@@ -21,7 +21,7 @@ const {{recordName}}Fields = Object.freeze([
 // dppack dedicated path: bytes written and read directly, same wire as write / read through the dppack writer
 {{{directFunctions}}}
 
-export const {{recordName}}Codec = Object.freeze({
+export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
   fields: {{recordName}}Fields,
   flat: {{#if flat}}true{{else}}false{{/if}},
   proto: {{#if proto}}true{{else}}false{{/if}},

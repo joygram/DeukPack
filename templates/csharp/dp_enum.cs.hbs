@@ -11,6 +11,9 @@ using {{sharedNamespace}};
 public enum {{enumName}}
 {
 {{#each members}}
+{{#each docLines}}
+    // {{{this}}}
+{{/each}}
     {{memberName}} = {{wireValue}},
 {{/each}}
 }

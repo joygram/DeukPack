@@ -46,6 +46,19 @@ export function rustMember(schemaName: string): string {
 // An enum's variant identifiers, by member schema name: UpperCamelCase, the form Rust names a variant in
 // (CDATA_SECTION -> CdataSection). An enum whose members would fold into one identifier, or into one that is
 // not an identifier, keeps every schema name as it is.
+// A Rust string literal: every character past printable ASCII's quote and backslash is kept or \u{..}-escaped.
+function rustStringLiteral(text: string): string {
+  let out = '"';
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    if (char === '"' || char === '\\') out += `\\${char}`;
+    else if (char === '\n') out += '\\n';
+    else if (code < 0x20 || code === 0x7f) out += `\\u{${code.toString(16)}}`;
+    else out += char;
+  }
+  return `${out}"`;
+}
+
 function rustVariantNames(members: readonly string[]): Map<string, string> {
   const camel = (name: string): string =>
     name
@@ -524,7 +537,12 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     item.push('#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]');
     item.push('#[repr(i64)]');
     item.push(`pub enum ${name} {`);
-    for (const [wire, variant] of declared) item.push(`    ${variant} = ${wire},`);
+    // the first member that declares a wire value gives the variant its description
+    const docOf = (wire: string): string => source.values.find((value) => value.integer.decimal === wire)!.doc;
+    for (const [wire, variant] of declared) {
+      for (const line of docOf(wire) === '' ? [] : docOf(wire).split('\n')) item.push(`    /// ${line}`);
+      item.push(`    ${variant} = ${wire},`);
+    }
     item.push('}');
     // a member that repeats an earlier member's wire value: a constant of the enum, under its schema name
     const firstOfWire = new Set<string>();
@@ -546,8 +564,14 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       }
       item.push('}');
     }
-    // the member's text: what the json format writes for it (the text the IDL declares, the member's name otherwise)
+    // the member's text: what the json format writes for it (its name under the enumText rule); and its
+    // description: the comment the IDL writes on the member, "" when none
     item.push(`impl ${name} {`);
+    item.push("    pub fn doc(&self) -> &'static str {");
+    item.push('        match self {');
+    for (const [wire, variant] of declared) item.push(`            ${name}::${variant} => ${rustStringLiteral(docOf(wire))},`);
+    item.push('        }');
+    item.push('    }');
     item.push("    pub fn as_str(&self) -> &'static str {");
     item.push('        match self {');
     for (const [wire, variant] of declared) {

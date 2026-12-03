@@ -363,7 +363,8 @@ deukpack gen                       # deukpack.json 대로 언어마다 생성
 deukpack gen --config <파일>       # 다른 설정 파일
 ```
 
-- `init` = 현재 폴더에 `deukpack.json` 작성 (IDL, 언어별 출력 폴더, `--cpp-allocator`, `--no-serializer`)
+- `init` = 현재 폴더에 `deukpack.json` 작성 (IDL, 언어별 출력 폴더, `--cpp-allocator`, `--enum-text`, `--no-serializer`)
+- `"enumText"` = enum 멤버의 json 글 규칙. 기본 `snake_case`, `name` = 적힌 그대로 (IDL.md)
 - 이미 있으면 오류. `--force` = 덮어씀
 - 경로 = `deukpack.json` 위치 기준. 모르는 키, 모르는 언어, 빈 `languages` = 오류
 - 언어별 산출에 포맷 런타임 포함 → 언어별 DeukPack 패키지 설치 불필요

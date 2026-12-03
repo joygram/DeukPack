@@ -29,6 +29,7 @@ const CASES = ['filled', 'sparse'] as const;
 
 const INPUTS: readonly SchemaInput[] = [
   fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')),
+  fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'net.deuk')),
   convertedInput(CATALOG, 'proto'),
   fuzzInput(7),
   fuzzInput(3, true),

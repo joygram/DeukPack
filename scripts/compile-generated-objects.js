@@ -189,6 +189,17 @@ if (!triSyntaxAgreed) {
   process.stderr.write(triSyntax.stderr ?? '');
 }
 
+const messageRules = spawnSync(
+  process.execPath,
+  [path.join(__dirname, 'checks', 'message-rules.js')],
+  { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+);
+process.stdout.write(messageRules.stdout ?? '');
+if (messageRules.status !== 0) {
+  process.stderr.write(messageRules.stderr ?? '');
+  fail('message declarations no longer resolve as the rules say');
+}
+
 const declaredLanguages = fs
   .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && !SERIALIZER_ONLY.includes(entry.name))

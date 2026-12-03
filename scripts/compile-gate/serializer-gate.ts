@@ -1511,6 +1511,8 @@ export function convertedInput(file: string, syntax: 'proto' | 'thrift'): Schema
 
 export const DEFAULT_INPUTS: readonly SchemaInput[] = [
   fileInput(path.join(FIXTURES, 'serializer.deuk')),
+  // messages, their header and MsgId, enum members in several spellings
+  fileInput(path.join(FIXTURES, 'net.deuk')),
   // the proto and thrift parser paths, fed from one schema instead of hand-kept copies
   convertedInput(CATALOG, 'proto'),
   convertedInput(CATALOG, 'thrift'),

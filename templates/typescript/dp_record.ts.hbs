@@ -7,17 +7,22 @@ import type { DpRecordSchemaDescriptor, DpDumpValue } from './dp_shared';
 {{#each attributes}}
 // {{this}}
 {{/each}}
+// Made at the first read, not at module load: a class with nothing to run stays droppable by a bundler.
+let {{recordName}}_SCHEMA: DpRecordSchemaDescriptor | undefined;
+
 export class {{recordName}} {
-  static readonly dpSchema: DpRecordSchemaDescriptor = {
-    recordName: '{{recordName}}',
-    qualifiedName: '{{qualifiedName}}',
-    declarationKind: '{{declarationKind}}',
-    fields: [
+  static get dpSchema(): DpRecordSchemaDescriptor {
+    return {{recordName}}_SCHEMA ??= {
+      recordName: '{{recordName}}',
+      qualifiedName: '{{qualifiedName}}',
+      declarationKind: '{{declarationKind}}',
+      fields: [
 {{#each fields}}
-      dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+        dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
 {{/each}}
-    ],
-  };
+      ],
+    };
+  }
 
 {{#each fields}}
 {{#each attributes}}

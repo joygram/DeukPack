@@ -127,6 +127,10 @@ export interface PythonEnumMemberContext {
   readonly memberName: string;
   readonly schemaName: string;
   readonly wireValue: string;
+  // the member's description (CanonicalEnumValue.doc): comment lines, and the whole as a string literal
+  readonly hasDoc: boolean;
+  readonly docLines: readonly string[];
+  readonly docLiteral: string;
 }
 
 export interface PythonEnumContext {
