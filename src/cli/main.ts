@@ -53,6 +53,11 @@ AI agents (Claude Code, Codex, Gemini CLI):
   Without skill support, read ${SKILL_FILE}
   It covers: IDL grammar, gen and ${CONFIG_FILE}, codec calls per language, pydantic models, picking a format,
   the rules that bite (never reuse a field id, never edit generated files: change the IDL and regenerate).
+
+Messages (message<N> Name { ... }):
+  gen makes the enum MsgId of each namespace (MsgId.Name = N). It makes no dispatcher, handler or IO.
+  Agent: write the dispatcher in the project from the skill's "Messages and dispatch" section: one handler
+  method per MsgId member, one typed switch over MsgId that unpacks the body and calls it. IO stays with the caller.
 `;
 
 // deukpack.json. Paths are relative to the file's own directory.
@@ -240,6 +245,12 @@ function gen(job: GenJob): void {
     '[deukpack] agent: use the deukpack skill for the codec calls of each language (deukpack --help shows where it is).\n' +
       '[deukpack] agent: generated files are output; change the IDL and run deukpack gen again, never edit them.\n',
   );
+  if (schema.records.some((record) => record.declarationKind === 'message')) {
+    process.stdout.write(
+      '[deukpack] agent: this schema declares messages; MsgId is generated, the dispatcher is not. Write it from the\n' +
+        '[deukpack] agent: skill\'s "Messages and dispatch" section: a handler method and a switch case per MsgId member.\n',
+    );
+  }
 }
 
 // deukpack native pyodide --version <pyodide version> [--config <deukpack.json>] [--out <dir>]

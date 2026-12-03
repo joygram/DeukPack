@@ -93,6 +93,51 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 - C++: compile `dp_serializer.cpp` and `<ns>.codec.cpp` with the app
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in the crate root
 
+## Messages and dispatch
+
+```deuk
+namespace net
+messageHeader common.PacketHeader      // optional line
+
+message<1001> LoginReq { 1> required string id }
+message<1002> LoginAck { 1> int32 result }
+```
+
+- `message<N> Name { ... }` = a record with a message number. Its bytes are those of the same record
+- Generated: enum `MsgId` per namespace (`MsgId.LoginReq = 1001`), plus the record and its codec as usual
+- Member names follow each language's enum convention, as every enum does: `MsgId.LoginReq` in TS, JS, C#, `MsgId::LoginReq` in C++ and Rust, `MsgId.LOGIN_REQ` in Python
+- A number used twice in a namespace, or your own `MsgId` there = error
+- `messageHeader ns.Header`: every message of that namespace gets `31000> optional Header msgInfo`. No line = no field
+- `msgInfo` is inside the body: use it for result codes or trace ids, not for routing
+- DeukPack generates no dispatcher, handler or IO. Write them in the project, from this shape:
+
+```ts
+import { MsgId, LoginReq, LoginAck } from './gen/net';
+import { LoginReqCodec, LoginAckCodec } from './gen/net.codec';
+
+export interface NetHandler<Ctx, R = void> {
+  onLoginReq(msg: LoginReq, ctx: Ctx): R;
+  onLoginAck(msg: LoginAck, ctx: Ctx): R;
+  onUnhandled(msgId: number, ctx: Ctx): R;
+}
+
+export function dispatch<Ctx, R>(msgId: number, body: Uint8Array, handler: NetHandler<Ctx, R>, ctx: Ctx): R {
+  switch (msgId) {
+    case MsgId.LoginReq: return handler.onLoginReq(LoginReqCodec.unpack(body, 'dppack'), ctx);
+    case MsgId.LoginAck: return handler.onLoginAck(LoginAckCodec.unpack(body, 'dppack'), ctx);
+    default: return handler.onUnhandled(msgId, ctx);
+  }
+}
+```
+
+- One `case` and one handler method per `MsgId` member, in enum order; nothing else in the switch
+- A typed `switch`, not a map of registered callbacks: a new message then fails to compile until it is handled
+- `Ctx` = the project's session or connection type. `R` = `void`, `Promise<void>`, `Task`: the project's choice
+- A side that receives only some messages: an abstract base whose methods call `onUnhandled`, override what arrives
+- The caller owns IO: read a frame, take `msgId` and the body bytes from it, call `dispatch`. The frame carries `msgId` outside the body
+- Sending: `pack` the message, write `MsgId.<Name>` and the bytes into the project's frame
+- Regenerate, then update the dispatcher whenever a message is added or removed
+
 ## Existing pydantic models
 
 `deukpack.json`, when the app already has pydantic models of the same shape:

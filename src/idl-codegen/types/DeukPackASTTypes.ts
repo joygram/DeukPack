@@ -253,6 +253,8 @@ export interface DeukPackAST {
   fileNamespaceMap?: { [filePath: string]: string };
   // proto `extend Target { ... }`: fields joined to Target once every file is loaded
   protoExtensions?: { target: string; namespace: string; fields: DeukPackField[] }[];
+  // `messageHeader ns.Header`: the header record of every message declared in `namespace`
+  messageHeaders?: { namespace: string; type: string; sourceFile: string }[];
   coreFiles?: string[];
   mainFile?: string;
   _extendsResolved?: boolean;

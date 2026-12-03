@@ -9,7 +9,8 @@
  *   - schema 내 unresolved identifier(`recordType`/`enumType`)를 namespace/using 으로 resolve
  */
 
-import { DeukPackAST, DeukPackRecord, DeukPackError } from '../types/DeukPackASTTypes';
+import { DeukPackAST, DeukPackEnum, DeukPackRecord, DeukPackError } from '../types/DeukPackASTTypes';
+import { parseDeukNumericLiteral } from '../core/parseDeukNumericLiteral';
 import { type DpSchemaField, DpWireType, makeDpRecordSchema } from '../core-types/DeukProtocolCore';
 import { fqnShortName } from '../lang/NamingConvention';
 
@@ -18,6 +19,69 @@ export class DeukPackASTResolver {
     if (!name) return undefined;
     const idx = name.lastIndexOf('::');
     return idx >= 0 ? name.slice(0, idx) : undefined;
+  }
+
+  /** Field id of the header a `messageHeader` declaration gives every message of its namespace. */
+  private static readonly MESSAGE_HEADER_FIELD_ID = 31000;
+
+  /**
+   * Messages, once every file is merged:
+   *   - `messageHeader ns.Header` adds `31000> optional Header msgInfo` to every message of its namespace
+   *   - the numbered messages of a namespace make its enum `MsgId` (member = message name, value = number)
+   */
+  static resolveMessages(ast: DeukPackAST): void {
+    const namespaceOf = (name: string): string => DeukPackASTResolver.namespaceFromQualifiedName(name) ?? '';
+    const messages = ast.records.filter((record) => record.declarationKind === 'message');
+
+    const headerByNamespace = new Map<string, string>();
+    for (const header of ast.messageHeaders ?? []) {
+      const type = header.type.replace(/\./g, '::');
+      const declared = headerByNamespace.get(header.namespace);
+      if (declared !== undefined && declared !== type) {
+        throw new Error(`namespace ${header.namespace}: two message headers — ${declared} and ${type}`);
+      }
+      headerByNamespace.set(header.namespace, type);
+    }
+    for (const message of messages) {
+      const header = headerByNamespace.get(namespaceOf(message.name));
+      if (header === undefined) continue;
+      const id = DeukPackASTResolver.MESSAGE_HEADER_FIELD_ID;
+      message.fields.push({
+        id,
+        name: 'msgInfo',
+        schema: { id, name: 'msgInfo', wireType: DpWireType.Struct, recordType: header },
+        required: false,
+        presence: 'optional',
+      });
+      message.dpSchema = makeDpRecordSchema(message.name, message.fields.map((field) => field.schema));
+    }
+
+    const declaredNames = new Set([...ast.records, ...ast.enums, ...ast.typedefs].map((one) => one.name));
+    const enumByNamespace = new Map<string, DeukPackEnum>();
+    for (const message of messages) {
+      const number = message.annotations?.['msgId'];
+      if (number === undefined) continue;
+      const namespace = namespaceOf(message.name);
+      let ids = enumByNamespace.get(namespace);
+      if (!ids) {
+        const name = namespace ? `${namespace}::MsgId` : 'MsgId';
+        if (declaredNames.has(name)) {
+          throw new Error(`${name} is declared, and is also the enum made from the namespace's message numbers`);
+        }
+        ids = { name, values: {} };
+        if (message.sourceFile !== undefined) ids.sourceFile = message.sourceFile;
+        enumByNamespace.set(namespace, ids);
+        ast.enums.push(ids);
+      }
+      const value = parseDeukNumericLiteral(number);
+      const member = fqnShortName(message.name);
+      const taken = Object.keys(ids.values).find((other) => ids.values[other] === value);
+      if (taken !== undefined) {
+        throw new Error(`message number ${number} is given to both ${taken} and ${member} in ${ids.name}`);
+      }
+      if (member in ids.values) throw new Error(`message ${message.name} is declared twice`);
+      ids.values[member] = value;
+    }
   }
 
   /**

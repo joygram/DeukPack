@@ -36,7 +36,8 @@ export class DeukPackASTUtils {
       merged.typedefs.push(...(ast.typedefs ?? []));
       merged.constants.push(...(ast.constants ?? []));
       merged.includes.push(...ast.includes);
-      
+      if (ast.messageHeaders) (merged.messageHeaders ??= []).push(...ast.messageHeaders);
+
       if (ast.annotations) {
         Object.assign(merged.annotations!, ast.annotations);
       }

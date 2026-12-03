@@ -41,8 +41,20 @@ struct Node {
 | `struct Name { ... }` | record. `record` 도 같음 |
 | `struct Child extends Base { ... }` | Base 필드 + 자기 필드 |
 | `enum Name { A = 0 ... }` | 멤버마다 정수 값 |
+| `message<N> Name { ... }` | 메시지 번호 N 을 가진 record |
+| `message Name { ... }` | 번호 없는 메시지. record 와 같음 |
+| `messageHeader ns.Header` | 그 namespace 의 모든 message 에 헤더 필드 추가 |
 | `include "other.deuk"` | 다른 파일의 선언을 씀 |
 | `//`, `/* */`, `#` | 주석 |
+
+## 메시지
+
+- 본문 바이트 = 같은 필드의 record 와 같음
+- namespace 마다 enum `MsgId` 생성: 멤버 = 메시지 이름, 값 = N
+- 한 namespace 안에서 번호 중복 = 오류. 직접 선언한 `MsgId` 와 겹침 = 오류
+- `messageHeader` 선언 → message 마다 `31000> optional Header msgInfo`. 선언 없음 = 필드 없음
+- 한 namespace 에 서로 다른 `messageHeader` 둘 = 오류
+- 디스패처, 핸들러, 입출력은 생성하지 않음
 
 ## 필드
 

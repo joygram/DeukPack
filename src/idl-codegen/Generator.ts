@@ -118,6 +118,7 @@ function assertTypesResolved(ast: DeukPackAST, fileName: string): void {
 }
 
 function finishSchema(ast: DeukPackAST, fileName: string): CanonicalObjectSchema {
+  DeukPackASTResolver.resolveMessages(ast);
   DeukPackASTResolver.resolveExtends(ast);
   DeukPackASTResolver.resolveTypeNames(ast);
   const errors = DeukPackASTResolver.validateSchema(ast);

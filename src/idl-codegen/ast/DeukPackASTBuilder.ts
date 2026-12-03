@@ -47,27 +47,6 @@ export class DeukPackASTBuilder {
     return makeDpRecordSchema(fqn, fields.map((f) => f.schema));
   }
 
-  /**
-   * Synthetic MsgInfo field — message/protocol record에 자동 삽입되는 첫 필드.
-   * MsgInfo type은 record reference이므로 schema도 record 형태.
-   */
-  private syntheticMsgInfoField(msgIdStr: string): DeukPackField {
-    const fqn = this.currentNamespace ? `${this.currentNamespace}::MsgInfo` : 'MsgInfo';
-    const schema: DpSchemaField = {
-      id: DeukPackASTBuilder.MSGINFO_FIELD_ID,
-      name: 'msgInfo',
-      wireType: DpWireType.Struct,
-      recordType: fqn,
-    };
-    return {
-      id: DeukPackASTBuilder.MSGINFO_FIELD_ID,
-      name: 'msgInfo',
-      schema,
-      required: false,
-      annotations: { msgId: msgIdStr },
-    };
-  }
-
   /** Lowercase names after `[` that are neutral IDL tags (not C# passthrough). See DEUKPACK_IDL_DECLARATION_ATTRIBUTES_DESIGN.md */
   private static readonly NEUTRAL_DEUK_BRACKET_NAMES = new Set([
     'table',
@@ -245,13 +224,16 @@ export class DeukPackASTBuilder {
           if (token.value === 'message') {
             const doc = this.leadingCommentBuffer;
             this.leadingCommentBuffer = '';
-            const next = this.tokens[this.position + 1];
-            const struct =
-              next?.type === TokenType.LEFT_BRACKET
-                ? this.parseMessage(doc)
-                : this.parseProtocolXT(doc);
+            const struct = this.parseMessage(doc);
             struct.sourceFile = this.currentFile;
             ast.records.push(struct);
+          } else if (token.value === 'messageHeader') {
+            // messageHeader ns.Header: the header record of every message of the namespace being declared
+            this.leadingCommentBuffer = '';
+            this.advance();
+            const header = this.parseIdentifierTypeSpec();
+            if (header.kind !== 'identifier') throw new DeukPackException('messageHeader names a record', token.line, token.column, this.currentFile);
+            (ast.messageHeaders ??= []).push({ namespace: this.currentNamespace, type: header.name, sourceFile: this.currentFile });
           } else {
             this.leadingCommentBuffer = '';
             this.advance();
@@ -465,18 +447,18 @@ export class DeukPackASTBuilder {
     return result;
   }
 
-  /** 예약 필드 ID: message<> 자동 주입 msgInfo (IDL에는 적지 않음, 코드젠에서만 사용). DEUKPACK_MESSAGE_INFO_KEYWORD §5. */
-  private static readonly MSGINFO_FIELD_ID = 31000;
-
   /**
-   * Parse message<id> name { fields } — 득팩 프로토콜 메시지.
-   * IDL에는 사용자 필드만 적고, 파서가 예약 ID(31000)로 msgInfo 필드를 자동 주입.
+   * Parse message<id> name { fields }: a record with a message number. `message name { fields }` has none.
+   * The number is kept as the msgId annotation; DeukPackASTResolver.resolveMessages makes the MsgId enum from it.
    */
   private parseMessage(docComment?: string): DeukPackRecord {
     this.advance(); // consume 'message'
-    this.expect(TokenType.LEFT_BRACKET);
-    const msgIdStr = this.expect(TokenType.NUMBER).value;
-    this.expect(TokenType.RIGHT_BRACKET);
+    let msgIdStr: string | undefined;
+    if (this.check(TokenType.LEFT_BRACKET) && this.peek().value === '<') {
+      this.advance();
+      msgIdStr = this.expect(TokenType.NUMBER).value;
+      this.expect(TokenType.RIGHT_BRACKET);
+    }
     const rawName = this.expect(TokenType.IDENTIFIER).value;
     const name = this.currentNamespace ? `${this.currentNamespace}::${rawName}` : rawName;
     const msgBracketLangs: Record<string, string[]> = {};
@@ -506,8 +488,7 @@ export class DeukPackASTBuilder {
 
     this.expect(TokenType.RIGHT_BRACE);
 
-    const syntheticMsgInfo = this.syntheticMsgInfoField(msgIdStr);
-    const fields = [syntheticMsgInfo, ...userFields];
+    const fields = userFields;
 
     const dpSchema = this.buildRecordDpSchema(name, fields);
     this.knownRecords.add(name);
@@ -524,68 +505,10 @@ export class DeukPackASTBuilder {
       result.languageAttributes = { ...msgBracketLangs };
     }
     if (annotations) result.annotations = annotations;
-    result.annotations = result.annotations ?? {};
-    result.annotations['msgId'] = msgIdStr;
-    return result;
-  }
-
-  /**
-   * 외부 IDL(.thrift/.proto) 호환 전환 경로: message name { ... } (괄호 numeric ID 없음).
-   * Thrift 및 Protobuf 파일의 message 정의를 내부 DeukPackAST로 변환한다.
-   * MsgInfo 기본값·DefaultMessageId는 코드젠이 query_msg_id 등에서 보완하거나 0으로 둔다.
-   */
-  private parseProtocolXT(docComment?: string): DeukPackRecord {
-    this.advance(); // consume 'message'
-    const msgIdStr = '0';
-    const rawName = this.expect(TokenType.IDENTIFIER).value;
-    const name = this.currentNamespace ? `${this.currentNamespace}::${rawName}` : rawName;
-    const legBracketLangs: Record<string, string[]> = {};
-    const legBracketNeutral: string[] = [];
-    while (this.deukMode && this.check(TokenType.LEFT_BRACKET) && this.peek().value === '[') {
-      const pair = this.parseOneDeukInlineBracketPair();
-      this.mergeLanguageAttributes(legBracketLangs, pair.languageAttributes);
-      legBracketNeutral.push(...pair.neutral);
+    if (msgIdStr !== undefined) {
+      result.annotations = result.annotations ?? {};
+      result.annotations['msgId'] = msgIdStr;
     }
-    const annotations = this.tryParseAnnotations();
-
-    while (this.check(TokenType.LINE_COMMENT) || this.check(TokenType.BLOCK_COMMENT)) {
-      this.advance();
-    }
-
-    this.expect(TokenType.LEFT_BRACE);
-
-    const userFields: DeukPackField[] = [];
-    while (!this.check(TokenType.RIGHT_BRACE)) {
-      if (this.check(TokenType.LINE_COMMENT) || this.check(TokenType.BLOCK_COMMENT)) {
-        this.advance();
-        continue;
-      }
-      const field = this.parseField();
-      if (field) userFields.push(field);
-    }
-
-    this.expect(TokenType.RIGHT_BRACE);
-
-    const syntheticMsgInfo = this.syntheticMsgInfoField(msgIdStr);
-    const fields = [syntheticMsgInfo, ...userFields];
-
-    const dpSchema = this.buildRecordDpSchema(name, fields);
-    this.knownRecords.add(name);
-    const result: DeukPackRecord = { name, fields, dpSchema, declarationKind: 'message' };
-    if (legBracketNeutral.length) result.deukBracketAttributes = legBracketNeutral;
-    if (docComment) {
-      const parsed = this.parseDocCommentAndLanguageAttributes(docComment);
-      if (parsed.docComment) result.docComment = parsed.docComment;
-      if (Object.keys(legBracketLangs).length || parsed.languageAttributes) {
-        result.languageAttributes = { ...legBracketLangs };
-        this.mergeLanguageAttributes(result.languageAttributes, parsed.languageAttributes);
-      }
-    } else if (Object.keys(legBracketLangs).length) {
-      result.languageAttributes = { ...legBracketLangs };
-    }
-    if (annotations) result.annotations = annotations;
-    result.annotations = result.annotations ?? {};
-    result.annotations['msgId'] = msgIdStr;
     return result;
   }
 
