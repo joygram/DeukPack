@@ -30,9 +30,19 @@ func roundTrip() (deukpack.Point, error) {
 | Defaults | `New<Record>()` applies declared defaults |
 | Optional scalars and nested records | Pointers; nil represents absence |
 | List, set, map | Slices for lists and sets; Go maps for maps. Supply distinct elements for sets |
-| Runtime | `dp_codec.go`, standard library, dppack byte slices |
+| Runtime | `dp_codec.go`, standard library, byte-slice API |
 | Model-only generation | `--no-serializer` |
 
-`Unpack` decodes into a temporary value and updates the destination after the entire input succeeds. A generated record alone can be packed or unpacked. The Go backend accepts .deuk, .proto and .thrift as schema inputs. Its output wire format is dppack.
+`Unpack` decodes into a temporary value and updates the destination after the entire input succeeds. A generated record alone can be packed or unpacked. The Go backend accepts .deuk, .proto and .thrift as schema inputs. Use `PackFormat(p, "xpb")` and `UnpackFormat(data, &back, "xpb")` for protobuf. Other format names are `dppack`, `xtbinary`, `xtcompact`, `dpjson` and `dpcsv`. CSV accepts flat records; protobuf requires a protobuf-expressible schema, and Thrift field IDs must fit a signed 16-bit integer. All decoders update the destination only on success.
+
+| Format argument | Record on the wire |
+|---|---|
+| `dppack` | DeukPack binary envelope; also the default of `Pack` and `Unpack` |
+| `xpb` | Protobuf message bytes; accepts packed and unpacked repeated scalars |
+| `xtbinary` / `xtcompact` | Apache Thrift Binary / Compact struct payload |
+| `dpjson` | JSON object; 64-bit integers as decimal strings, binary as base64 |
+| `dpcsv` | Header and one data row; quoted empty strings preserve presence |
+
+Go compatibility checks exchange Point, Event and a Batch of 16 events directly with generated Google protobuf and Apache Thrift Go models. The cross-language suite also checks all six formats against the other language backends and independent format readers.
 
 See the [seven-language stress results and Go protocol comparison](../POINT_STRESS.md).

@@ -16,7 +16,7 @@ Windows x64, i7-13700K, one worker. After 100,000 warm-up round trips, each lang
 
 ### Go protocol performance
 
-Same two int32 values. Paired metrics are pack / unpack, measured in separate Go benchmarks. Protobuf, Thrift and JSON are comparison implementations. The generated Go codec supports dppack.
+Same two int32 values. Paired metrics are pack / unpack, measured in separate Go benchmarks. Protobuf, Thrift and JSON are comparison implementations. This report measures the 3.1.1 Go dppack codec.
 
 | Go implementation | Wire bytes | Round trips/s | ns/op | Allocated B/op | Allocs/op |
 |---|---|---|---|---|---|

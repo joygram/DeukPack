@@ -2,6 +2,7 @@
 // unpacks those bytes; what it read must equal the values the schema-driven sampler started from.
 //
 //   npx tsx scripts/compile-gate/serializer-cross.ts [language ...]      (default: all five)
+import { goCross } from './go-cross';
 import * as fs from 'fs';
 import * as path from 'path';
 import { generate, type GeneratorLanguage } from '../../src/idl-codegen/Generator';
@@ -17,6 +18,8 @@ import {
   fileInput,
   fuzzInput,
   oracleEncode,
+  oracleDecodeAll,
+  compare,
   sampleRecord,
   stageNameOf,
   type RecordValue,
@@ -85,7 +88,7 @@ function main(): void {
     else chosen.push(argv[i]!);
   }
   const inputs = idls.length > 0 ? idls : INPUTS;
-  const languages = (chosen.length > 0 ? chosen : [...SERIALIZER_LANGUAGES]) as GeneratorLanguage[];
+  const languages = (chosen.length > 0 ? chosen : [...SERIALIZER_LANGUAGES, 'go']) as GeneratorLanguage[];
   if (languages.length < 2) throw new Error('cross check needs at least two languages');
 
   // pair -> format -> ok
@@ -102,7 +105,7 @@ function main(): void {
     }
 
     const sides: Side[] = languages.map((language) => {
-      const spec = loadLanguageSpec(language);
+      const spec = language === 'go' ? goCross(schema) : loadLanguageSpec(language);
       const platform = (spec.platforms ? spec.platforms(ROOT) : [hostPlatform()])[0]!;
       const stage = path.join(ROOT, 'test-output', 'generated', 'serializer-cross', input.label, stageNameOf(language));
       // A fresh stage: sources left by an earlier run (an output path that has since changed) would compile too.
@@ -133,7 +136,21 @@ function main(): void {
           }
         }
       }
-      runHost(side, 'packing');
+      const reads = runHost(side, 'packing');
+      if (side.language === 'go') {
+        for (const plan of plans) for (const caseName of CASES) {
+          const stem = plan.name + '.' + caseName;
+          for (const format of formatsFor('go')) {
+            if (!carries(plan,format)) continue;
+            const key = stem + '.' + format;
+            if (reads.get(key) !== 'ok') errors.push(key + '/oracle->go: ' + reads.get(key));
+            const data = fs.readFileSync(path.join(side.stage,'out',key));
+            const values = oracleDecodeAll(format,plan,data,key);
+            if (values.length === 1) compare(plan,expected.get(stem)!,values[0]!,key+'/go->oracle');
+            else errors.push(key+'/go->oracle: expected one record');
+          }
+        }
+      }
       const keep = path.join(side.stage, 'packed');
       clearDir(keep);
       for (const name of fs.readdirSync(path.join(side.stage, 'out'))) {

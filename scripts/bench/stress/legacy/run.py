@@ -41,6 +41,7 @@ if __name__ == "__main__":
     run([os.getenv("PROTOC","protoc"),f"-I{HERE}",
          "--plugin=protoc-gen-go="+(os.getenv("PROTOC_GEN_GO") or shutil.which("protoc-gen-go") or "protoc-gen-go"),
          f"--go_out={STAGE}","--go_opt=module=comparisonbench","comparison.proto"])
+    run(["go","test","-count=1","-run","^TestGeneratedWireCompatibility$"])
     result = run(["go","test","-v","-count=3","-run","^TestComparison$"],capture_output=True,
                  env={**os.environ,"GOMAXPROCS":"1"})
     rows=list(csv.reader(line for line in result.stdout.splitlines() if line.startswith("sample,")))

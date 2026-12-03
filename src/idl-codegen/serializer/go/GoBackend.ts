@@ -1,9 +1,9 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import type { CanonicalType, CanonicalValue } from '../../contracts/CanonicalObjectSchema';
+import type { CanonicalObjectSchema, CanonicalType, CanonicalValue } from '../../contracts/CanonicalObjectSchema';
 import type { IdlBackend } from '../../backend/IdlBackendRegistry';
 import type { SerializerBackend } from '../SerializerPlan';
-import { planType } from '../SerializerPlan';
+import { planType, planSchema } from '../SerializerPlan';
 import { scopedTypeName } from '../../lang/TypeNameScope';
 import { toPascalCase } from '../../lang/NamingConvention';
 import { goWireCode } from './GoWireProjector';
@@ -85,7 +85,7 @@ export const goObjects: IdlBackend = {
           else defaults.push('\trecord.' + field + ' = ' + initial);
         }
         lines.push('\t' + toPascalCase(f.schemaName) + ' ' + (optional ? '*' : '') + type +
-          ' `dp:"' + f.id + ',' + wire + ',' + f.cardinality + '" json:"' + f.schemaName + (optional ? ',omitempty' : '') + '"`');
+          ' `dp:"' + f.id + ',' + wire + ',' + f.cardinality + '" json:"' + f.schemaName + (optional ? ',omitempty' : '') + '"' + (f.unpacked ? ' pbUnpacked:"1"' : '') + (f.default.kind === 'value' ? ' dpDefault:"1"' : '') + '`');
       }
       lines.push('}', '');
       lines.push('func New' + name + '() *' + name + ' {', '\trecord := &' + name + '{}',
@@ -97,6 +97,24 @@ export const goObjects: IdlBackend = {
 };
 
 export function goSerializer(root: string): SerializerBackend {
-  return { language: 'go', generate: schema => [{ artifact: 'ser-runtime', path: 'dp_codec.go',
-    content: readFileSync(join(root, 'go', 'dp_codec.go'), 'utf8') + '\n' + goWireCode(schema, project) }] };
+  const template = (name: string) => readFileSync(join(root, 'go', name), 'utf8');
+  return {
+    language: 'go',
+    generate(schema) {
+      const sections = [
+        template('dp_codec.go'),
+        goWireCode(schema, project),
+        goFormatSupport(schema),
+        ...['formats.inc', 'protobuf.inc', 'thrift.inc'].map(template),
+      ];
+      return [{ artifact: 'ser-runtime', path: 'dp_codec.go', content: sections.join('\n') }];
+    },
+  };
+}
+
+function goFormatSupport(schema: CanonicalObjectSchema): string {
+  return planSchema(schema).map(record => {
+    const name = scopedTypeName(record.name);
+    return `func (*${name}) dpFormats() (bool, bool, bool) { return ${record.proto}, ${record.thrift}, ${record.flat} }`;
+  }).join('\n');
 }

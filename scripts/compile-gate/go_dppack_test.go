@@ -57,3 +57,37 @@ func TestReorderedAndUnknownFields(t *testing.T) {
 		t.Fatalf("trailing input changed destination: %v %v", got, err)
 	}
 }
+
+func TestCompatibilityFormatErrors(t *testing.T) {
+	for format, data := range map[string][]byte{
+		"xpb": {8, 0x80}, "xtbinary": {8, 0, 1, 42}, "xtcompact": {0x15, 0x80},
+		"dpjson": []byte(`{"x":"1","y":2}`), "dpcsv": []byte("x,y\r\n1\r\n"),
+	} {
+		point := Point{X: 7, Y: 8}
+		if err := UnpackFormat(data, &point, format); err == nil || point != (Point{X: 7, Y: 8}) {
+			t.Errorf("%s: invalid input changed destination or succeeded: %v %v", format, point, err)
+		}
+	}
+	if _, err := PackFormat(Bundles{}, "dpcsv"); err == nil {
+		t.Error("accepted nonflat CSV")
+	}
+	if _, err := PackFormat(Point{}, "other"); err == nil {
+		t.Error("accepted unknown format")
+	}
+}
+
+func TestProtobufMixedRepeatedEncoding(t *testing.T) {
+	// Both unpacked field 1 and a packed segment contribute to the same repeated field.
+	var back Bundles
+	if err := UnpackFormat([]byte{8, 7, 10, 2, 8, 9}, &back, "xpb"); err != nil ||
+		len(back.Numbers) != 3 || back.Numbers[0] != 7 || back.Numbers[1] != 8 || back.Numbers[2] != 9 {
+		t.Fatalf("packed/unpacked values: %v %v", back.Numbers, err)
+	}
+}
+
+func TestAbsentProtobufRequiredMessage(t *testing.T) {
+	var v Nested
+	if err := UnpackFormat(nil, &v, "xpb"); err != nil || v.Origin == nil || *v.Origin != (Point{}) {
+		t.Fatalf("missing child zero: %#v %v", v, err)
+	}
+}

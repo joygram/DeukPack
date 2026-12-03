@@ -18,7 +18,8 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 - 단일 패키지 `deukpack`에 전체 모델 `dp_model.go` + 표준 라이브러리 기반 `dp_codec.go` 생성
 - `Pack(record)` → `([]byte, error)`, `Unpack(data, &record)` → `error`. 완전한 dppack 레코드 하나 처리
-- 기본 경로 = 생성된 타입별 인코더 · 스키마 순서 디코더. 중첩 크기 추정으로 버퍼 예약, 고정폭 리스트 일괄 읽기
+- 포맷 지정 = `PackFormat(record, format)` · `UnpackFormat(data, &record, format)`. xpb · xtbinary · xtcompact · dpjson · dpcsv · dppack 지원
+- dppack 기본 경로 = 생성된 타입별 인코더 · 스키마 순서 디코더. 중첩 크기 추정으로 버퍼 예약, 고정폭 리스트 일괄 읽기
 - 필드 순서 변경·미지 필드 처리 경로의 id·wire·cardinality = 구조체 태그에서 타입당 한 번 해석해 공유. 필수 필드 출현 상태는 호출별 관리
 - 형식별 성능 및 재현 절차 = [Point 스트레스 결과](../POINT_STRESS.md)
 

@@ -1,6 +1,6 @@
 ---
 name: deukpack
-description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust and Go (dppack). Binary, protobuf, Thrift.
+description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust and Go. Binary, protobuf, Thrift.
 ---
 
 # DeukPack
@@ -98,7 +98,7 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 - `<ns>.codec.*` codecs, `<ns>.*` objects. Python: `<ns>_codec.py`, `<ns>.py`
 - C# namespace is PascalCase (`shop` → `Shop`)
 - C++: compile `dp_serializer.cpp` and `<ns>.codec.cpp` with the app
-- Go: package `deukpack`, one model file and one byte codec. Use `New<Record>()` to apply schema defaults.
+- Go: package `deukpack`, one model file and a byte-slice runtime. Select a format with `PackFormat(value, format)` and `UnpackFormat(data, &target, format)`. Use `New<Record>()` to apply schema defaults.
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in the crate root
 
 ## Messages and dispatch

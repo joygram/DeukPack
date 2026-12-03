@@ -36,7 +36,7 @@
 | When to use | shared schema, compact binary, protobuf or Thrift bytes |
 | IDL | fields, `required` `optional`, scalars, collections, enums |
 | Generate | `deukpack gen`, `deukpack.json`, `--no-serializer` |
-| Codec calls | pack and unpack: TS, JS, Python, C#, C++, Rust, Go (dppack) |
+| Codec calls | pack and unpack: TS, JS, Python, C#, C++, Rust, Go |
 | pydantic | `python.models`, `python.native` |
 | Formats | `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv` |
 | Rules that bite | field ids, generated files, `xpb` and `dpcsv` limits |

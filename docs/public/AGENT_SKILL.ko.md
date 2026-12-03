@@ -36,7 +36,7 @@
 | 쓸 때 | 언어 간 공유 스키마, 작은 바이너리, protobuf 나 Thrift 바이트 |
 | IDL | 필드 문법, `required` `optional`, 스칼라, list set map, enum |
 | 생성 | `deukpack gen`, `deukpack.json`, `--no-serializer` |
-| 코덱 호출 | 언어별 pack, unpack: TS, JS, Python, C#, C++, Rust, Go (dppack) |
+| 코덱 호출 | 언어별 pack, unpack: TS, JS, Python, C#, C++, Rust, Go |
 | pydantic | `python.models`, `python.native` |
 | 포맷 | `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv` 중 선택 |
 | 주의 규칙 | 필드 번호, 생성 파일, `xpb` 와 `dpcsv` 제약 |

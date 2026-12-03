@@ -123,3 +123,52 @@ func TestComparison(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratedWireCompatibility(t *testing.T) {
+	for _, shape := range []string{"Point", "Event", "Batch"} {
+		d, newD, p, thriftValue, newThrift := models(shape)
+		t.Run(shape+"/protobuf", func(t *testing.T) {
+			official, err := proto.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded := newD()
+			if err = dp.UnpackFormat(official, decoded, "xpb"); err != nil || !reflect.DeepEqual(d, decoded) {
+				t.Fatalf("protobuf -> Go: %v", err)
+			}
+			wire, err := dp.PackFormat(d, "xpb")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := p.ProtoReflect().New().Interface()
+			if err = proto.Unmarshal(wire, got); err != nil || !proto.Equal(p, got) {
+				t.Fatalf("Go -> protobuf: %v", err)
+			}
+		})
+		for _, format := range []string{"xtbinary", "xtcompact"} {
+			t.Run(shape+"/"+format, func(t *testing.T) {
+				s, r := thrift.NewTSerializer(), thrift.NewTDeserializer()
+				if format == "xtcompact" {
+					s.Protocol = thrift.NewTCompactProtocolConf(s.Transport, nil)
+					r.Protocol = thrift.NewTCompactProtocolConf(r.Transport, nil)
+				}
+				official, err := s.Write(context.Background(), thriftValue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoded := newD()
+				if err = dp.UnpackFormat(official, decoded, format); err != nil || !reflect.DeepEqual(decoded, d) {
+					t.Fatalf("Thrift -> Go: %v", err)
+				}
+				wire, err := dp.PackFormat(d, format)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := newThrift()
+				if err = r.Read(context.Background(), got, wire); err != nil || !reflect.DeepEqual(got, thriftValue) {
+					t.Fatalf("Go -> Thrift: %v", err)
+				}
+			})
+		}
+	}
+}
