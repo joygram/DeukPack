@@ -5,6 +5,8 @@
 The IDL compiler and language SDK meet only through generated DeukPack objects. This contract defines that
 surface without assigning protocol behavior to an object.
 
+The Go backend exposes exported struct fields, enum constants and constructors. It generates typed dppack methods and reads reordered or unknown fields through a tagged fallback. See the [Go surface](../languages/go.md).
+
 ## Canonical Schema
 
 Parsers normalize `.proto`, `.thrift`, and `.deuk` declarations into `CanonicalObjectSchema`. The canonical

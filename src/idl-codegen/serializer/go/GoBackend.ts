@@ -3,8 +3,10 @@ import { join } from 'path';
 import type { CanonicalType, CanonicalValue } from '../../contracts/CanonicalObjectSchema';
 import type { IdlBackend } from '../../backend/IdlBackendRegistry';
 import type { SerializerBackend } from '../SerializerPlan';
+import { planType } from '../SerializerPlan';
 import { scopedTypeName } from '../../lang/TypeNameScope';
 import { toPascalCase } from '../../lang/NamingConvention';
+import { goWireCode } from './GoWireProjector';
 
 const scalars = { bool: 'bool', byte: 'uint8', sbyte: 'int8', int16: 'int16', uint16: 'uint16',
   int32: 'int32', uint32: 'uint32', int64: 'int64', uint64: 'uint64', float: 'float32',
@@ -21,6 +23,7 @@ function project(t: CanonicalType): [string, string] {
       return ['[]' + element, (t.kind === 'list' ? 'Q' : 'R') + tag];
     }
     case 'map': {
+      planType(t, 'Go map');
       const [key, k] = project(t.key);
       const [value, v] = project(t.value);
       return ['map[' + key + ']' + value, 'S' + k + v];
@@ -57,6 +60,10 @@ export const goObjects: IdlBackend = {
       lines.push('type ' + name + ' int32', 'const (');
       for (const member of e.values) lines.push('\t' + name + toPascalCase(member.name) + ' ' + name + ' = ' + member.integer.decimal);
       lines.push(')', '');
+      const values = [...new Set(e.values.map(member => member.integer.decimal))];
+      lines.push('func (v ' + name + ') dpValidEnum() bool {', '\tswitch v {');
+      if (values.length) lines.push('\tcase ' + values.join(', ') + ':', '\t\treturn true');
+      lines.push('\t}', '\treturn false', '}', '');
     }
     for (const r of schema.records) {
       const name = scopedTypeName(r.qualifiedName);
@@ -90,6 +97,6 @@ export const goObjects: IdlBackend = {
 };
 
 export function goSerializer(root: string): SerializerBackend {
-  return { language: 'go', generate: () => [{ artifact: 'ser-runtime', path: 'dp_codec.go',
-    content: readFileSync(join(root, 'go', 'dp_codec.go'), 'utf8') }] };
+  return { language: 'go', generate: schema => [{ artifact: 'ser-runtime', path: 'dp_codec.go',
+    content: readFileSync(join(root, 'go', 'dp_codec.go'), 'utf8') + '\n' + goWireCode(schema, project) }] };
 }

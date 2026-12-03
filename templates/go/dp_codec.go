@@ -6,15 +6,20 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
 var header = []byte{'D', 'P', 3, 2}
 
 func Pack(value any) ([]byte, error) {
+	if data, ok := dpTypedPack(value); ok {
+		return data, nil
+	}
 	v := reflect.ValueOf(value)
 	if v.Kind() == reflect.Pointer {
 		v = v.Elem()
@@ -31,6 +36,9 @@ func Pack(value any) ([]byte, error) {
 }
 
 func Unpack(data []byte, target any) error {
+	if bytes.HasPrefix(data, header) && dpTypedRead(data[len(header):], target) {
+		return nil
+	}
 	dst := reflect.ValueOf(target)
 	if dst.Kind() != reflect.Pointer || dst.IsNil() || dst.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("expected a record pointer")
@@ -65,6 +73,135 @@ func fieldInfo(f reflect.StructField) (int, string, string, error) {
 	return id, parts[1], parts[2], err
 }
 
+type fieldSpec struct {
+	index, id int
+	tag, card string
+	required  bool
+}
+
+type recordSpec struct {
+	fields   []fieldSpec
+	byID     map[uint64]int
+	defaults reflect.Value
+}
+
+var schemas sync.Map // reflect.Type -> *recordSpec, immutable after publication
+
+func schemaFor(typ reflect.Type) (*recordSpec, error) {
+	if cached, ok := schemas.Load(typ); ok {
+		return cached.(*recordSpec), nil
+	}
+	defaults := reflect.New(typ)
+	model, ok := defaults.Interface().(interface{ dpDefaults() })
+	if !ok {
+		return nil, fmt.Errorf("expected a generated record, got %s", typ)
+	}
+	model.dpDefaults()
+	spec := &recordSpec{byID: make(map[uint64]int), defaults: defaults.Elem()}
+	for i := 0; i < typ.NumField(); i++ {
+		id, tag, card, err := fieldInfo(typ.Field(i))
+		if err != nil {
+			return nil, err
+		}
+		spec.fields = append(spec.fields, fieldSpec{i, id, tag, card, card == "required" && (wire(tag) < 13 || wire(tag) == 15)})
+		spec.byID[uint64(id)] = i
+	}
+	cached, _ := schemas.LoadOrStore(typ, spec)
+	return cached.(*recordSpec), nil
+}
+
+func omitImplicit(value, def reflect.Value) bool {
+	if value.Kind() == reflect.Slice {
+		return bytes.Equal(value.Bytes(), def.Bytes())
+	}
+	return value.Equal(def)
+}
+
+func readCount(r *bytes.Reader) (uint64, error) {
+	var value uint64
+	for shift := uint(0); shift <= 28; shift += 7 {
+		b, err := r.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		if shift == 28 && b > 15 {
+			return 0, fmt.Errorf("varint exceeds 32 bits")
+		}
+		value |= uint64(b&127) << shift
+		if b < 128 {
+			return value, nil
+		}
+	}
+	return 0, fmt.Errorf("varint exceeds five bytes")
+}
+
+var scalarWidth = [...]int{2: 1, 3: 1, 4: 1, 5: 2, 6: 2, 7: 4, 8: 4, 9: 8, 10: 8, 11: 4, 12: 8}
+
+func writeScalar(out *bytes.Buffer, v reflect.Value, w byte) error {
+	if w == 7 && v.Type().PkgPath() != "" {
+		if enum, ok := v.Interface().(interface{ dpValidEnum() bool }); ok && !enum.dpValidEnum() {
+			return fmt.Errorf("invalid %s value %d", v.Type(), v.Int())
+		}
+	}
+	var bits uint64
+	switch w {
+	case 2:
+		if v.Bool() {
+			bits = 1
+		}
+	case 3, 6, 8, 10:
+		bits = v.Uint()
+	case 4, 5, 7, 9:
+		bits = uint64(v.Int())
+	case 11:
+		bits = uint64(math.Float32bits(float32(v.Float())))
+	case 12:
+		bits = math.Float64bits(v.Float())
+	default:
+		return fmt.Errorf("unknown scalar wire type %d", w)
+	}
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], bits)
+	out.Write(buf[:scalarWidth[w]])
+	return nil
+}
+
+func readScalar(r *bytes.Reader, v reflect.Value, w byte) error {
+	size := scalarWidth[w]
+	if r.Len() < size {
+		return io.ErrUnexpectedEOF
+	}
+	if !v.IsValid() {
+		_, err := r.Seek(int64(size), io.SeekCurrent)
+		return err
+	}
+	var buf [8]byte
+	r.Read(buf[:size])
+	bits := binary.LittleEndian.Uint64(buf[:])
+	switch w {
+	case 3, 6, 8, 10:
+		v.SetUint(bits)
+	case 4:
+		v.SetInt(int64(int8(bits)))
+	case 5:
+		v.SetInt(int64(int16(bits)))
+	case 7:
+		v.SetInt(int64(int32(bits)))
+		if v.Type().PkgPath() != "" {
+			if enum, ok := v.Interface().(interface{ dpValidEnum() bool }); ok && !enum.dpValidEnum() {
+				return fmt.Errorf("invalid %s value %d", v.Type(), v.Int())
+			}
+		}
+	case 9:
+		v.SetInt(int64(bits))
+	case 11:
+		v.SetFloat(float64(math.Float32frombits(uint32(bits))))
+	case 12:
+		v.SetFloat(math.Float64frombits(bits))
+	}
+	return nil
+}
+
 func writeValue(out *bytes.Buffer, v reflect.Value, tag string, depth int) error {
 	if depth > 64 {
 		return fmt.Errorf("nesting limit exceeded")
@@ -92,12 +229,19 @@ func writeValue(out *bytes.Buffer, v reflect.Value, tag string, depth int) error
 		putCount(out, len(b))
 		out.Write(b)
 	case 15:
-		for i := 0; i < v.NumField(); i++ {
-			id, t, card, err := fieldInfo(v.Type().Field(i))
-			if err != nil {
-				return err
+		spec, err := schemaFor(v.Type())
+		if err != nil {
+			return err
+		}
+		for _, f := range spec.fields {
+			id, t, card := f.id, f.tag, f.card
+			field := v.Field(f.index)
+			if card == "implicit" && wire(t) < 15 && omitImplicit(field, spec.defaults.Field(f.index)) {
+				continue
 			}
-			field := v.Field(i)
+			if card == "required" && (wire(t) == 13 || wire(t) == 14) && field.Len() == 0 {
+				continue
+			}
 			if field.Kind() == reflect.Pointer && field.IsNil() {
 				if card == "required" {
 					return fmt.Errorf("missing required field %d", id)
@@ -140,7 +284,7 @@ func writeValue(out *bytes.Buffer, v reflect.Value, tag string, depth int) error
 			}
 		}
 	default:
-		return binary.Write(out, binary.LittleEndian, v.Interface())
+		return writeScalar(out, v, wire(tag))
 	}
 	if wire(tag) == 15 {
 		out.WriteByte(0)
@@ -161,7 +305,7 @@ func readValue(r *bytes.Reader, v reflect.Value, w byte, tag string, depth int) 
 	}
 	switch w {
 	case 13, 14:
-		n, err := binary.ReadUvarint(r)
+		n, err := readCount(r)
 		if err != nil {
 			return err
 		}
@@ -185,22 +329,18 @@ func readValue(r *bytes.Reader, v reflect.Value, w byte, tag string, depth int) 
 			v.SetBytes(b)
 		}
 	case 15:
-		type spec struct {
-			index    int
-			tag      string
-			required bool
-		}
-		fields := map[uint64]spec{}
+		var spec *recordSpec
+		var seen uint64
+		var extra []bool
 		if v.IsValid() {
-			if record, ok := v.Addr().Interface().(interface{ dpDefaults() }); ok {
-				record.dpDefaults()
+			var err error
+			spec, err = schemaFor(v.Type())
+			if err != nil {
+				return err
 			}
-			for i := 0; i < v.NumField(); i++ {
-				id, t, c, err := fieldInfo(v.Type().Field(i))
-				if err != nil {
-					return err
-				}
-				fields[uint64(id)] = spec{i, t, c == "required" && (wire(t) < 13 || wire(t) == 15)}
+			v.Addr().Interface().(interface{ dpDefaults() }).dpDefaults()
+			if len(spec.fields) > 64 {
+				extra = make([]bool, len(spec.fields)-64)
 			}
 		}
 		for {
@@ -211,25 +351,39 @@ func readValue(r *bytes.Reader, v reflect.Value, w byte, tag string, depth int) 
 			if kind == 0 {
 				break
 			}
-			id, err := binary.ReadUvarint(r)
+			id, err := readCount(r)
 			if err != nil {
 				return err
 			}
 			var dest reflect.Value
 			var t string
-			if f, ok := fields[id]; ok {
-				dest = v.Field(f.index)
-				t = f.tag
-				f.required = false
-				fields[id] = f
+			if spec != nil {
+				if i, ok := spec.byID[id]; ok {
+					dest = v.Field(i)
+					t = spec.fields[i].tag
+					if i < 64 {
+						seen |= uint64(1) << i
+					} else {
+						extra[i-64] = true
+					}
+				}
 			}
 			if err := readValue(r, dest, kind, t, depth+1); err != nil {
 				return err
 			}
 		}
-		for id, f := range fields {
-			if f.required {
-				return fmt.Errorf("missing required field %d", id)
+		if spec != nil {
+			for i, f := range spec.fields {
+				if (i < 64 && seen&(uint64(1)<<i) != 0) || (i >= 64 && extra[i-64]) {
+					continue
+				}
+				if f.required {
+					return fmt.Errorf("missing required field %d", f.id)
+				}
+				w := wire(f.tag)
+				if w >= 16 || (f.card == "required" && (w == 13 || w == 14)) {
+					v.Field(i).SetZero()
+				}
 			}
 		}
 	case 16, 17, 18:
@@ -244,7 +398,7 @@ func readValue(r *bytes.Reader, v reflect.Value, w byte, tag string, depth int) 
 				return err
 			}
 		}
-		n, err := binary.ReadUvarint(r)
+		n, err := readCount(r)
 		if err != nil {
 			return err
 		}
@@ -306,15 +460,176 @@ func readValue(r *bytes.Reader, v reflect.Value, w byte, tag string, depth int) 
 		if w < 3 || w > 12 {
 			return fmt.Errorf("unknown wire type %d", w)
 		}
-		if v.IsValid() {
-			return binary.Read(r, binary.LittleEndian, v.Addr().Interface())
-		}
-		size := []int{1, 1, 2, 2, 4, 4, 8, 8, 4, 8}[w-3]
-		if r.Len() < size {
-			return io.ErrUnexpectedEOF
-		}
-		_, err := r.Seek(int64(size), io.SeekCurrent)
-		return err
+		return readScalar(r, v, w)
 	}
 	return nil
+}
+
+// Generated record methods use these cursors on schema-ordered input. Other field orders
+// and unknown fields are read by the general tagged reader.
+type dpCursor struct {
+	depth int
+	bad   bool
+}
+
+func (c *dpCursor) enter() bool {
+	if c.bad || c.depth >= 65 {
+		c.bad = true
+		return false
+	}
+	c.depth++
+	return true
+}
+func (c *dpCursor) leave() { c.depth-- }
+
+type dpWriter struct {
+	dpCursor
+	b []byte
+}
+type dpReader struct {
+	dpCursor
+	b []byte
+}
+
+func (w *dpWriter) count(n int) {
+	if n > 1000000 {
+		w.bad = true
+		return
+	}
+	w.b = binary.AppendUvarint(w.b, uint64(n))
+}
+func (r *dpReader) size(limit int) int {
+	n, k := binary.Uvarint(r.b)
+	if k <= 0 || k > 5 || n > uint64(limit) || n > uint64(len(r.b)-k) {
+		r.bad = true
+		return 0
+	}
+	r.b = r.b[k:]
+	return int(n)
+}
+func (r *dpReader) count() int { return r.size(1000000) }
+func (r *dpReader) match(v ...byte) bool {
+	if !bytes.HasPrefix(r.b, v) {
+		return false
+	}
+	r.b = r.b[len(v):]
+	return true
+}
+func (w *dpWriter) Bool(v bool) {
+	if v {
+		w.b = append(w.b, 1)
+	} else {
+		w.b = append(w.b, 0)
+	}
+}
+func (r *dpReader) Bool() bool {
+	b := r.U8()
+	if b > 1 {
+		r.bad = true
+	}
+	return b == 1
+}
+func (w *dpWriter) U8(v uint8) { w.b = append(w.b, v) }
+func (r *dpReader) U8() uint8 {
+	if len(r.b) == 0 {
+		r.bad = true
+		return 0
+	}
+	v := r.b[0]
+	r.b = r.b[1:]
+	return v
+}
+func (w *dpWriter) String(v string) {
+	if len(v) > 10*1024*1024 || !utf8.ValidString(v) {
+		w.bad = true
+		return
+	}
+	w.b = binary.AppendUvarint(w.b, uint64(len(v)))
+	w.b = append(w.b, v...)
+}
+func (r *dpReader) block() []byte {
+	n := r.size(10 * 1024 * 1024)
+	v := r.b[:n]
+	r.b = r.b[n:]
+	return v
+}
+func (r *dpReader) String() string {
+	v := r.block()
+	if !utf8.Valid(v) {
+		r.bad = true
+	}
+	return string(v)
+}
+func (w *dpWriter) Bytes(v []byte) {
+	if len(v) > 10*1024*1024 {
+		w.bad = true
+		return
+	}
+	w.b = binary.AppendUvarint(w.b, uint64(len(v)))
+	w.b = append(w.b, v...)
+}
+func (r *dpReader) Bytes() []byte { return append([]byte{}, r.block()...) }
+func (w *dpWriter) I8(v int8)     { w.U8(uint8(v)) }
+func (r *dpReader) I8() int8      { return int8(r.U8()) }
+func (w *dpWriter) U16(v uint16)  { w.b = binary.LittleEndian.AppendUint16(w.b, v) }
+func (r *dpReader) U16() uint16 {
+	if len(r.b) < 2 {
+		r.bad = true
+		return 0
+	}
+	v := binary.LittleEndian.Uint16(r.b)
+	r.b = r.b[2:]
+	return v
+}
+func (w *dpWriter) I16(v int16)  { w.U16(uint16(v)) }
+func (r *dpReader) I16() int16   { return int16(r.U16()) }
+func (w *dpWriter) U32(v uint32) { w.b = binary.LittleEndian.AppendUint32(w.b, v) }
+func (r *dpReader) U32() uint32 {
+	if len(r.b) < 4 {
+		r.bad = true
+		return 0
+	}
+	v := binary.LittleEndian.Uint32(r.b)
+	r.b = r.b[4:]
+	return v
+}
+func (w *dpWriter) I32(v int32)   { w.U32(uint32(v)) }
+func (r *dpReader) I32() int32    { return int32(r.U32()) }
+func (w *dpWriter) F32(v float32) { w.U32(math.Float32bits(v)) }
+func (r *dpReader) F32() float32  { return math.Float32frombits(r.U32()) }
+func (w *dpWriter) U64(v uint64)  { w.b = binary.LittleEndian.AppendUint64(w.b, v) }
+func (r *dpReader) U64() uint64 {
+	if len(r.b) < 8 {
+		r.bad = true
+		return 0
+	}
+	v := binary.LittleEndian.Uint64(r.b)
+	r.b = r.b[8:]
+	return v
+}
+func (w *dpWriter) I64(v int64)   { w.U64(uint64(v)) }
+func (r *dpReader) I64() int64    { return int64(r.U64()) }
+func (w *dpWriter) F64(v float64) { w.U64(math.Float64bits(v)) }
+func (r *dpReader) F64() float64  { return math.Float64frombits(r.U64()) }
+
+func dpCapacity(n int) int {
+	if n < 0 || n > 1<<20 {
+		return 1 << 20
+	}
+	return 4 + n
+}
+
+func dpBatchHint[T interface{ dpSizeHint(int) int }](items []T, depth int) int {
+	if len(items) == 0 {
+		return 0
+	}
+	return len(items) * dpCapacity(items[0].dpSizeHint(depth+1))
+}
+
+func (r *dpReader) field(w, id byte) bool {
+	if len(r.b) < 2 || r.b[0] != w || r.b[1] != id {
+		return false
+	}
+	r.b = r.b[2:]
+	return true
 }

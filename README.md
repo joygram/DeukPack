@@ -166,6 +166,7 @@ Other languages:
 - [C# (Unity)](docs/public/languages/csharp.md)
 - [C++](docs/public/languages/cpp.md)
 - [Rust](docs/public/languages/rust.md)
+- [Go](docs/public/languages/go.md)
 
 - AI agent skill: installed with the package for Claude Code, Codex and Gemini CLI. [AI agents](#ai-agents)
 - Node.js 18 or later, for the CLI only
@@ -188,7 +189,7 @@ npx deukpack gen                   # regenerate: deukpack.json, or the same gen 
 
 - Input IDL: `.deuk` · `.proto` · `.thrift`
 - Output languages: C# · Python · JavaScript · TypeScript · C++
-- Output language: Rust
+- Output languages: Rust · Go (dppack bytes)
 - Formats: DeukPack native (`dppack`) · protobuf-compatible (`xpb`) · Thrift-compatible (`xtbinary` `xtcompact`) · JSON (`dpjson`) · CSV (`dpcsv`)
 - I/O: bytes · stream · file
 - Source of truth: [docs/public/architecture/TARGET_SCOPE.md](docs/public/architecture/TARGET_SCOPE.md)
@@ -198,25 +199,66 @@ npx deukpack gen                   # regenerate: deukpack.json, or the same gen 
 Only cells whose gate (`npm run verify`) passes are listed. An empty cell means unsupported.
 
 <!-- support-matrix:begin -->
-| Format | TypeScript | JavaScript | Python | C++ | C# | Rust |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| `dppack` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `xpb` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `xtbinary` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `xtcompact` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `dpjson` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Format | TypeScript | JavaScript | Python | C++ | C# | Rust | Go |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| `dppack` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `xpb` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `xtbinary` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `xtcompact` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `dpjson` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
 <!-- support-matrix:end -->
 
-Go also supports dppack. Eight cases were checked in each of the 12 directions between Go and the six languages above.
+Go also supports dppack. Eight cases were checked in each of the 12 directions between Go and the other six languages.
 
-- Every cell covers bytes, streams and files. `xpb` alone carries one record per input and applies to records proto3 can express
+- Go covers byte slices; the other six languages cover bytes, streams and files. `xpb` alone carries one record per input and applies to records proto3 can express
 - Check 1, against official implementations in both directions: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`, and a dppack decoder written separately from the spec
 - Check 2, across languages: one language packs, the other five unpack and compare (30 directions × 6 formats)
 - Input schemas: fixtures, their proto and thrift conversions, and seed-generated schemas
 - Platforms observed: Windows x64 (C++ on MSVC), Linux x64 (C++ on GCC). Clang and macOS are not observed
 - Rust: observed on Windows x64 and Linux x64 (cargo 1.75 on the linux build agent)
 - Measured performance: [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
+
+## Checked dppack round trips across seven languages
+
+Windows x64, i7-13700K, one worker. After 100,000 warm-up round trips, each language ran five batches of 100,000 for Point(x = −1, y = 256), checking both fields every time. Times are per batch; throughput uses the median batch.
+
+| Language | Min ms | Median ms | Max ms | Round trips/s | Errors / attempts |
+|---|---|---|---|---|---|
+| TypeScript | 4.171 | 4.186 | 6.304 | 23,891,437 | 0 / 500,000 |
+| JavaScript | 4.521 | 4.715 | 7.147 | 21,207,558 | 0 / 500,000 |
+| Python | 327.320 | 331.455 | 335.042 | 301,700 | 0 / 500,000 |
+| C++ | 4.497 | 4.548 | 4.630 | 21,985,270 | 0 / 500,000 |
+| C# | 6.051 | 6.290 | 7.913 | 15,897,746 | 0 / 500,000 |
+| Rust | 3.051 | 3.068 | 3.149 | 32,597,712 | 0 / 500,000 |
+| Go | 3.566 | 4.099 | 5.112 | 24,396,194 | 0 / 500,000 |
+
+### Go protocol performance
+
+Same two int32 values. Paired metrics are pack / unpack, measured in separate Go benchmarks. Protobuf, Thrift and JSON are comparison implementations. The generated Go codec supports dppack.
+
+| Go implementation | Wire bytes | Round trips/s | ns/op | Allocated B/op | Allocs/op |
+|---|---|---|---|---|---|
+| dppack | 17 | 24,396,194 | 27.52 / 19.91 | 32 / 8 | 2 / 1 |
+| JSON | 16 | 2,372,704 | 149.1 / 232.6 | 32 / 8 | 3 / 1 |
+| protobuf | 14 | 6,052,902 | 106.2 / 115.2 | 104 / 88 | 3 / 3 |
+| Thrift-binary | 15 | 4,528,370 | 182.3 / 244.0 | 240 / 240 | 4 / 4 |
+| Thrift-compact | 6 | 4,110,997 | 360.5 / 305.3 | 296 / 296 | 5 / 5 |
+
+### Repeated comparison with generated Go implementations
+
+Each cell is the median paired ratio of peer time to dppack time (pack / unpack). Above 1 means dppack was faster. Three runs of ten batches used identical field values.
+
+| Peer | Point | Event | Batch (16 events) |
+|---|---|---|---|
+| protobuf | 2.77× / 2.35× | 1.68× / 1.18× | 1.43× / 1.18× |
+| Thrift-binary | 2.78× / 1.96× | 2.37× / 1.87× | 2.34× / 1.85× |
+| Thrift-compact | 2.99× / 1.33× | 2.62× / 1.36× | 2.39× / 1.36× |
+| JSON | 6.12× / 7.98× | 6.10× / 6.53× | 5.99× / 6.50× |
+
+All 24 comparisons passed: the median in each run and the lower quartile of the 30 paired ratios exceeded 1. The smallest lower quartile was 1.12× for Batch decoding against protobuf.
+
+Eight Go workers also completed 100,000 nested Bundles round trips and rejected 100,000 truncated inputs in 114.6368 ms. [Methodology and Go implementation findings](docs/public/POINT_STRESS.md)
 
 ## Performance
 

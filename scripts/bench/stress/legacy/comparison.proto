@@ -1,0 +1,21 @@
+syntax = "proto3";
+package comparison;
+option go_package = "comparisonbench/pbmodel";
+
+message Point {
+  int32 x = 1;
+  int32 y = 2;
+}
+message Event {
+  int64 sequence = 1;
+  string name = 2;
+  bool active = 3;
+  double score = 4;
+  bytes payload = 5;
+  repeated int32 samples = 6;
+  optional int32 retry = 7;
+}
+message Batch {
+  string source = 1;
+  repeated Event events = 2;
+}

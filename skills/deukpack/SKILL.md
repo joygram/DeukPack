@@ -1,6 +1,6 @@
 ---
 name: deukpack
-description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust. Binary, protobuf, Thrift.
+description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust and Go (dppack). Binary, protobuf, Thrift.
 ---
 
 # DeukPack
@@ -91,12 +91,14 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 | Python | `ItemCodec.pack(item, 'dppack')` | `ItemCodec.unpack(data, 'dppack')` |
 | C# | `ItemCodec.Pack(item, "dppack")` | `ItemCodec.Unpack(bytes, "dppack")` |
 | C++ | `shop::DpPack(item, "dppack")` | `shop::DpUnpack(item, bytes, "dppack")` |
+| Go | `data, err := deukpack.Pack(item)` | `err = deukpack.Unpack(data, &item)` |
 | Rust | `item.dp_pack("dppack")?` | `Item::dp_unpack(bytes, "dppack")?` |
 
 - Files are named by namespace, not by IDL file: `namespace MyGame.Dto` → `my_game_dto`
 - `<ns>.codec.*` codecs, `<ns>.*` objects. Python: `<ns>_codec.py`, `<ns>.py`
 - C# namespace is PascalCase (`shop` → `Shop`)
 - C++: compile `dp_serializer.cpp` and `<ns>.codec.cpp` with the app
+- Go: package `deukpack`, one model file and one byte codec. Use `New<Record>()` to apply schema defaults.
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in the crate root
 
 ## Messages and dispatch
@@ -111,7 +113,7 @@ message<1002> LoginAck { 1> int32 result }
 
 - `message<N> Name { ... }` = a record with a message number. Its bytes are those of the same record
 - Generated: enum `MsgId` per namespace (`MsgId.LoginReq = 1001`), plus the record and its codec as usual
-- Member names follow each language's enum convention, as every enum does: `MsgId.LoginReq` in TS, JS, C#, `MsgId::LoginReq` in C++ and Rust, `MsgId.LOGIN_REQ` in Python
+- Member names follow each language's enum convention, as every enum does: `MsgId.LoginReq` in TS, JS, C#, `MsgId::LoginReq` in C++ and Rust, `MsgId.LOGIN_REQ` in Python, `MsgIdLoginReq` in Go
 - A number used twice in a namespace, or your own `MsgId` there = error
 - `messageHeader ns.Header`: every message of that namespace gets `31000> optional Header msgInfo`. No line = no field
 - `msgInfo` is inside the body: use it for result codes or trace ids, not for routing

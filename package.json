@@ -1,7 +1,7 @@
 {
   "name": "deukpack",
-  "version": "3.1.0",
-  "description": "The data contract AI coding needs: agents write logic against generated types, not guesses. Very fast, everywhere: one schema, the same bytes in TypeScript, JavaScript, Python, C#, C++ and Rust.",
+  "version": "3.1.1",
+  "description": "Generate typed models and codecs from one schema for TypeScript, JavaScript, Python, C#, C++, Rust and Go. Go supports dppack binary serialization.",
   "main": "dist/index.js",
   "exports": {
     ".": {
@@ -47,6 +47,7 @@
     "csharp",
     "cpp",
     "rust",
+    "golang",
     "pyo3",
     "ai",
     "ai-agent",
@@ -99,6 +100,9 @@
     "scripts/build-native-pyodide.sh",
     "README.md",
     "README.ko.md",
+    "docs/public/languages/go.md",
+    "docs/public/POINT_STRESS.md",
+    "docs/public/assets/go-3.1.1-legacy.csv",
     "RELEASING.md",
     "LICENSE",
     "NOTICE"

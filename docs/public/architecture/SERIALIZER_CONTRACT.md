@@ -14,7 +14,15 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - 객체 = `GENERATED_OBJECT_CONTRACT.md`
 - 객체는 코덱, 헬퍼, 포맷을 import하지 않음
 
-## 생성 단위
+## Go 생성 계약
+
+- 단일 패키지 `deukpack`에 전체 모델 `dp_model.go` + 표준 라이브러리 기반 `dp_codec.go` 생성
+- `Pack(record)` → `([]byte, error)`, `Unpack(data, &record)` → `error`. 완전한 dppack 레코드 하나 처리
+- 기본 경로 = 생성된 타입별 인코더 · 스키마 순서 디코더. 중첩 크기 추정으로 버퍼 예약, 고정폭 리스트 일괄 읽기
+- 필드 순서 변경·미지 필드 처리 경로의 id·wire·cardinality = 구조체 태그에서 타입당 한 번 해석해 공유. 필수 필드 출현 상태는 호출별 관리
+- 형식별 성능 및 재현 절차 = [Point 스트레스 결과](../POINT_STRESS.md)
+
+## namespace 단위 생성 (Go 이외)
 
 - 단위 = namespace 하나 (`sourceModule`). IDL 파일 이름, 파일 나눔과 무관
 - 모듈 이름 = namespace 마디를 snake_case 로 바꿔 `_` 로 이음 (`MyGame.Dto` → `my_game_dto`)

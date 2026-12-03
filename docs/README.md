@@ -20,6 +20,8 @@
 - `protocol/specs/` — 포맷별 wire 스펙
 - `IDL.md` — .deuk IDL 문법
 - `IDENTITY.md` — 제작자 · 패키지 · 주소 표기 기준
+- `languages/go.md` — Go 모델 생성 · 바이트 코덱 호출
+- `POINT_STRESS.md` — 7언어 부하 · Go 프로토콜별 비용 · 재현 조건
 - `BENCHMARK.md` — 성능 실측. `npm run bench -- --write-doc` 산출물
 
 ## internal

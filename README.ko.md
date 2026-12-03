@@ -165,6 +165,7 @@ back = HeroCodec.unpack(data, "dppack")       # Hero
 - [C# (Unity)](docs/public/languages/csharp.md)
 - [C++](docs/public/languages/cpp.md)
 - [Rust](docs/public/languages/rust.md)
+- [Go](docs/public/languages/go.md)
 
 - AI 에이전트 스킬 = 설치 때 Claude Code, Codex, Gemini CLI 에 자동 등록. [AI 에이전트](#ai-에이전트)
 - Node.js 18 이상. CLI 에만 필요
@@ -187,7 +188,7 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 
 - 입력 IDL: `.deuk` · `.proto` · `.thrift`
 - 출력 언어: C# · Python · JavaScript · TypeScript · C++
-- 출력 언어: Rust
+- 출력 언어: Rust · Go (dppack 바이트)
 - 포맷: DeukPack 고유(`dppack`) · protobuf 호환(`xpb`) · Thrift 호환(`xtbinary` `xtcompact`) · JSON(`dpjson`) · CSV(`dpcsv`)
 - 입출력: 바이트 · 스트림 · 파일
 - 정본: [docs/public/architecture/TARGET_SCOPE.md](docs/public/architecture/TARGET_SCOPE.md)
@@ -197,25 +198,66 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 게이트(`npm run verify`)가 통과한 칸만 싣는다. 빈 칸 = 미지원.
 
 <!-- support-matrix:begin -->
-| 포맷 | TypeScript | JavaScript | Python | C++ | C# | Rust |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| `dppack` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `xpb` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `xtbinary` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `xtcompact` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `dpjson` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 포맷 | TypeScript | JavaScript | Python | C++ | C# | Rust | Go |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| `dppack` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `xpb` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `xtbinary` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `xtcompact` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `dpjson` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
 <!-- support-matrix:end -->
 
 Go는 위 6개 언어와 dppack 바이트를 양방향 검증함 (12방향 × 8사례).
 
-- 각 칸 = 바이트 / 스트림 / 파일. `xpb` 만 입력 하나에 record 하나, proto3로 표현 가능한 record 대상
+- Go = 바이트 슬라이스. 나머지 6언어 = 바이트 / 스트림 / 파일. `xpb` 만 입력 하나에 record 하나, proto3로 표현 가능한 record 대상
 - 판정 1 = 공식 구현과 양방향 대조: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`, 스펙에서 따로 짠 dppack 디코더
 - 판정 2 = 언어 간 교차: 한 언어가 pack 한 바이트를 다른 다섯 언어가 unpack 해 원래 값과 대조 (30방향 × 6포맷)
 - 입력 스키마 = 픽스처 + proto / thrift 변환본 + 시드 생성 스키마
 - 확인된 플랫폼: Windows x64 (C++ = MSVC), Linux x64 (C++ = GCC). Clang, macOS 미확인
 - Rust = Windows x64, Linux x64 (linux 빌드 에이전트의 cargo 1.75) 에서 확인
 - 성능 실측 = [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
+
+## 7언어 dppack 스트레스 테스트
+
+Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 회 예열한 뒤 10만 회씩 5배치 측정. 매회 두 필드를 검증함. 시간은 배치 단위, 처리량은 중앙 배치 기준.
+
+| 언어 | 최소 ms | 중앙 ms | 최대 ms | 왕복/초 | 오류 / 왕복 |
+|---|---|---|---|---|---|
+| TypeScript | 4.171 | 4.186 | 6.304 | 23,891,437 | 0 / 500,000 |
+| JavaScript | 4.521 | 4.715 | 7.147 | 21,207,558 | 0 / 500,000 |
+| Python | 327.320 | 331.455 | 335.042 | 301,700 | 0 / 500,000 |
+| C++ | 4.497 | 4.548 | 4.630 | 21,985,270 | 0 / 500,000 |
+| C# | 6.051 | 6.290 | 7.913 | 15,897,746 | 0 / 500,000 |
+| Rust | 3.051 | 3.068 | 3.149 | 32,597,712 | 0 / 500,000 |
+| Go | 3.566 | 4.099 | 5.112 | 24,396,194 | 0 / 500,000 |
+
+### Go 프로토콜별 성능
+
+같은 두 int32 값으로 비교. 쌍으로 표시한 값의 순서는 pack / unpack. 지연·힙 할당은 별도 Go benchmark로 측정함. protobuf·Thrift·JSON은 비교용 외부 구현이며 Go 생성 코덱의 지원 포맷은 dppack.
+
+| Go 구현 | 바이트 | 왕복/초 | ns/op | 할당 B/op | 할당 횟수/op |
+|---|---|---|---|---|---|
+| dppack | 17 | 24,396,194 | 27.52 / 19.91 | 32 / 8 | 2 / 1 |
+| JSON | 16 | 2,372,704 | 149.1 / 232.6 | 32 / 8 | 3 / 1 |
+| protobuf | 14 | 6,052,902 | 106.2 / 115.2 | 104 / 88 | 3 / 3 |
+| Thrift-binary | 15 | 4,528,370 | 182.3 / 244.0 | 240 / 240 | 4 / 4 |
+| Thrift-compact | 6 | 4,110,997 | 360.5 / 305.3 | 296 / 296 | 5 / 5 |
+
+### 공식 Go 구현과 반복 비교
+
+각 칸은 대조 구현 시간 ÷ dppack 시간의 중앙값(인코딩 / 디코딩). 1보다 크면 dppack이 빠름. 같은 필드 값을 사용해 3회 × 10배치로 측정.
+
+| 대조 구현 | Point | Event | Batch (16 events) |
+|---|---|---|---|
+| protobuf | 2.77× / 2.35× | 1.68× / 1.18× | 1.43× / 1.18× |
+| Thrift-binary | 2.78× / 1.96× | 2.37× / 1.87× | 2.34× / 1.85× |
+| Thrift-compact | 2.99× / 1.33× | 2.62× / 1.36× | 2.39× / 1.36× |
+| JSON | 6.12× / 7.98× | 6.10× / 6.53× | 5.99× / 6.50× |
+
+판정 24/24 통과. 모든 비교에서 3회 각각의 중앙값과 30개 배율의 하위 사분위가 1 초과. 가장 작은 하위 사분위는 Batch의 protobuf 디코딩 1.12배.
+
+8개 Go 작업자에서 중첩 Bundles 100,000회 왕복과 잘린 입력 100,000건 거부를 114.6368ms에 확인함. [측정 방법과 Go 구현 진단](docs/public/POINT_STRESS.md)
 
 ## 성능
 

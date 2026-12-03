@@ -77,7 +77,7 @@ record Node {
 ## enum
 
 - 멤버 이름은 한 번만 적음. 표기는 자유 (`Gold`, `GOLD`, `gold_medal`)
-- 생성물의 멤버 이름 = 각 언어 관례 (TS, JS, C#, C++, Rust = `GoldMedal`, Python = `GOLD_MEDAL`)
+- 생성물의 멤버 이름 = 각 언어 관례 (TS, JS, C#, C++, Rust = `GoldMedal`, Python = `GOLD_MEDAL`, Go = enum 타입 이름 + `GoldMedal`)
 - json 글 = 멤버 이름의 snake_case (`GoldMedal`, `GOLD_MEDAL` → `"gold_medal"`)
 - 다른 규칙 = `deukpack.json` 의 `"enumText"` 또는 `--enum-text`. 스키마 전체에 적용
 - 규칙: `snake_case` (기본), `name` (적힌 그대로), `camelCase`, `PascalCase`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `lowercase`, `UPPERCASE`
