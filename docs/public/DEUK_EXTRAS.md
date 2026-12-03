@@ -24,7 +24,7 @@
 
 | Feature | Example |
 |---|---|
-| Inheritance | `struct Player extends Unit { ... }` |
+| Inheritance | `record Player extends Unit { ... }` |
 | Required | `1> required string name` |
 | Default | `3> int32 count = 1` |
 | Enum default | `4> Grade grade = Grade.Silver` |

@@ -107,7 +107,7 @@ export function emitDeuk(schema: InferSchema, namespace: string, sources: readon
   }
   for (const one of schema.records) {
     lines.push('');
-    lines.push(`struct ${one.name} {`);
+    lines.push(`record ${one.name} {`);
     one.fields.forEach((field, at) => {
       const refs = referenced(field.type);
       for (const name of refs) if (!known.has(name)) throw new Error(`${one.name}.${field.name} refers to ${name}, which no source defines`);

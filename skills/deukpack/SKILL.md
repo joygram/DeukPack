@@ -30,7 +30,7 @@ enum Grade {
   Silver = 1
 }
 
-struct Item {
+record Item {
   1> required string name
   2> optional int32 price
   3> int32 count = 1
@@ -45,6 +45,9 @@ struct Item {
 - Scalars: `bool`, `sbyte`..`int64`, `byte`..`uint64`, `float`, `double`, `string`, `binary`
 - Collections and references: `list<T>`, `set<T>`, `map<K, V>`, other records and enums
 - Field ids are the wire identity: never reuse or renumber one
+- Write `record`. `struct` is read as the same declaration, for older files
+- Enum member: write the name once. Languages get their own convention, json gets snake_case
+- `Gold = 2 "gold-medal"`: a string after the value only when the json text must differ
 - Full grammar: `docs/public/IDL.md` in the repository
 
 ## Schema from what already exists
@@ -61,7 +64,7 @@ deukpack schema app.models:Order --out schema/order.deuk --python .venv/bin/pyth
 - Then `deukpack gen`, and read real data back through `dpjson` to confirm
 - Stops on what .deuk cannot hold (unions, mixed sample types): fix the source or split the field
 - C#, C++, Rust, Java, Go and other code: no extractor. Write the .deuk yourself:
-  - one `struct` per class or struct, one `enum` per enum, fields in declaration order = ids 1..n
+  - one `record` per class or struct, one `enum` per enum, fields in declaration order = ids 1..n
   - nullable or `Option` = `optional`; collections carry no presence
   - integer width as declared (`int` in C# = `int32`, `long` = `int64`)
   - keep source field names when existing JSON uses them; dpjson keys = field names

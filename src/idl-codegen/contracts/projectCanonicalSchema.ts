@@ -158,7 +158,9 @@ function projectEnumValues(source: DeukPackEnum): CanonicalEnum['values'] {
     Object.freeze({
       name: fqnShortName(name),
       integer: Object.freeze({ kind: 'integer' as const, decimal: String(integer) }),
-      text: source.valueTexts?.[name] ?? fqnShortName(name),
+      // no text written: the json text is the member name in the json convention (snake_case), as each
+      // language gets the member in its own convention
+      text: source.valueTexts?.[name] ?? (toSnakeCase(fqnShortName(name)) || fqnShortName(name)),
     }),
   );
   const texts = new Set<string>();

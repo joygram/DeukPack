@@ -24,7 +24,7 @@
 
 | 기능 | 예 |
 |---|---|
-| 상속 | `struct Player extends Unit { ... }` |
+| 상속 | `record Player extends Unit { ... }` |
 | 필수 | `1> required string name` |
 | 기본값 | `3> int32 count = 1` |
 | enum 기본값 | `4> Grade grade = Grade.Silver` |

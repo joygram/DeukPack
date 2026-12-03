@@ -128,7 +128,7 @@ npx deukpack gen hero.deuk --lang typescript --out generated
 ```deuk
 namespace Dto
 
-struct Hero {
+record Hero {
   1> required int32 id
   2> required string name
   3> optional float hp
@@ -303,7 +303,7 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 ```deuk
 namespace Dto
 
-struct Hero {
+record Hero {
   1> required int32 id
   2> required string name
   3> optional float hp

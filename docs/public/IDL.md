@@ -13,12 +13,12 @@ enum Grade {
   Gold = 2
 }
 
-struct Point {
+record Point {
   1> required int32 x
   2> required int32 y
 }
 
-struct Item {
+record Item {
   1> required string name
   2> optional Point at
   3> int32 count = 1
@@ -27,7 +27,7 @@ struct Item {
   6> required map<string, Point> places
 }
 
-struct Node {
+record Node {
   1> required string label
   2> required list<Node> children
 }
@@ -38,8 +38,9 @@ struct Node {
 | 문법 | 뜻 |
 |---|---|
 | `namespace a.b` | 파일의 이름공간. 없으면 파일 이름 |
-| `struct Name { ... }` | record. `record` 도 같음 |
-| `struct Child extends Base { ... }` | Base 필드 + 자기 필드 |
+| `record Name { ... }` | record. 기본 표기 |
+| `struct Name { ... }` | `record` 와 같음. 호환 표기 |
+| `record Child extends Base { ... }` | Base 필드 + 자기 필드 |
 | `enum Name { A = 0 ... }` | 멤버마다 정수 값 |
 | `message<N> Name { ... }` | 메시지 번호 N 을 가진 record |
 | `message Name { ... }` | 번호 없는 메시지. record 와 같음 |
@@ -72,6 +73,14 @@ struct Node {
 | 없음 | implicit. 선언 기본값이 곧 없음 |
 
 - 컬렉션 = 존재 표시 없음. 빈 컬렉션 = 초기 상태
+
+## enum
+
+- 멤버 이름은 한 번만 적음. 표기는 자유 (`Gold`, `GOLD`, `gold_medal`)
+- 생성물의 멤버 이름 = 각 언어 관례 (TS, JS, C#, C++, Rust = `GoldMedal`, Python = `GOLD_MEDAL`)
+- json 글 = 멤버 이름의 snake_case (`GoldMedal`, `GOLD_MEDAL` → `"gold_medal"`)
+- 관례와 다른 json 글이 필요할 때만 값 뒤에 문자열: `Gold = 2 "gold-medal"`
+- 한 enum 안에서 json 글은 하나뿐
 
 ## 기본값
 

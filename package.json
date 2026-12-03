@@ -1,6 +1,6 @@
 {
   "name": "deukpack",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "The data contract AI coding needs: agents write logic against generated types, not guesses. Very fast, everywhere: one schema, the same bytes in TypeScript, JavaScript, Python, C#, C++ and Rust.",
   "main": "dist/index.js",
   "exports": {

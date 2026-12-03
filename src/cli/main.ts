@@ -308,7 +308,7 @@ function schema(argv: string[]): void {
   const text = schemaFromSources(sources, namespace, python);
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
   fs.writeFileSync(out, text);
-  const records = (text.match(/^struct /gm) ?? []).length;
+  const records = (text.match(/^record /gm) ?? []).length;
   const enums = (text.match(/^enum /gm) ?? []).length;
   const review = (text.match(/^\s+\/\/ infer:|^\/\/ infer:/gm) ?? []).length;
   process.stdout.write(`[deukpack] schema: ${records} records, ${enums} enums -> ${out}${review ? ` (${review} // infer: lines to review)` : ''}\n`);

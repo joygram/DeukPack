@@ -129,7 +129,7 @@ npx deukpack gen hero.deuk --lang typescript --out generated
 ```deuk
 namespace Dto
 
-struct Hero {
+record Hero {
   1> required int32 id
   2> required string name
   3> optional float hp
@@ -304,7 +304,7 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 ```deuk
 namespace Dto
 
-struct Hero {
+record Hero {
   1> required int32 id
   2> required string name
   3> optional float hp
