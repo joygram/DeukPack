@@ -209,6 +209,23 @@ class DpOutput:
         self._buf = bytearray()
         self._sink = sink
 
+    def open_pb_length(self):
+        slot = len(self._buf)
+        self._buf.append(0)
+        return slot
+
+    def close_pb_length(self, slot):
+        length = len(self._buf) - slot - 1
+        if length < 128:
+            self._buf[slot] = length
+            return
+        prefix = bytearray()
+        while length >= 128:
+            prefix.append((length & 127) | 128)
+            length >>= 7
+        prefix.append(length)
+        self._buf[slot:slot + 1] = prefix
+
     def byte(self, value):
         self._buf.append(value & 255)
 
@@ -2172,14 +2189,14 @@ def _pb_nested_collection():
 
 
 class _PbWriteFrame:
-    __slots__ = ("kind", "id", "packed", "stage", "saved")
+    __slots__ = ("kind", "id", "packed", "stage", "slot")
 
-    def __init__(self, kind, field_id, packed, saved):
+    def __init__(self, kind, field_id, packed, slot):
         self.kind = kind
         self.id = field_id
         self.packed = packed
         self.stage = 0
-        self.saved = saved
+        self.slot = slot
 
 
 class DpXpbWriter:
@@ -2209,8 +2226,8 @@ class DpXpbWriter:
             if not frame.packed:
                 self._tag(frame.id, wire)
         elif frame.stage == 0:
-            frame.saved = self._cur
-            self._cur = DpOutput()
+            self._tag(frame.id, _PB_LEN)
+            frame.slot = self._cur.open_pb_length()
             self._tag(1, wire)
         else:
             self._tag(2, wire)
@@ -2222,11 +2239,7 @@ class DpXpbWriter:
         if frame.stage == 0:
             frame.stage = 2
             return
-        payload = self._cur.to_bytes()
-        self._cur = frame.saved
-        self._tag(frame.id, _PB_LEN)
-        self._cur.varint(len(payload))
-        self._cur.raw(payload)
+        self._cur.close_pb_length(frame.slot)
         frame.stage = 0
 
     def _parent_is_struct(self):
@@ -2239,19 +2252,15 @@ class DpXpbWriter:
             self._frames.append(_PbWriteFrame(_PB_STRUCT, 0, False, None))
         else:
             self._begin(_PB_LEN)
-            self._frames.append(_PbWriteFrame(_PB_STRUCT, 0, False, self._cur))
-            self._cur = DpOutput()
+            self._frames.append(_PbWriteFrame(_PB_STRUCT, 0, False, self._cur.open_pb_length()))
         _check_depth(len(self._frames))
 
     def struct_end(self):
         frame = self._frames.pop()
-        if frame.saved is None:
+        if frame.slot is None:
             self._sink.flush()
             return
-        payload = self._cur.to_bytes()
-        self._cur = frame.saved
-        self._cur.varint(len(payload))
-        self._cur.raw(payload)
+        self._cur.close_pb_length(frame.slot)
         self._end()
 
     def field_begin(self, field_id, name, wire_type):
@@ -2263,9 +2272,13 @@ class DpXpbWriter:
         pass
 
     def _varint(self, value):
-        self._begin(_PB_VARINT)
-        self._cur.varint64(value)
-        self._end()
+        if self._frames and self._frames[-1].kind == _PB_STRUCT:
+            self._cur.varint(self._pending_id << 3)
+            self._cur.varint64(value)
+        else:
+            self._begin(_PB_VARINT)
+            self._cur.varint64(value)
+            self._end()
 
     def bool(self, value):
         self._varint(1 if value else 0)
@@ -2323,19 +2336,15 @@ class DpXpbWriter:
         self._unpacked_next = False
         frame = _PbWriteFrame(_PB_LIST, self._pending_id, packed, None)
         if packed and count > 0:
-            frame.saved = self._cur
-            self._cur = DpOutput()
+            self._tag(frame.id, _PB_LEN)
+            frame.slot = self._cur.open_pb_length()
         self._frames.append(frame)
 
     def list_end(self):
         frame = self._frames.pop()
-        if frame.saved is None:
+        if frame.slot is None:
             return
-        payload = self._cur.to_bytes()
-        self._cur = frame.saved
-        self._tag(frame.id, _PB_LEN)
-        self._cur.varint(len(payload))
-        self._cur.raw(payload)
+        self._cur.close_pb_length(frame.slot)
 
     def set_begin(self, element_type, count):
         self.list_begin(element_type, count)
@@ -2610,6 +2619,51 @@ class DpXpbReader:
         self._leave()
         return value
 
+    def read_list(self, element):
+        parent = self._top()
+        if parent is not None and parent.kind != _PB_STRUCT:
+            _pb_nested_collection()
+        wire = _pb_wire(element.wire)
+        tag = self._last_id * 8 + wire
+        end = parent.end if parent is not None else -1
+        packed = wire != _PB_LEN and self._last_wire == _PB_LEN
+        if packed:
+            length = self._length()
+            stop = self._cur.offset() + length
+            if end >= 0 and stop > end:
+                _fail("packed field overruns its message frame")
+            end = stop
+        elif wire != self._last_wire:
+            _fail("repeated field wire type mismatch")
+        # The loop consumes repeated tags; element.take only consumes the payload.
+        self._frames.append(_PbReadFrame(_PB_LIST, self._last_id, end, True))
+        out = []
+        take = element.take
+        while not packed or self._cur.offset() < end:
+            _check_count(len(out) + 1)
+            out.append(take(self))
+            pos = self._cur.offset()
+            if end >= 0 and pos > end:
+                _fail("field overruns its message frame")
+            if not packed and (pos == end or not self._take_repeated_tag(tag, 5 if end < 0 else min(5,end-pos))):
+                break
+        self._frames.pop()
+        return out
+
+    def _take_repeated_tag(self, tag, limit):
+        value = 0
+        for i in range(limit):
+            b = self._cur.peek_at(i)
+            if b < 0:
+                return False
+            value |= (b & 127) << (7*i)
+            if b < 128:
+                if value != tag:
+                    return False
+                self._cur.advance(i+1)
+                return True
+        return False
+
     def list_begin(self, element_type):
         frame = self._top()
         if frame is not None and frame.kind != _PB_STRUCT:
@@ -2878,9 +2932,27 @@ def _dp_put_list(element, w, v, kind):
     end()
 
 
+# Thrift binary uses big-endian fixed-width words for these exact built-in codecs.
+_XT_WORDS = {dp_i8: "b", dp_u8: "B", dp_i16: "h", dp_u16: "H", dp_i32: "i",
+             dp_u32: "I", dp_i64: "q", dp_u64: "Q", dp_f64: "d"}
+
+
 def _dp_take_list(element, r, into):
+    if type(r) is DpXpbReader:
+        out = r.read_list(element)
+        return out if into is list else into(out)
     count = r.list_begin(element.wire)
-    out = [element.take(r) for _ in range(count)]
+    word = _XT_WORDS.get(element) if type(r) is XtBinaryReader and type(element) is DpValueCodec else None
+    if word is not None and count:
+        data = r._in.take(count * struct.calcsize(">" + word))
+        items = struct.unpack(">" + str(count) + word, data)
+        r.list_end()
+        if into is tuple:
+            return items
+        out = list(items)
+        return out if into is list else into(out)
+    take = element.take
+    out = [take(r) for _ in range(count)]
     r.list_end()
     return out if into is list else into(out)
 
@@ -2892,6 +2964,15 @@ def _dp_take_set(element, r, into):
         out.add(element.take(r))
     r.set_end()
     return out if into is set else into(out)
+
+
+def dp_read_list_part(r, codec, previous):
+    part = dp_read(r, codec)
+    if previous is None or not r.absent_is_zero:
+        return part
+    _check_count(len(previous) + len(part))
+    previous += part
+    return previous
 
 
 def dp_list_of(element, into=list):

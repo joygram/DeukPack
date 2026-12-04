@@ -1,0 +1,133 @@
+language,record,codec,wire_bytes,pack_ops_per_second_display,unpack_ops_per_second_display,pack_heap_bytes,unpack_heap_bytes
+JavaScript,Point,xtbinary (DeukPack),15,2.43M,9.86M,577,304
+JavaScript,Point,TBinaryProtocol (Apache Thrift),15,1.20M,21.60M,3005,685
+JavaScript,Point,xtcompact (DeukPack),9,2.78M,3.79M,793,523
+JavaScript,Point,TCompactProtocol (Apache Thrift),9,1.10M,2.48M,3299,1946
+JavaScript,Point,xpb (DeukPack),17,885K,1.56M,1622,2628
+JavaScript,Point,protobufjs,17,11.33M,33.03M,481,102
+JavaScript,Flat,xtbinary (DeukPack),162,581K,1.43M,1217,1702
+JavaScript,Flat,TBinaryProtocol (Apache Thrift),162,221K,1.57M,15118,2157
+JavaScript,Flat,xtcompact (DeukPack),83,466K,1.10M,1765,2507
+JavaScript,Flat,TCompactProtocol (Apache Thrift),83,205K,280K,15761,11263
+JavaScript,Flat,xpb (DeukPack),122,258K,338K,4050,10208
+JavaScript,Flat,protobufjs,122,1.18M,2.42M,2750,942
+JavaScript,Bundles,xtbinary (DeukPack),722,166K,300K,5477,11264
+JavaScript,Bundles,TBinaryProtocol (Apache Thrift),710,52K,214K,46152,15933
+JavaScript,Bundles,xtcompact (DeukPack),483,70K,98K,14653,32615
+JavaScript,Bundles,TCompactProtocol (Apache Thrift),456,37K,38K,74927,72394
+JavaScript,Tree,xtbinary (DeukPack),4849,13K,28K,33073,64758
+JavaScript,Tree,TBinaryProtocol (Apache Thrift),4849,7K,30K,361329,52877
+JavaScript,Tree,xtcompact (DeukPack),2851,10K,25K,31975,65208
+JavaScript,Tree,TCompactProtocol (Apache Thrift),2851,8K,16K,286558,163865
+JavaScript,Tree,xpb (DeukPack),2839,6K,19K,171245,142101
+JavaScript,Tree,protobufjs,2771,54K,86K,64949,25378
+TypeScript,Point,xtbinary (DeukPack),15,2.28M,6.49M,584,316
+TypeScript,Point,TBinaryProtocol (Apache Thrift),15,1.04M,13.58M,2977,684
+TypeScript,Point,xtcompact (DeukPack),9,2.25M,2.96M,793,519
+TypeScript,Point,TCompactProtocol (Apache Thrift),9,879K,2.41M,3373,1956
+TypeScript,Point,xpb (DeukPack),17,963K,1.37M,1631,2570
+TypeScript,Point,protobufjs,17,10.60M,32.00M,483,104
+TypeScript,Flat,xtbinary (DeukPack),162,519K,858K,1203,1443
+TypeScript,Flat,TBinaryProtocol (Apache Thrift),162,208K,1.41M,15423,2158
+TypeScript,Flat,xtcompact (DeukPack),83,411K,699K,1666,2170
+TypeScript,Flat,TCompactProtocol (Apache Thrift),83,202K,264K,15683,11275
+TypeScript,Flat,xpb (DeukPack),122,245K,293K,3987,9898
+TypeScript,Flat,protobufjs,122,1.15M,2.43M,2789,953
+TypeScript,Bundles,xtbinary (DeukPack),722,133K,232K,5219,11375
+TypeScript,Bundles,TBinaryProtocol (Apache Thrift),710,53K,231K,46464,16076
+TypeScript,Bundles,xtcompact (DeukPack),483,70K,91K,13920,33136
+TypeScript,Bundles,TCompactProtocol (Apache Thrift),456,34K,35K,75418,70796
+TypeScript,Tree,xtbinary (DeukPack),4849,16K,25K,31909,65203
+TypeScript,Tree,TBinaryProtocol (Apache Thrift),4849,8K,51K,381086,52995
+TypeScript,Tree,xtcompact (DeukPack),2851,15K,20K,33816,65274
+TypeScript,Tree,TCompactProtocol (Apache Thrift),2851,9K,16K,292551,162229
+TypeScript,Tree,xpb (DeukPack),2839,6K,16K,173383,139055
+TypeScript,Tree,protobufjs,2771,58K,85K,65070,24826
+Python,Point,xtbinary (DeukPack),15,502K,326K,313,724
+Python,Point,TBinaryProtocol (Apache Thrift),15,766K,473K,389,461
+Python,Point,xtcompact (DeukPack),9,397K,300K,428,680
+Python,Point,TCompactProtocol (Apache Thrift),9,354K,281K,590,600
+Python,Point,xpb (DeukPack),17,344K,185K,444,868
+Python,Point,protobuf,17,9.88M,4.33M,50,112
+Python,Flat,xtbinary (DeukPack),162,77K,51K,526,3934
+Python,Flat,TBinaryProtocol (Apache Thrift),162,125K,61K,573,758
+Python,Flat,xtcompact (DeukPack),83,71K,57K,503,3862
+Python,Flat,TCompactProtocol (Apache Thrift),83,58K,44K,666,870
+Python,Flat,xpb (DeukPack),122,57K,30K,556,4078
+Python,Flat,protobuf,122,4.72M,2.98M,155,112
+Python,Bundles,xtbinary (DeukPack),722,21K,14K,1693,7826
+Python,Bundles,TBinaryProtocol (Apache Thrift),722,35K,18K,1259,4055
+Python,Bundles,xtcompact (DeukPack),483,15K,11K,1144,7496
+Python,Bundles,TCompactProtocol (Apache Thrift),483,11K,8K,1193,4210
+Python,Tree,xtbinary (DeukPack),4849,3K,2K,10133,104508
+Python,Tree,TBinaryProtocol (Apache Thrift),4849,5K,2K,5700,35085
+Python,Tree,xtcompact (DeukPack),2851,3K,2K,5906,104080
+Python,Tree,TCompactProtocol (Apache Thrift),2851,3K,2K,3518,35368
+Python,Tree,xpb (DeukPack),2839,2K,1K,6111,104972
+Python,Tree,protobuf,2771,412K,252K,2804,112
+C#,Point,xtbinary (DeukPack),15,32.85M,5.55M,72,104
+C#,Point,TBinaryProtocol (Apache Thrift),15,2.63M,4.80M,2424,376
+C#,Point,xtcompact (DeukPack),9,20.03M,14.81M,160,192
+C#,Point,TCompactProtocol (Apache Thrift),9,4.77M,3.54M,2616,568
+C#,Point,xpb (DeukPack),17,15.08M,11.86M,232,248
+C#,Point,Google.Protobuf,17,22.43M,28.27M,112,200
+C#,Flat,xtbinary (DeukPack),162,6.18M,6.39M,224,312
+C#,Flat,TBinaryProtocol (Apache Thrift),162,1.07M,799K,2648,736
+C#,Flat,xtcompact (DeukPack),83,4.08M,3.19M,232,400
+C#,Flat,TCompactProtocol (Apache Thrift),83,1.01M,712K,2688,912
+C#,Flat,xpb (DeukPack),122,3.34M,2.09M,336,456
+C#,Flat,Google.Protobuf,122,5.19M,7.33M,216,448
+C#,Bundles,xtbinary (DeukPack),722,1.69M,892K,784,3656
+C#,Bundles,TBinaryProtocol (Apache Thrift),722,316K,204K,3424,4096
+C#,Bundles,xtcompact (DeukPack),483,753K,469K,632,3744
+C#,Bundles,TCompactProtocol (Apache Thrift),483,292K,123K,3088,4952
+C#,Tree,xtbinary (DeukPack),4849,233K,120K,4912,23175
+C#,Tree,TBinaryProtocol (Apache Thrift),4849,43K,26K,27792,27136
+C#,Tree,xtcompact (DeukPack),2851,130K,74K,3000,23256
+C#,Tree,TCompactProtocol (Apache Thrift),2851,57K,26K,11352,25328
+C#,Tree,xpb (DeukPack),2839,85K,56K,3048,27952
+C#,Tree,Google.Protobuf,2771,194K,175K,2864,24896
+C++,Point,xtbinary (DeukPack),15,15.46M,19.70M,39,32
+C++,Point,TBinaryProtocol (Apache Thrift),15,4.75M,5.74M,155,140
+C++,Point,xtcompact (DeukPack),9,15.11M,17.84M,297,296
+C++,Point,TCompactProtocol (Apache Thrift),9,3.41M,3.50M,245,236
+C++,Point,xpb (DeukPack),17,14.56M,12.96M,1633,6904
+C++,Point,protobuf,17,24.93M,41.31M,17,0
+C++,Flat,xtbinary (DeukPack),162,2.89M,1.76M,186,37
+C++,Flat,TBinaryProtocol (Apache Thrift),162,1.02M,849K,302,140
+C++,Flat,xtcompact (DeukPack),83,2.68M,3.05M,371,301
+C++,Flat,TCompactProtocol (Apache Thrift),83,2.02M,1.62M,319,236
+C++,Flat,xpb (DeukPack),122,4.42M,2.15M,1738,6909
+C++,Flat,protobuf,122,6.04M,4.82M,122,128
+C++,Bundles,xtbinary (DeukPack),722,1.85M,485K,746,1982
+C++,Bundles,TBinaryProtocol (Apache Thrift),722,886K,305K,862,2364
+C++,Bundles,xtcompact (DeukPack),483,1.59M,406K,771,2246
+C++,Bundles,TCompactProtocol (Apache Thrift),483,803K,308K,719,2460
+C++,Tree,xtbinary (DeukPack),4849,247K,111K,14438,13496
+C++,Tree,TBinaryProtocol (Apache Thrift),4849,126K,69K,5028,24164
+C++,Tree,xtcompact (DeukPack),2851,228K,102K,6471,13760
+C++,Tree,TCompactProtocol (Apache Thrift),2851,135K,69K,3087,24260
+C++,Tree,xpb (DeukPack),2839,175K,84K,7799,20368
+C++,Tree,protobuf,2771,202K,64K,2771,20400
+Rust,Point,xtbinary (DeukPack),15,10.86M,12.21M,40,39
+Rust,Point,TBinaryProtocol (Apache Thrift),15,7.07M,31.09M,31,0
+Rust,Point,xtcompact (DeukPack),9,3.44M,8.98M,80,73
+Rust,Point,TCompactProtocol (Apache Thrift),9,5.62M,15.39M,39,8
+Rust,Point,xpb (DeukPack),17,6.49M,8.27M,192,449
+Rust,Point,prost,17,27.56M,70.55M,17,0
+Rust,Flat,xtbinary (DeukPack),162,2.66M,2.48M,520,212
+Rust,Flat,TBinaryProtocol (Apache Thrift),162,1.28M,2.52M,626,21
+Rust,Flat,xtcompact (DeukPack),83,2.73M,2.14M,304,173
+Rust,Flat,TCompactProtocol (Apache Thrift),83,1.12M,2.03M,391,29
+Rust,Flat,xpb (DeukPack),122,2.29M,1.74M,384,580
+Rust,Flat,prost,122,9.53M,4.22M,122,32
+Rust,Bundles,xtbinary (DeukPack),722,1.31M,553K,2056,2993
+Rust,Bundles,TBinaryProtocol (Apache Thrift),722,677K,482K,2172,2235
+Rust,Bundles,xtcompact (DeukPack),483,1.06M,446K,1072,2794
+Rust,Bundles,TCompactProtocol (Apache Thrift),483,533K,358K,1156,2243
+Rust,Tree,xtbinary (DeukPack),4849,196K,74K,16392,17248
+Rust,Tree,TBinaryProtocol (Apache Thrift),4849,57K,50K,19387,13695
+Rust,Tree,xtcompact (DeukPack),2851,182K,76K,8240,15290
+Rust,Tree,TCompactProtocol (Apache Thrift),2851,54K,36K,11203,13703
+Rust,Tree,xpb (DeukPack),2771,90K,66K,10000,16346
+Rust,Tree,prost,2771,476K,106K,2771,28893

@@ -5,6 +5,7 @@
 //   npm run bench -- [--idl <file>] [--ms <per-measurement milliseconds>] [--lang a,b] [--write-doc]
 //
 // --write-doc rewrites docs/public/BENCHMARK.md from the numbers just measured.
+import { goCross } from '../compile-gate/go-cross';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -36,6 +37,7 @@ function arg(name: string, fallback: string): string {
 // each language's host times with its ecosystem's benchmark harness (templates/*/ser_bench_host.*) and reports
 // the harness and runtime it ran on: `tool\t<harness version>\t<runtime>`
 const TOOL_LINKS: Record<string, string> = {
+  'Go testing.Benchmark': 'https://pkg.go.dev/testing#Benchmark',
   tinybench: 'https://github.com/tinylibs/tinybench',
   pyperf: 'https://github.com/psf/pyperf',
   'Google Benchmark': 'https://github.com/google/benchmark',
@@ -49,6 +51,7 @@ const MEMORY_METHOD: Record<string, string> = {
   cpp: 'operator new counter',
   csharp: 'MemoryDiagnoser',
   rust: 'GlobalAlloc counter',
+  go: 'testing.BenchmarkResult.AllocedBytesPerOp',
 };
 interface Tool {
   language: string;
@@ -197,7 +200,7 @@ function main(): void {
   }
   const idl = path.resolve(arg('--idl', path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')));
   const budgetMs = Number(arg('--ms', '250'));
-  const languages = arg('--lang', SERIALIZER_LANGUAGES.join(',')).split(',') as GeneratorLanguage[];
+  const languages = arg('--lang', [...SERIALIZER_LANGUAGES, 'go'].join(',')).split(',') as GeneratorLanguage[];
   const label = path.basename(idl).replace(/\./g, '-');
   // --include-tree <dir>: thrift includes found below it; --data <file.json>: real records (serializer-gate --data
   // format) — a record with data is timed on its largest one instead of a sampled value.
@@ -220,9 +223,10 @@ function main(): void {
   const toolchains: string[] = [];
 
   for (const language of languages) {
-    const spec = loadLanguageSpec(language);
+    const spec = language === 'go' ? goCross(schema, 'bench') : loadLanguageSpec(language);
     const platform = (spec.platforms ? spec.platforms(ROOT) : [hostPlatform()])[0]!;
     const stage = path.join(ROOT, 'test-output', 'bench', label, stageNameOf(language));
+    fs.rmSync(path.join(stage, 'src'), { recursive: true, force: true });
     fs.rmSync(path.join(stage, 'oracle'), { recursive: true, force: true });
     fs.mkdirSync(path.join(stage, 'oracle', 'malformed'), { recursive: true });
     for (const plan of plans) {

@@ -46,3 +46,25 @@ func roundTrip() (deukpack.Point, error) {
 Go compatibility checks exchange Point, Event and a Batch of 16 events directly with generated Google protobuf and Apache Thrift Go models. The cross-language suite also checks all six formats against the other language backends and independent format readers.
 
 See the [seven-language stress results and Go protocol comparison](../POINT_STRESS.md).
+
+### Go benchmarks
+
+`npm run bench -- --lang go` measures pack and unpack throughput and allocated bytes per operation on the shared serializer fixtures. The default `npm run bench` includes Go. After building the CLI, run `npm run bench:go:compare` to compare the generated codecs with the official Go implementations. The [stress report](../POINT_STRESS.md) lists the required compiler versions.
+
+For the Event fixture, the following values are median nanoseconds per operation with the 3.2.0 generator (three runs of ten trials, 75,000 operations per trial, GOMAXPROCS=1). Lower values are faster. The [raw measurements](../assets/go-3.2.0-codecs.csv) also cover Point and a Batch of 16 events.
+
+| Go codec | Pack ns/op | Unpack ns/op | Reference implementation | Pack ns/op | Unpack ns/op |
+|---|---:|---:|---|---:|---:|
+| dppack | 89 | 184 | Google protobuf | 144 | 216 |
+| xpb | 514 | 963 | Google protobuf | 144 | 216 |
+| xtbinary | 464 | 949 | Apache Thrift Binary | 216 | 322 |
+| xtcompact | 417 | 939 | Apache Thrift Compact | 228 | 247 |
+| dpjson | 3,062 | 4,649 | Go encoding/json | 530 | 1,158 |
+
+The first row compares different wire formats on equivalent records. The remaining rows compare implementations of the corresponding format. CSV is measured on flat records such as Point.
+
+### Binary compatibility projection
+
+The Go generator emits typed field access for xpb, xtbinary and xtcompact, including optional fields, collection elements, map keys and values, and nested records. The two Thrift codecs share the schema traversal and use the selected wire format for field headers, booleans, integers, collection sizes and byte order. Nested compact records start with a fresh field-ID delta and restore the parent delta when encoding resumes. See the [Go compatibility measurements](../BENCHMARK_COMPAT.md).
+
+XT readers consume matching headers in schema order. A required header mismatch leaves the input cursor in place for field-ID dispatch. Optional fields can be absent. The decoder still accepts reordered, duplicate and unknown fields. For numeric lists and sets in xtbinary, it checks the complete fixed-width payload before allocating the result and fills the typed slice by index.

@@ -31,10 +31,7 @@ func fmtBytes(n int) {
 		fmtFail("length exceeds limit")
 	}
 }
-func fmtSchema(v reflect.Value) *recordSpec { s, e := schemaFor(v.Type()); fmtCheck(e); return s }
-func fmtName(v reflect.Value, f fieldSpec) string {
-	return strings.SplitN(v.Type().Field(f.index).Tag.Get("json"), ",", 2)[0]
-}
+func fmtSchema(v reflect.Value) *compatRecordSpec { s, e := compatSchemaFor(v.Type()); fmtCheck(e); return s }
 func fmtDeref(v reflect.Value) reflect.Value {
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
@@ -60,11 +57,10 @@ func fmtEnum(v reflect.Value) {
 		}
 	}
 }
-func fmtPresent(v reflect.Value, f fieldSpec) bool {
-	x := v.Field(f.index)
+func fmtPresent(x reflect.Value, f compatFieldSpec) bool {
 	if x.Kind() == reflect.Pointer && x.IsNil() {
 		if f.card == "required" {
-			fmtFail("missing required field " + fmtName(v, f))
+			fmtFail("missing required field " + f.jsonName)
 		}
 		return false
 	}
@@ -74,24 +70,23 @@ func fmtRecord(v reflect.Value) { v.Addr().Interface().(interface{ dpDefaults() 
 func fmtRequired(v reflect.Value, seen map[int]bool) {
 	for _, f := range fmtSchema(v).fields {
 		if f.card == "required" && !seen[f.index] {
-			fmtFail("missing required field " + fmtName(v, f))
+			fmtFail("missing required field " + f.jsonName)
 		}
 	}
 }
 func fmtSupported(v reflect.Value, format string) string {
-	_ = fmtSchema(v)
-	p, t, c := reflect.New(v.Type()).Interface().(interface{ dpFormats() (bool, bool, bool) }).dpFormats()
+	schema := fmtSchema(v)
 	switch format {
 	case "xpb":
-		if !p {
+		if !schema.proto {
 			fmtFail("record cannot be expressed in protobuf")
 		}
 	case "xtbinary", "xtcompact":
-		if !t {
+		if !schema.thrift {
 			fmtFail("field ID exceeds thrift range")
 		}
 	case "dpcsv":
-		if !c {
+		if !schema.csv {
 			fmtFail("CSV requires a flat record")
 		}
 	case "dpjson":
@@ -105,6 +100,18 @@ func PackFormat(value any, format string) (out []byte, err error) {
 		return Pack(value)
 	}
 	defer fmtRecover(&err)
+	if format == "xpb" || format == "xtbinary" || format == "xtcompact" {
+		if typed, ok := value.(compatRecord); ok {
+			if reflect.ValueOf(value).IsNil() { fmtFail("missing value") }
+			compatCheckFormat(typed, format)
+			w := compatWriter{proto: format == "xpb"}
+			w.compact = format == "xtcompact"
+			w.b = make([]byte, 0, dpCapacity(typed.dpSizeHint(0)))
+			typed.dpWriteBinary(&w)
+			if !w.proto { w.b = append(w.b, 0) }
+			return w.b, nil
+		}
+	}
 	v := fmtDeref(reflect.ValueOf(value))
 	if v.Kind() != reflect.Struct {
 		fmtFail("expected generated record")
@@ -114,11 +121,23 @@ func PackFormat(value any, format string) (out []byte, err error) {
 		return jsonValue(v, "P", 0), nil
 	case "dpcsv":
 		return csvPack(v), nil
-	case "xpb":
-		return pbRecord(nil, v, 0), nil
 	default:
-		w := thriftOut{compact: name == "xtcompact"}
-		w.record(v, 0)
+		// Go also accepts record values. Give a value the same generated methods
+		// as a pointer without mutating the caller's object.
+		if !v.CanAddr() {
+			copy := reflect.New(v.Type()).Elem()
+			copy.Set(v)
+			v = copy
+		}
+		w := compatWriter{proto: name == "xpb"}
+		w.compact = name == "xtcompact"
+		if sized, ok := v.Addr().Interface().(interface{ dpSizeHint(int) int }); ok {
+			w.b = make([]byte, 0, dpCapacity(sized.dpSizeHint(0)))
+		}
+		w.recordFields(v)
+		if !w.proto {
+			w.b = append(w.b, 0)
+		}
 		return w.b, nil
 	}
 }
@@ -130,6 +149,16 @@ func UnpackFormat(data []byte, target any, format string) (err error) {
 	dst := reflect.ValueOf(target)
 	if dst.Kind() != reflect.Pointer || dst.IsNil() || dst.Elem().Kind() != reflect.Struct {
 		fmtFail("expected generated record pointer")
+	}
+	if format == "xpb" || format == "xtbinary" || format == "xtcompact" {
+		if typed, ok := target.(compatRecord); ok {
+			compatCheckFormat(typed, format)
+			reader := compatReader{proto: format == "xpb"}
+			reader.input.b = data
+			reader.compact = format == "xtcompact"
+			typed.dpDecodeWhole(&reader)
+			return nil
+		}
 	}
 	v := reflect.New(dst.Elem().Type()).Elem()
 	name := fmtSupported(v, format)
@@ -166,6 +195,11 @@ func (r *formatInput) take(n int) []byte {
 }
 func (r *formatInput) byte() byte { return r.take(1)[0] }
 func (r *formatInput) uvar() uint64 {
+	if len(r.b) > 0 && r.b[0] < 128 {
+		v := r.b[0]
+		r.b = r.b[1:]
+		return uint64(v)
+	}
 	v, n := binary.Uvarint(r.b)
 	if n <= 0 {
 		fmtFail("invalid varint")
@@ -251,16 +285,17 @@ func jsonValue(v reflect.Value, tag string, d int) []byte {
 	switch w {
 	case 15:
 		b := []byte{'{'}
-		for _, f := range fmtSchema(v).fields {
-			if !fmtPresent(v, f) {
+		fields := fmtSchema(v).walk(v)
+		for f, value, ok := fields.next(); ok; f, value, ok = fields.next() {
+			if !fmtPresent(value, f) {
 				continue
 			}
 			if len(b) > 1 {
 				b = append(b, ',')
 			}
-			b = append(b, quoted(fmtName(v, f))...)
+			b = append(b, quoted(f.jsonName)...)
 			b = append(b, ':')
-			b = append(b, jsonValue(v.Field(f.index), f.tag, d+1)...)
+			b = append(b, jsonValue(value, f.tag, d+1)...)
 		}
 		return append(b, '}')
 	case 16, 17:
@@ -306,7 +341,7 @@ func jsonRead(b []byte, v reflect.Value, tag string, d int) {
 		fmtCheck(json.Unmarshal(b, &obj))
 		seen := map[int]bool{}
 		for _, f := range fmtSchema(v).fields {
-			x := obj[fmtName(v, f)]
+			x := obj[f.jsonName]
 			if x == nil || bytes.Equal(bytes.TrimSpace(x), []byte("null")) {
 				continue
 			}
@@ -355,13 +390,13 @@ func csvQuoted(s string) string { return "\"" + strings.ReplaceAll(s, "\"", "\"\
 func csvPack(v reflect.Value) []byte {
 	var names, cells []string
 	for _, f := range fmtSchema(v).fields {
-		name := fmtName(v, f)
+		name := f.jsonName
 		if strings.ContainsAny(name, ",\"\r\n") {
 			name = csvQuoted(name)
 		}
 		names = append(names, name)
 		s := ""
-		if fmtPresent(v, f) {
+		if fmtPresent(v.Field(f.index), f) {
 			w := wire(f.tag)
 			s = scalarText(fmtDeref(v.Field(f.index)), w)
 			if w == 13 || (w == 14 && s == "") {
@@ -440,9 +475,9 @@ func csvUnpack(data []byte, v reflect.Value) {
 		fmtFail("invalid CSV row width or trailing rows")
 	}
 	fmtRecord(v)
-	byName := map[string]fieldSpec{}
+	byName := map[string]compatFieldSpec{}
 	for _, f := range fmtSchema(v).fields {
-		byName[fmtName(v, f)] = f
+		byName[f.jsonName] = f
 	}
 	seen := map[int]bool{}
 	for i, h := range head {

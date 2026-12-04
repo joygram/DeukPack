@@ -766,14 +766,18 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
         required ||
         (field.cardinality !== 'optional' && (collection || (!field.declaredDefault && (field.node.kind === 'scalar' || field.node.kind === 'enum'))));
       const take = `dp_take::<${tag}>(r)?`;
-      readCases.push(`${field.id} => { ${member} = ${option ? `${STD_OPTION}::Some(${take})` : take};${tracked ? ` seen${field.id} = true;` : ''} }`);
+      const isList = field.node.kind === 'list';
+      const assign = `${member} = ${option ? `${STD_OPTION}::Some(${take})` : take}`;
+      const target = option ? `${member}.as_mut().unwrap()` : `&mut ${member}`;
+      const read = isList ? `if seen${field.id} && r.absent_is_zero() { dp_extend_list(${target}, ${take})? } else { ${assign} }` : assign;
+      readCases.push(`${field.id} => { ${read};${(tracked || isList) ? ` seen${field.id} = true;` : ''} }`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
       const direct = `<${tag} as DpTag>::take(r)?`;
       orderedReads.push(
-        `if r.next_is(<${tag} as DpTag>::WIRE, ${field.id}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${tracked ? ` seen${field.id} = true;` : ''} }`,
+        `if r.next_is(<${tag} as DpTag>::WIRE, ${field.id}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${(tracked || isList) ? ` seen${field.id} = true;` : ''} }`,
       );
-      if (tracked) seenDecls.push(`let mut seen${field.id} = false;`);
+      if (tracked || isList) seenDecls.push(`let mut seen${field.id} = false;`);
 
       const where = rustString(`${plan.name}.${field.schemaName}`);
       const selfRequired = field.node.kind === 'record' && recordPath(context, field.node.typeName) === path;

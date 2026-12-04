@@ -1,0 +1,6 @@
+language,before_pack_ops_s,after_pack_ops_s,speedup,memory_metric,memory_before,memory_after
+Go,47452,67930,1.43,B/op,29504,18112
+TypeScript,7349,13888,1.89,V8 sampled B/op,156135,57842
+JavaScript,6978,15724,2.25,V8 sampled B/op,160489,58261
+Python,2264,2574,1.14,tracemalloc peak B,6111,6010
+C#,78000,104000,1.33,managed B/op,3048,3040

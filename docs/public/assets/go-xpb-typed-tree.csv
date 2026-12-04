@@ -1,0 +1,11 @@
+stage,run,pack_ns_op,bytes_op,allocs_op
+before,1,14804,18112,189
+before,2,14507,18112,189
+before,3,14549,18112,189
+before,4,14706,18112,189
+before,5,15317,18112,189
+after,1,6754,6208,3
+after,2,6693,6208,3
+after,3,7074,6208,3
+after,4,7144,6208,3
+after,5,6716,6208,3

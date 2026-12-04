@@ -801,6 +801,7 @@ public:
         const std::span<const std::uint8_t> bytes = BinaryView();
         return std::vector<std::uint8_t>(bytes.begin(), bytes.end());
     }
+    virtual const std::uint8_t* BinaryWords(std::size_t) { return nullptr; }
     virtual std::size_t ListBegin(DpType elementType) = 0;
     virtual void ListEnd() = 0;
     virtual std::size_t SetBegin(DpType elementType) = 0;
@@ -1244,6 +1245,28 @@ struct List {
     template <typename R, typename V>
     static void ReadFresh(R& r, V& v) {
         const std::size_t count = r.ListBegin(E::kWire);
+        using Word = typename V::value_type;
+        if constexpr ((std::is_same_v<E, I8> || std::is_same_v<E, U8> ||
+                       std::is_same_v<E, I16> || std::is_same_v<E, U16> ||
+                       std::is_same_v<E, I32> || std::is_same_v<E, U32> ||
+                       std::is_same_v<E, I64> || std::is_same_v<E, U64>) &&
+                      std::is_integral_v<Word> && !std::is_same_v<Word, bool> &&
+                      requires { E::Take(r); r.BinaryWords(std::size_t{}); }) {
+            using WireWord = decltype(E::Take(r));
+            if (count >= 16) {
+                if (const auto* raw = r.BinaryWords(count * sizeof(WireWord))) {
+                    v.resize(count);
+                    for (auto& item : v) {
+                        std::make_unsigned_t<WireWord> bits = 0;
+                        for (std::size_t j = 0; j < sizeof(WireWord); ++j)
+                            bits = static_cast<std::make_unsigned_t<WireWord>>((bits << 8) | *raw++);
+                        item = static_cast<WireWord>(bits);
+                    }
+                    r.ListEnd();
+                    return;
+                }
+            }
+        }
         detail::ReserveAhead(v, count);
         for (std::size_t i = 0; i < count; ++i) {
             // a number or an enum is read as a value: std::vector<bool> hands out no element references
@@ -1380,6 +1403,21 @@ template <typename Tag, typename R, typename Owner, typename M>
 void DpReadField(R& r, Owner& owner, M& member) {
     r.Expect(Tag::kWire);
     DpTakeField<Tag>(r, owner, member);
+}
+
+template <typename Tag, typename R, typename Owner, typename M>
+void DpReadListPart(R& r, Owner& owner, M& member, bool seen) {
+    if (!seen || !r.AbsentIsZero()) {
+        DpReadField<Tag>(r, owner, member);
+        return;
+    }
+    r.Expect(Tag::kWire);
+    auto& list = [&]() -> auto& {
+        if constexpr (detail::IsOptional<M>::value) return *member;
+        else return member;
+    }();
+    Tag::ReadFresh(r, list);
+    detail::CheckCount(list.size());
 }
 
 // The field's value, its header already matched (DpReadField, or a predicted header).

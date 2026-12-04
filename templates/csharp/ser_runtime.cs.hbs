@@ -402,6 +402,30 @@ public sealed class DpOutput
         Array.Resize(ref buf, (int)size);
     }
 
+    internal int OpenPbLength()
+    {
+        int slot = len;
+        Byte(0);
+        return slot;
+    }
+
+    internal void ClosePbLength(int slot)
+    {
+        int length = len - slot - 1;
+        if (length < 128) { buf[slot] = (byte)length; return; }
+        int extra = 0;
+        for (int n = length; n >= 128; n >>= 7) extra++;
+        Room(extra);
+        Buffer.BlockCopy(buf, slot + 1, buf, slot + 1 + extra, length);
+        len += extra;
+        while (length >= 128)
+        {
+            buf[slot++] = (byte)((length & 127) | 128);
+            length >>= 7;
+        }
+        buf[slot] = (byte)length;
+    }
+
     public void Byte(int value)
     {
         Room(1);
@@ -3144,20 +3168,20 @@ internal sealed class DpXpbWriteFrame
     public int Id;
     public bool Packed;
     public int Stage;
-    public DpOutput? Saved;
+    public int Slot;
 
-    public DpXpbWriteFrame(int kind, int id, bool packed, DpOutput? saved)
+    public DpXpbWriteFrame(int kind, int id, bool packed, int slot)
     {
-        Init(kind, id, packed, saved);
+        Init(kind, id, packed, slot);
     }
 
-    public DpXpbWriteFrame Init(int kind, int id, bool packed, DpOutput? saved)
+    public DpXpbWriteFrame Init(int kind, int id, bool packed, int slot)
     {
         Kind = kind;
         Id = id;
         Packed = packed;
         Stage = 0;
-        Saved = saved;
+        Slot = slot;
         return this;
     }
 }
@@ -3184,8 +3208,8 @@ public sealed class DpXpbWriter : IDpWriter
     [ThreadStatic] private static Stack<DpXpbWriteFrame>? threadSpare;
     private readonly Stack<DpXpbWriteFrame> spareFrames = threadSpare ??= new Stack<DpXpbWriteFrame>();
 
-    private DpXpbWriteFrame Frame(int kind, int id, bool packed, DpOutput? saved) =>
-        spareFrames.Count > 0 ? spareFrames.Pop().Init(kind, id, packed, saved) : new DpXpbWriteFrame(kind, id, packed, saved);
+    private DpXpbWriteFrame Frame(int kind, int id, bool packed, int slot) =>
+        spareFrames.Count > 0 ? spareFrames.Pop().Init(kind, id, packed, slot) : new DpXpbWriteFrame(kind, id, packed, slot);
 
     private DpXpbWriteFrame Pop()
     {
@@ -3212,8 +3236,8 @@ public sealed class DpXpbWriter : IDpWriter
         }
         else if (frame.Stage == 0)
         {
-            frame.Saved = cur;
-            cur = Child();
+            Tag(frame.Id, DpXpb.WireLen);
+            frame.Slot = cur.OpenPbLength();
             Tag(1, wire);
         }
         else
@@ -3236,27 +3260,8 @@ public sealed class DpXpbWriter : IDpWriter
             return;
         }
 
-        DpOutput body = cur;
-        cur = frame.Saved!;
-        Tag(frame.Id, DpXpb.WireLen);
-        cur.Varint((uint)body.Length);
-        cur.Append(body);
-        Spare(body);
+        cur.ClosePbLength(frame.Slot);
         frame.Stage = 0;
-    }
-
-    // Child bodies are reused: a closed one is emptied and handed to the next nested frame, also across the
-    // writers of one thread. A body grown past 64 KiB is dropped instead of kept.
-    [ThreadStatic] private static Stack<DpOutput>? threadBodies;
-    private readonly Stack<DpOutput> spare = threadBodies ??= new Stack<DpOutput>();
-
-    private DpOutput Child() => spare.Count > 0 ? spare.Pop() : new DpOutput();
-
-    private void Spare(DpOutput body)
-    {
-        if (body.Capacity > 65536) return;
-        body.Clear();
-        spare.Push(body);
     }
 
     private void ParentIsStruct()
@@ -3272,13 +3277,12 @@ public sealed class DpXpbWriter : IDpWriter
     {
         if (frames.Count == 0)
         {
-            frames.Add(Frame(DpXpb.KindStruct, 0, false, null));
+            frames.Add(Frame(DpXpb.KindStruct, 0, false, -1));
         }
         else
         {
             Begin(DpXpb.WireLen);
-            frames.Add(Frame(DpXpb.KindStruct, 0, false, cur));
-            cur = Child();
+            frames.Add(Frame(DpXpb.KindStruct, 0, false, cur.OpenPbLength()));
         }
 
         Dp.CheckDepth(frames.Count);
@@ -3287,17 +3291,13 @@ public sealed class DpXpbWriter : IDpWriter
     public void StructEnd()
     {
         var frame = Pop();
-        if (frame.Saved is null)
+        if (frame.Slot < 0)
         {
             sink.Flush();
             return;
         }
 
-        DpOutput body = cur;
-        cur = frame.Saved;
-        cur.Varint((uint)body.Length);
-        cur.Append(body);
-        Spare(body);
+        cur.ClosePbLength(frame.Slot);
         End();
     }
 
@@ -3397,11 +3397,11 @@ public sealed class DpXpbWriter : IDpWriter
         ParentIsStruct();
         bool packed = !unpackedNext && DpXpb.Wire(elementType) != DpXpb.WireLen;
         unpackedNext = false;
-        var frame = Frame(DpXpb.KindList, pendingId, packed, null);
+        var frame = Frame(DpXpb.KindList, pendingId, packed, -1);
         if (packed && count > 0)
         {
-            frame.Saved = cur;
-            cur = Child();
+            Tag(frame.Id, DpXpb.WireLen);
+            frame.Slot = cur.OpenPbLength();
         }
 
         frames.Add(frame);
@@ -3410,17 +3410,12 @@ public sealed class DpXpbWriter : IDpWriter
     public void ListEnd()
     {
         var frame = Pop();
-        if (frame.Saved is null)
+        if (frame.Slot < 0)
         {
             return;
         }
 
-        DpOutput body = cur;
-        cur = frame.Saved;
-        Tag(frame.Id, DpXpb.WireLen);
-        cur.Varint((uint)body.Length);
-        cur.Append(body);
-        Spare(body);
+        cur.ClosePbLength(frame.Slot);
     }
 
     public void SetBegin(int elementType, int count) => ListBegin(elementType, count);
@@ -3432,7 +3427,7 @@ public sealed class DpXpbWriter : IDpWriter
         ParentIsStruct();
         DpXpb.Wire(keyType);
         DpXpb.Wire(valueType);
-        frames.Add(Frame(DpXpb.KindMap, pendingId, false, null));
+        frames.Add(Frame(DpXpb.KindMap, pendingId, false, -1));
     }
 
     public void MapEnd()
@@ -3558,15 +3553,25 @@ public sealed class DpXpbReader : IDpReader
         int count = 0;
         while (offset >= 0 && (limit < 0 || offset < limit))
         {
-            long tagSize = SpanAt(offset, DpXpb.WireVarint);
-            if (tagSize < 0) break;
-            long next = 0;
-            for (int i = 0; i < tagSize && i < 5; i += 1)
+            int first = Peek(offset);
+            long tagSize = 1;
+            if (first < 0) break;
+            if (first < 128)
             {
-                next += (long)(Peek(offset + i) & 0x7f) << (7 * i);
+                if (first != tag) break;
             }
+            else
+            {
+                tagSize = SpanAt(offset, DpXpb.WireVarint);
+                if (tagSize < 0) break;
+                long next = 0;
+                for (int i = 0; i < tagSize && i < 5; i += 1)
+                {
+                    next += (long)(Peek(offset + i) & 0x7f) << (7 * i);
+                }
 
-            if (next != tag) break;
+                if (next != tag) break;
+            }
             long span = SpanAt(offset + tagSize, wire);
             if (span < 0) break;
             count += 1;
@@ -4190,6 +4195,7 @@ public sealed class DpListCodec<T> : IDpCodec<List<T>>
         int count = r.ListBegin(element.Wire);
         var output = reuse && current is not null ? current : new List<T>();
         output.Clear();
+        if (r is XtBinaryReader && output.Capacity < count) output.Capacity = Math.Max(output.Capacity, Math.Min(count, 4096));
         for (int i = 0; i < count; i += 1) output.Add(element.Read(r, default!, false));
         r.ListEnd();
         return output;
@@ -4279,6 +4285,15 @@ public sealed class DpMapCodec<K, V> : IDpCodec<Dictionary<K, V>> where K : notn
 // Field-level rules, once: presence, required, the zero of a format that drops zero values.
 public static class DpField
 {
+    public static List<T> ReadListPart<T>(IDpReader r, IDpCodec<List<T>> codec, List<T> current, bool seen)
+    {
+        if (!seen || !r.AbsentIsZero) return Read(r, codec, current, true);
+        var part = Read(r, codec, default!, false);
+        Dp.CheckCount(current.Count + part.Count);
+        current.AddRange(part);
+        return current;
+    }
+
     private static void Put<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool unpacked)
     {
         w.FieldBegin(id, name, codec.Wire);

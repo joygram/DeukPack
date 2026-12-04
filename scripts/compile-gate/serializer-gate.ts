@@ -1297,6 +1297,30 @@ export function exactBytes(format: SerializerFormat, record: SerRecord, value: R
 
 // ── format dispatch ─────────────────────────────────────────────────────
 
+// Equivalent Protobuf input for the numeric-list fixture. Use an unpacked
+// first element, an unrelated field, the remaining packed run, and an empty run.
+function splitInt32List(bytes: Buffer, fieldId: number): Buffer {
+  const reader = protobuf.Reader.create(bytes);
+  const result: Uint8Array[] = [];
+  while (reader.pos < reader.len) {
+    const start = reader.pos;
+    const tag = reader.uint32();
+    if (tag === fieldId * 8 + 2) {
+      const payload = protobuf.Reader.create(reader.bytes());
+      const writer = protobuf.Writer.create();
+      if (payload.len) writer.uint32(fieldId * 8).int32(payload.int32());
+      writer.uint32(100 * 8).uint32(0);
+      writer.uint32(tag).bytes(payload.buf.subarray(payload.pos));
+      result.push(writer.finish());
+    } else {
+      reader.skipType(tag & 7);
+      result.push(bytes.subarray(start, reader.pos));
+    }
+  }
+  result.push(protobuf.Writer.create().uint32(fieldId * 8 + 2).bytes(new Uint8Array()).finish());
+  return Buffer.concat(result);
+}
+
 export function oracleEncode(format: SerializerFormat, record: SerRecord, value: RecordValue): Buffer {
   switch (format) {
     case 'dppack': {
@@ -1610,7 +1634,13 @@ function main(): void {
       fs.writeFileSync(path.join(stage, 'oracle', `${plan.name}.${caseName}.seed`), oracleEncode('dppack', plan, value));
       for (const format of formats) {
         if (!carries(plan, format)) continue;
-        fs.writeFileSync(path.join(stage, 'oracle', `${plan.name}.${caseName}.${format}`), oracleEncode(format, plan, value));
+        const bytes = oracleEncode(format, plan, value);
+        // A repeated int32 can have several packed segments, including an empty
+        // segment after other fields. Earlier elements must survive that segment.
+        const splitList = format === 'xpb' && plan.name === 'collectiontest.Numbers' &&
+          plan.fields.some(field => field.id === 5 && field.schemaName === 'i32s' && field.node.kind === 'list');
+        fs.writeFileSync(path.join(stage, 'oracle', `${plan.name}.${caseName}.${format}`),
+          splitList ? splitInt32List(bytes, 5) : bytes);
       }
     }
   }

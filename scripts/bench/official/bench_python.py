@@ -22,7 +22,7 @@ import thrift  # noqa: E402
 from thrift.protocol import TBinaryProtocol, TCompactProtocol  # noqa: E402
 from thrift.transport import TTransport  # noqa: E402
 
-from dp_ser_pkg import serializer_codec as ours  # noqa: E402
+from dp_ser_pkg import sercat_codec as ours  # noqa: E402
 from dp_native_pkg import dp_native  # noqa: E402  (python.native: the Rust codec over the same models)
 from serializer import ttypes  # noqa: E402
 

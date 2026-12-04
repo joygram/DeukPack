@@ -248,8 +248,11 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
         field.cardinality === 'implicit' &&
         (['list', 'set', 'map'].includes(field.node.kind) ||
           (!field.declaredDefault && ['scalar', 'enum'].includes(field.node.kind)));
-      const seen = field.cardinality === 'required' || implicitZero ? `seen[${tracked++}]` : undefined;
-      readCases.push(`case ${field.id}: ${NS}::DpReadField<${tag}>(r, record, ${member});${seen ? ` ${seen} = true;` : ''} break;`);
+      const seen = field.cardinality === 'required' || implicitZero || field.node.kind === 'list' ? `seen[${tracked++}]` : undefined;
+      const read = field.node.kind === 'list'
+        ? `${NS}::DpReadListPart<${tag}>(r, record, ${member}, ${seen})`
+        : `${NS}::DpReadField<${tag}>(r, record, ${member})`;
+      readCases.push(`case ${field.id}: ${read};${seen ? ` ${seen} = true;` : ''} break;`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
       orderedReads.push(

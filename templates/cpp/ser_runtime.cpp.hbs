@@ -154,6 +154,7 @@ public:
 
     bool AtEnd() override { return input_.AtEnd(); }
 
+    const std::uint8_t* BinaryWords(std::size_t bytes) override { return input_.Borrow(bytes); }
     void StructBegin(DpFieldTable) override { detail::CheckDepth(++depth_); }
 
     void StructEnd() override { depth_ -= 1; }
@@ -2019,13 +2020,20 @@ private:
         std::size_t offset = SpanAt(0, wire);
         std::size_t count = 0;
         while (offset != detail::kPbOpen && offset < limit) {
-            const std::size_t tag_size = SpanAt(offset, detail::kPbVarint);
-            if (tag_size == detail::kPbOpen) break;
-            std::uint64_t next = 0;
-            for (std::size_t i = 0; i < tag_size && i < 5; i += 1) {
-                next |= static_cast<std::uint64_t>(in_.PeekAt(offset + i) & 0x7f) << (7 * i);
+            const int first = in_.PeekAt(offset);
+            std::size_t tag_size = 1;
+            if (first < 0) break;
+            if (first < 128) {
+                if (static_cast<std::uint32_t>(first) != tag) break;
+            } else {
+                tag_size = SpanAt(offset, detail::kPbVarint);
+                if (tag_size == detail::kPbOpen) break;
+                std::uint64_t next = 0;
+                for (std::size_t i = 0; i < tag_size && i < 5; i += 1) {
+                    next |= static_cast<std::uint64_t>(in_.PeekAt(offset + i) & 0x7f) << (7 * i);
+                }
+                if (next != tag) break;
             }
-            if (next != tag) break;
             const std::size_t span = SpanAt(offset + tag_size, wire);
             if (span == detail::kPbOpen) break;
             count += 1;

@@ -20,7 +20,8 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - `Pack(record)` → `([]byte, error)`, `Unpack(data, &record)` → `error`. 완전한 dppack 레코드 하나 처리
 - 포맷 지정 = `PackFormat(record, format)` · `UnpackFormat(data, &record, format)`. xpb · xtbinary · xtcompact · dpjson · dpcsv · dppack 지원
 - dppack 기본 경로 = 생성된 타입별 인코더 · 스키마 순서 디코더. 중첩 크기 추정으로 버퍼 예약, 고정폭 리스트 일괄 읽기
-- 필드 순서 변경·미지 필드 처리 경로의 id·wire·cardinality = 구조체 태그에서 타입당 한 번 해석해 공유. 필수 필드 출현 상태는 호출별 관리
+- 호환 포맷 생성기는 기본 코덱과 같은 IDL과 Go 타입 매핑을 입력으로 사용한다. 호환 어댑터의 필드 표에는 ID, 타입, 필수 여부, 이름, 기본값 및 반복 필드 인코딩 옵션이 들어간다. 이전 생성 모델은 구조체 태그로 같은 정보를 복원한다.
+- Go 바이너리 호환 코덱은 레코드마다 하나의 필드 쓰기 순서와 읽기용 필드 ID 분기를 생성한다. xpb·xtbinary·xtcompact에서 같은 코드를 사용하고 포맷 어댑터가 필드 헤더, 정수 표현, 컬렉션 경계를 담당한다. 읽기는 임시 레코드에 완료한 뒤 대상에 반영한다.
 - 형식별 성능 및 재현 절차 = [Point 스트레스 결과](../POINT_STRESS.md)
 
 ## namespace 단위 생성 (Go 이외)
@@ -94,8 +95,35 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - 접점 = writer · reader 연산 집합 하나
 - 코덱 한 벌이 `dppack` · `xpb` · `xtbinary` · `xtcompact` · `dpjson` · `dpcsv`를 모두 구동
 
+일반 생성 모델의 `xpb`, `xtbinary`, `xtcompact` 호출 경로는 다음과 같다.
+
+| 대상 | 레코드 필드 처리 | 포맷 선택 |
+|---|---|---|
+| TypeScript · JavaScript | 생성된 레코드 코덱의 `write` / `read` | `createWriter` / `createReader` |
+| Python (생성 Python 코덱) | 생성된 레코드 코덱의 `write` / `read` | `create_writer` / `create_reader` |
+| C# | 생성된 타입별 코덱의 `Write` / `Read` | `DpSerializer.CreateWriter` / `CreateReader` |
+| C++ | 생성된 `DpWrite` / `DpRead`가 타입별 필드를 처리 | `DpCreateWriter` / `DpCreateReader` |
+| Rust | 생성된 레코드의 필드별 쓰기·읽기 연산 | `dp_create_writer` / `dp_create_reader` |
+| Go | 생성된 멤버 접근, 필드 ID 분기 및 타입이 정해진 슬라이스를 세 호환 포맷에서 공유 | `PackFormat` / `UnpackFormat` |
+
+포맷 간에 모델과 필드 정의를 공유해도 호출당 할당, 숫자 변환, 버퍼 관리, 동적 호출 비용은 언어와 포맷에 따라 달라진다. 기본 포맷 전용 최적화 경로의 처리량은 동일 포맷 외부 구현 비교와 별도로 측정한다. [호환 코덱 성능표](../BENCHMARK_COMPAT.md)
+
+
 - `json` = 다른 JSON 라이브러리와 호환되는 꼴. 정본 [json.md](../protocol/specs/json.md). 지원 = Rust, Python native, TypeScript, JavaScript
 - enum 멤버의 글 = 멤버 이름에 `enumText` 규칙을 적용한 것. `json` 이 그 글로 읽고 씀
+
+### 포맷별 상태의 범위
+
+공용 필드 표는 IDL 선언을 담는다. 예를 들어 `required`는 필드의 선언이다. 해당 필드가 바이트에 없을 때 어떤 값을 만들거나 오류를 낼지는 reader가 결정한다.
+
+| 상황 | Go에서 확인하는 동작 |
+|---|---|
+| Protobuf 빈 메시지 → 정수 Point | 두 필드 모두 0으로 복원 |
+| Thrift Binary/Compact의 STOP만 있는 Point | 필수 필드 누락 오류. 입력 전 대상 값 보존 |
+| 중첩 Batch → CSV | 평면 레코드 제약으로 거부 |
+| 포맷 A 성공 → A 오류 → 포맷 B 성공 | Point에 대해 여섯 포맷의 36개 순서에서 B의 바이트와 복원값 확인 |
+
+현재 생성 코드는 Protobuf 누락값 초기화와 Thrift 필수 필드 검사를 분리한다. 이전 모델용 범용 Protobuf reader는 초기화 계획을 전용 캐시에 보관한다. 입력 위치, 발견한 필드 목록, Thrift Compact의 직전 필드 ID는 호출 중에만 사용한다. 위 사례들은 `npm run bench:go:compare`의 호환성 테스트에 포함된다.
 
 ### writer 연산
 

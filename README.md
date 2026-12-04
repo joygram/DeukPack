@@ -235,6 +235,10 @@ Windows x64, i7-13700K, one worker. After 100,000 warm-up round trips, each lang
 
 ### Go protocol performance
 
+[Compatibility codec throughput by language (same wire format)](docs/public/BENCHMARK_COMPAT.md) · [Six-language measurements against native dppack and official libraries](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [Compatibility throughput with dppack = 100](docs/public/BENCHMARK_DP_SCORES.md)
+
+Run `npm run bench:go:compare` for the Go codecs and official libraries. The [Go performance table and samples](docs/public/languages/go.md#go-benchmarks) include the 3.2.0 compatibility codecs.
+
 Same two int32 values. Paired metrics are pack / unpack, measured in separate Go benchmarks. Protobuf, Thrift and JSON are comparison implementations. These timings measure the 3.1.1 dppack codec.
 
 | Go implementation | Wire bytes | Round trips/s | ns/op | Allocated B/op | Allocs/op |
@@ -275,28 +279,31 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 | cpp | [Google Benchmark 1.9.1](https://github.com/google/benchmark) | MSVC 195136260 | operator new counter |
 | csharp | [BenchmarkDotNet 0.15.8.0](https://github.com/dotnet/BenchmarkDotNet) | .NET 11.0.0 | MemoryDiagnoser |
 | rust | [criterion 0.5.1](https://github.com/bheisler/criterion.rs) | rustc 1.96.0 (ac68faa20 2026-05-25) | GlobalAlloc counter |
+| go | [Go testing.Benchmark](https://pkg.go.dev/testing#Benchmark) | go1.27.3 | testing.BenchmarkResult.AllocedBytesPerOp |
 
 **1. Speed**: dppack operations per second, pack / unpack. Higher = faster
 
 | dppack, ops/s (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 39.8M / 79.4M | 2.62M / 2.50M | 711K / 556K | 149K / 92K |
-| javascript | 39.1M / 78.5M | 2.79M / 2.50M | 696K / 556K | 146K / 103K |
-| python | 1.01M / 572K | 270K / 141K | 32K / 20K | 11K / 3K |
-| cpp | 32.6M / 60.8M | 17.2M / 10.5M | 3.31M / 556K | 835K / 199K |
-| csharp | 49.7M / 86.4M | 11.6M / 14.0M | 2.44M / 1.52M | 421K / 247K |
-| rust | 35.9M / 116.6M | 16.8M / 6.10M | 5.66M / 696K | 1.07M / 125K |
+| typescript | 42.7M / 79.4M | 2.63M / 2.50M | 698K / 556K | 150K / 94K |
+| javascript | 41.6M / 78.2M | 2.62M / 2.50M | 704K / 588K | 147K / 103K |
+| python | 1.01M / 569K | 272K / 142K | 32K / 20K | 11K / 3K |
+| cpp | 32.3M / 54.3M | 16.4M / 9.61M | 3.17M / 540K | 831K / 208K |
+| csharp | 57.3M / 82.9M | 12.4M / 13.8M | 2.67M / 1.36M | 431K / 233K |
+| rust | 37.0M / 121.8M | 16.2M / 6.37M | 5.70M / 712K | 1.06M / 135K |
+| go | 38.4M / 43.1M | 4.63M / 3.95M | 1.47M / 776K | 181K / 106K |
 
 **2. dppack vs other formats**: ×N = dppack is N times as fast (geometric mean over records). Below ×1 = slower
 
 | dppack speed vs (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×21 / ×14 | ×7.6 / ×4.2 | ×9.8 / ×7.0 | ×37 / ×26 |
-| javascript | ×21 / ×12 | ×6.7 / ×3.0 | ×8.8 / ×5.5 | ×35 / ×25 |
-| python | ×4.0 / ×3.2 | ×2.4 / ×1.9 | ×2.9 / ×1.9 | ×4.8 / ×10.0 |
-| cpp | ×3.6 / ×3.8 | ×2.3 / ×2.1 | ×2.7 / ×2.3 | ×6.4 / ×9.8 |
-| csharp | ×3.3 / ×5.0 | ×2.7 / ×3.1 | ×2.8 / ×3.6 | ×9.1 / ×22 |
-| rust | ×8.0 / ×4.5 | ×5.0 / ×2.6 | ×5.5 / ×3.1 | ×16 / ×17 |
+| typescript | ×22 / ×14 | ×7.9 / ×4.1 | ×9.8 / ×6.7 | ×11 / ×15 |
+| javascript | ×21 / ×12 | ×6.9 / ×2.9 | ×8.9 / ×5.5 | ×9.3 / ×15 |
+| python | ×4.0 / ×3.2 | ×2.4 / ×1.9 | ×2.9 / ×1.9 | ×4.9 / ×10 |
+| cpp | ×3.7 / ×4.0 | ×2.5 / ×2.2 | ×2.8 / ×2.3 | ×6.4 / ×10.0 |
+| csharp | ×3.8 / ×5.4 | ×2.7 / ×3.4 | ×3.2 / ×4.0 | ×9.9 / ×20 |
+| rust | ×8.0 / ×5.0 | ×4.6 / ×2.7 | ×5.5 / ×3.3 | ×12 / ×8.6 |
+| go | ×4.8 / ×4.9 | ×3.8 / ×6.6 | ×3.3 / ×6.7 | ×28 / ×37 |
 
 **3. Encoded size**: bytes per record. Smaller = less network and disk
 
@@ -311,21 +318,23 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 
 | dppack heap bytes per call (pack / unpack) | Point | Flat | Bundles | Tree |
 |---|---:|---:|---:|---:|
-| typescript | 224 / 40 | 257 / 610 | 7K / 6K | 5K / 24K |
-| javascript | 225 / 40 | 272 / 791 | 8K / 6K | 5K / 24K |
+| typescript | 223 / 40 | 259 / 599 | 7K / 6K | 5K / 25K |
+| javascript | 226 / 40 | 269 / 797 | 8K / 6K | 5K / 24K |
 | python | 736 / 1K | 685 / 4K | 1K / 8K | 6K / 104K |
 | cpp | 17 / 0 | 130 / 5 | 596 / 2K | 3K / 13K |
 | csharp | 48 / 72 | 160 / 280 | 624 / 3K | 3K / 21K |
 | rust | 17 / 0 | 130 / 26 | 596 / 2K | 3K / 12K |
+| go | 24 / 8 | 160 / 192 | 1K / 2K | 6K / 12K |
 
 | dppack uses N× less memory than (pack / unpack) | xpb | xtbinary | xtcompact | dpjson |
 |---|---:|---:|---:|---:|
-| typescript | ×16 / ×18 | ×2.8 / ×3.1 | ×4.3 / ×5.2 | ×19 / ×18 |
-| javascript | ×16 / ×17 | ×2.7 / ×3.1 | ×4.1 / ×5.0 | ×17 / ×17 |
+| typescript | ×16 / ×18 | ×2.9 / ×3.1 | ×4.3 / ×5.0 | ×8.8 / ×9.6 |
+| javascript | ×16 / ×17 | ×2.7 / ×3.1 | ×4.1 / ×4.9 | ×8.3 / ×9.1 |
 | python | ×1.0 / ×1.0 | ×1.2 / ×1.0 | ×1.0 / ×1.0 | ×1.7 / ×1.2 |
 | cpp | ×15 / ×46 | ×2.1 / ×2.0 | ×3.5 / ×4.1 | ×12 / ×12 |
 | csharp | ×2.2 / ×2.0 | ×1.5 / ×1.2 | ×1.5 / ×1.5 | ×23 / ×6.6 |
-| rust | ×4.9 / ×5.4 | ×3.7 / ×2.5 | ×2.8 / ×2.2 | ×8.9 / ×6.8 |
+| rust | ×4.9 / ×5.4 | ×3.7 / ×2.5 | ×2.8 / ×2.2 | ×8.0 / ×4.6 |
+| go | ×2.8 / ×2.3 | ×2.3 / ×3.3 | ×1.5 / ×3.3 | ×15 / ×24 |
 <!-- bench:end -->
 
 - Machine, method and every format: [docs/public/BENCHMARK.md](docs/public/BENCHMARK.md)
@@ -440,7 +449,7 @@ npm ci
 npm run verify                     # every gate
 npm run build                      # dist/
 npm run dev:install                # this checkout: build, pack, install globally
-npm run bench -- --idl <file>      # pack / unpack timings per format, all six languages
+npm run bench -- --idl <file>      # pack / unpack timings per format, all seven languages
 npx tsx scripts/compile-gate/serializer-cross.ts   # cross-language data integrity
 npx tsx scripts/compile-gate/serializer-gate.ts <language> [--idl <file>] [--fuzz <seed>]
 ```

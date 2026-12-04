@@ -242,8 +242,13 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       // an implicit scalar or enum with a declared default: left off by a codec that omits defaults, filled on read
       const filled = omittable && field.declaredDefault;
       const tracked = required || implicitZero || filled;
+      const isList = field.node.kind === 'list';
+      if (isList && !tracked) readDeclarations.push(`bool seen${field.id} = false;`);
+      const read = isList
+        ? `DpField.ReadListPart(r, ${codec}, ${current}, seen${field.id})`
+        : `DpField.Read(r, ${codec}, ${current}, ${reusable})`;
       readCases.push(
-        `case ${field.id}: ${member} = DpField.Read(r, ${codec}, ${current}, ${reusable});${tracked ? ` seen${field.id} = true;` : ''} break;`,
+        `case ${field.id}: ${member} = ${read};${(tracked || isList) ? ` seen${field.id} = true;` : ''} break;`,
       );
       // In write order: a reader that predicts the next header (dppack) reads the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.

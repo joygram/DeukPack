@@ -1,6 +1,7 @@
 package comparisonbench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	pb "comparisonbench/pbmodel"
 	th "comparisonbench/thmodel"
 	"github.com/apache/thrift/lib/go/thrift"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -79,6 +81,13 @@ func codecs(shape string) []codec {
 		ctx := context.Background()
 		out = append(out, codec{name, func() ([]byte, error) { return s.Write(ctx, t) }, func(b []byte) (any, error) { v := newT(); return v, r.Read(ctx, v, b) }, func(v any) bool { return reflect.DeepEqual(t, v) }})
 	}
+	for _, f := range []string{"xpb", "xtbinary", "xtcompact", "dpjson", "dpcsv"} {
+		if f == "dpcsv" && shape != "Point" {
+			continue
+		}
+		format := f
+		out = append(out, codec{format, func() ([]byte, error) { return dp.PackFormat(d, format) }, func(b []byte) (any, error) { v := newD(); return v, dp.UnpackFormat(b, v, format) }, func(v any) bool { return reflect.DeepEqual(d, v) }})
+	}
 	return out
 }
 
@@ -125,6 +134,260 @@ func TestComparison(t *testing.T) {
 }
 
 func TestGeneratedWireCompatibility(t *testing.T) {
+	t.Run("unknown protobuf groups preserve following fields", func(t *testing.T) {
+		wire := protowire.AppendTag(nil, 20, protowire.StartGroupType)
+		wire = protowire.AppendTag(wire, 21, protowire.StartGroupType)
+		wire = protowire.AppendVarint(protowire.AppendTag(wire, 1, protowire.VarintType), 9)
+		wire = protowire.AppendTag(wire, 21, protowire.EndGroupType)
+		wire = protowire.AppendTag(wire, 20, protowire.EndGroupType)
+		wire = protowire.AppendVarint(protowire.AppendTag(wire, 2, protowire.VarintType), 7)
+		var official pb.Point
+		if err := proto.Unmarshal(wire, &official); err != nil {
+			t.Fatal(err)
+		}
+		var got dp.Point
+		if err := dp.UnpackFormat(wire, &got, "xpb"); err != nil || got.X != official.X || got.Y != official.Y {
+			t.Fatalf("unknown group: got %+v, want (%d,%d), err %v", got, official.X, official.Y, err)
+		}
+	})
+	t.Run("unknown groups across field numbers and nesting", func(t *testing.T) {
+		for _, id := range []protowire.Number{8, 16, 2048, protowire.MaxValidNumber} {
+			for _, depth := range []int{1, 3, 8} {
+				var group []byte
+				for i := 0; i < depth; i++ {
+					group = protowire.AppendTag(group, id, protowire.StartGroupType)
+				}
+				group = protowire.AppendFixed32(protowire.AppendTag(group, 1, protowire.Fixed32Type), 5)
+				group = protowire.AppendFixed64(protowire.AppendTag(group, 2, protowire.Fixed64Type), 9)
+				group = protowire.AppendString(protowire.AppendTag(group, 3, protowire.BytesType), "ignored")
+				for i := 0; i < depth; i++ {
+					group = protowire.AppendTag(group, id, protowire.EndGroupType)
+				}
+				event := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 42)
+				event = append(event, group...)
+				event = protowire.AppendString(protowire.AppendTag(event, 2, protowire.BytesType), "after")
+				batch := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), event)
+				batch = append(batch, group...)
+				var want pb.Batch
+				var got dp.Batch
+				if err := proto.Unmarshal(batch, &want); err != nil {
+					t.Fatal(err)
+				}
+				if err := dp.UnpackFormat(batch, &got, "xpb"); err != nil || len(got.Events) != 1 || got.Events[0].Name != want.Events[0].Name || got.Events[0].Sequence != want.Events[0].Sequence {
+					t.Fatalf("group %d depth %d: %+v, %v", id, depth, got, err)
+				}
+			}
+		}
+	})
+	t.Run("thrift reordered duplicate and unknown fields", func(t *testing.T) {
+		for _, c := range []struct {
+			format string
+			wire   []byte
+		}{
+			{"xtbinary", []byte{8, 0, 2, 0, 0, 0, 3, 3, 0, 8, 17, 8, 0, 1, 0, 0, 0, 5, 8, 0, 2, 0, 0, 0, 7, 0}},
+			{"xtcompact", []byte{0x25, 6, 0x63, 17, 0x05, 2, 10, 0x15, 14, 0}},
+		} {
+			reader := thrift.NewTDeserializer()
+			if c.format == "xtcompact" {
+				reader.Protocol = thrift.NewTCompactProtocolConf(reader.Transport, nil)
+			}
+			var want th.Point
+			if err := reader.Read(context.Background(), &want, c.wire); err != nil {
+				t.Fatal(err)
+			}
+			var got dp.Point
+			if err := dp.UnpackFormat(c.wire, &got, c.format); err != nil || got.X != want.X || got.Y != want.Y || got.X != 5 || got.Y != 7 {
+				t.Fatalf("%s reordered stream: %+v, %v", c.format, got, err)
+			}
+		}
+	})
+	t.Run("thrift fallback checks field types and required suffix", func(t *testing.T) {
+		for _, tc := range []struct {
+			format string
+			wire   []byte
+		}{
+			{"xtbinary", []byte{8, 0, 1, 0, 0, 0, 5, 3, 0, 9, 1, 0}},
+			{"xtbinary", []byte{8, 0, 1, 0, 0, 0, 5, 3, 0, 2, 1, 0}},
+			{"xtcompact", []byte{0x15, 10, 0x83, 1, 0}},
+			{"xtcompact", []byte{0x15, 10, 0x13, 1, 0}},
+		} {
+			before := dp.Point{X: 17, Y: 23}
+			got := before
+			if err := dp.UnpackFormat(tc.wire, &got, tc.format); err == nil || got != before {
+				t.Fatalf("%s invalid suffix: %+v, %v", tc.format, got, err)
+			}
+		}
+	})
+	t.Run("compact signed samples across collection headers", func(t *testing.T) {
+		s := thrift.NewTSerializer()
+		s.Protocol = thrift.NewTCompactProtocolConf(s.Transport, nil)
+		edges := []int32{-1 << 31, -8193, -65, -64, -1, 0, 63, 64, 8192, 1<<31 - 1}
+		for _, n := range []int{0, 1, 14, 15, 256, 257, 1024} {
+			official := &th.Event{Samples: make([]int32, n)}
+			for i := range official.Samples {
+				official.Samples[i] = edges[i%len(edges)]
+			}
+			wire, err := s.Write(context.Background(), official)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got dp.Event
+			if err := dp.UnpackFormat(wire, &got, "xtcompact"); err != nil || !reflect.DeepEqual(got.Samples, official.Samples) {
+				t.Fatalf("compact samples length %d: %v", n, err)
+			}
+		}
+	})
+	t.Run("thrift record collection boundaries", func(t *testing.T) {
+		for _, format := range []string{"xtbinary", "xtcompact"} {
+			for _, n := range []int{0, 1, 255, 256, 257, 513} {
+				input := dp.Batch{Events: make([]*dp.Event, n)}
+				for i := range input.Events {
+					input.Events[i] = &dp.Event{Sequence: int64(i + 1)}
+				}
+				wire, err := dp.PackFormat(&input, format)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out dp.Batch
+				if err := dp.UnpackFormat(wire, &out, format); err != nil || len(out.Events) != n {
+					t.Fatalf("%s count %d: %v", format, n, err)
+				}
+				for i, event := range out.Events {
+					if event == nil || event.Sequence != int64(i+1) {
+						t.Fatalf("%s count %d element %d", format, n, i)
+					}
+				}
+			}
+		}
+	})
+	t.Run("nested length prefix width boundaries", func(t *testing.T) {
+		for _, size := range []int{127, 128, 16383, 16384} {
+			event := &dp.Event{Name: "edge"}
+			var body []byte
+			for payload := size - 32; payload <= size; payload++ {
+				event.Payload = bytes.Repeat([]byte{0xa5}, payload)
+				var err error
+				body, err = dp.PackFormat(event, "xpb")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(body) == size {
+					break
+				}
+			}
+			if len(body) != size {
+				t.Fatalf("could not construct %d-byte child", size)
+			}
+			batch := &dp.Batch{Source: "root", Events: []*dp.Event{event, event}}
+			wire, err := dp.PackFormat(batch, "xpb")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "root")
+			for range batch.Events {
+				want = protowire.AppendBytes(protowire.AppendTag(want, 2, protowire.BytesType), body)
+			}
+			if !bytes.Equal(wire, want) {
+				t.Fatalf("noncanonical prefix or corrupted sibling at length %d", size)
+			}
+		}
+	})
+	t.Run("mixed repeated field encodings in nested records", func(t *testing.T) {
+		// Event.samples appears unpacked, packed, then unpacked again. A single
+		// logical field must accumulate all four values in encounter order.
+		event := []byte{0x30, 1, 0x32, 2, 2, 3, 0x30, 4}
+		wire := append([]byte{0x12, byte(len(event))}, event...)
+		var got dp.Batch
+		if err := dp.UnpackFormat(wire, &got, "xpb"); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Events) != 1 || !reflect.DeepEqual(got.Events[0].Samples, []int32{1, 2, 3, 4}) {
+			t.Fatalf("wrong nested samples: %+v", got)
+		}
+		out, err := dp.PackFormat(got, "xpb")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var official pb.Batch
+		if err := proto.Unmarshal(out, &official); err != nil || len(official.Events) != 1 ||
+			!reflect.DeepEqual(official.Events[0].Samples, got.Events[0].Samples) {
+			t.Fatalf("official nested decode: %+v, %v", &official, err)
+		}
+	})
+	t.Run("missing fields follow the selected protocol", func(t *testing.T) {
+		for pass := 0; pass < 2; pass++ {
+			got := dp.Point{X: 5, Y: 6}
+			// Protobuf's empty message carries the zero values of both int32 fields.
+			if err := dp.UnpackFormat(nil, &got, "xpb"); err != nil || got != (dp.Point{}) {
+				t.Fatalf("protobuf empty message: %v, %v", got, err)
+			}
+			for _, format := range []string{"xtbinary", "xtcompact"} {
+				got = dp.Point{X: 5, Y: 6}
+				before := got
+				// STOP is a complete empty Thrift struct, missing both required fields.
+				if err := dp.UnpackFormat([]byte{0}, &got, format); err == nil || got != before {
+					t.Fatalf("%s missing required fields: %v, %v", format, got, err)
+				}
+			}
+			if _, err := dp.PackFormat(&dp.Batch{}, "dpcsv"); err == nil {
+				t.Fatal("nested Batch unexpectedly accepted as flat CSV")
+			}
+		}
+	})
+	t.Run("alternating formats after failed reads", func(t *testing.T) {
+		original := dp.Point{X: -17, Y: 300}
+		formats := []string{"dppack", "xpb", "xtbinary", "xtcompact", "dpjson", "dpcsv"}
+		wires := make(map[string][]byte)
+		for _, format := range formats {
+			wire, err := dp.PackFormat(&original, format)
+			if err != nil {
+				t.Fatal(format, err)
+			}
+			wires[format] = append([]byte(nil), wire...)
+		}
+		// Exercise all ordered pairs, including switching formats after a failed read.
+		for _, first := range formats {
+			for _, second := range formats {
+				got := dp.Point{X: 91, Y: -32}
+				if err := dp.UnpackFormat(wires[first], &got, first); err != nil || got != original {
+					t.Fatalf("%s initial read: %v, %v", first, got, err)
+				}
+				if err := dp.UnpackFormat([]byte{0x80}, &got, first); err == nil || got != original {
+					t.Fatalf("%s failed read modified destination or succeeded: %v, %v", first, got, err)
+				}
+				wire, err := dp.PackFormat(&got, second)
+				if err != nil || !bytes.Equal(wire, wires[second]) {
+					t.Fatalf("%s -> %s wire changed: %x, %v", first, second, wire, err)
+				}
+				got = dp.Point{}
+				if err := dp.UnpackFormat(wire, &got, second); err != nil || got != original {
+					t.Fatalf("%s -> %s final read: %v, %v", first, second, got, err)
+				}
+			}
+		}
+	})
+	t.Run("protobuf integer boundaries and malformed input", func(t *testing.T) {
+		want := dp.Point{X: -2147483648, Y: 2147483647}
+		wire, err := dp.PackFormat(&want, "xpb")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reference pb.Point
+		if err := proto.Unmarshal(wire, &reference); err != nil || reference.X != want.X || reference.Y != want.Y {
+			t.Fatalf("official decode: %v, %v", &reference, err)
+		}
+		// Unknown varint field followed by a duplicate X; the last X wins.
+		wire = append(wire, 0x78, 0x01, 0x08, 0x09)
+		var got dp.Point
+		if err := dp.UnpackFormat(wire, &got, "xpb"); err != nil || got.X != 9 || got.Y != want.Y {
+			t.Fatalf("unknown/duplicate fields: %v, %v", got, err)
+		}
+		before := got
+		if err := dp.UnpackFormat(append(wire, 0x10, 0x80), &got, "xpb"); err == nil || got != before {
+			t.Fatalf("truncated varint: %v, %v", got, err)
+		}
+	})
+
 	for _, shape := range []string{"Point", "Event", "Batch"} {
 		d, newD, p, thriftValue, newThrift := models(shape)
 		t.Run(shape+"/protobuf", func(t *testing.T) {

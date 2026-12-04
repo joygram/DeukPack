@@ -360,9 +360,11 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       const slot = `held['${context.memberName}']`;
       const mark = `marked.add('${context.memberName}')`;
       readCases.push(`case ${field.id}:`);
-      readCases.push(`${INDENT}${slot} = dp_read(r, ${codec})`);
+      const isList = field.node.kind === 'list';
+      const take = isList ? `dp_read_list_part(r, ${codec}, ${slot} if ${seen} else None)` : `dp_read(r, ${codec})`;
+      readCases.push(`${INDENT}${slot} = ${take}`);
       readCases.push(`${INDENT}${mark}`);
-      if (tracked) {
+      if (tracked || isList) {
         readCases.push(`${INDENT}${seen} = True`);
         seenDeclarations.push(`${seen} = False`);
       }

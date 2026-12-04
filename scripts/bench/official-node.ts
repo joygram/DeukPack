@@ -96,12 +96,14 @@ function rate(x: number): string { return x >= 1e6 ? `${(x / 1e6).toFixed(2)}M` 
 async function main(): Promise<void> {
   const msAt = process.argv.indexOf('--ms');
   const budgetMs = msAt > 0 ? Number(process.argv[msAt + 1]) : 250;
-  const stage = path.join(ROOT, 'test-output', 'bench', 'serializer-deuk', 'javascript', 'src');
-  if (!fs.existsSync(path.join(stage, 'serializer.codec.js'))) throw new Error('no bench stage: run npm run bench -- --lang javascript first');
+  const typescript = process.argv.includes('--typescript');
+  const ext = typescript ? 'ts' : 'js';
+  const stage = path.join(ROOT, 'test-output', 'bench', 'serializer-deuk', typescript ? 'typescript' : 'javascript', 'src');
+  if (!fs.existsSync(path.join(stage, `sercat.codec.${ext}`))) throw new Error('no bench stage: run npm run bench -- --lang javascript first');
   const load = (file: string): Promise<any> => import(pathToFileURL(path.join(stage, file)).href);
-  const runtime = await load('dp_serializer.js');
-  const codecs = await load('serializer.codec.js');
-  const classes = await load('serializer.js');
+  const runtime = await load(`dp_serializer.${ext}`);
+  const codecs = await load(`sercat.codec.${ext}`);
+  const classes = await load(`sercat.${ext}`);
 
   const plans = bindSchema(loadSchema(path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')));
   const generated = thriftGenerated();
@@ -191,7 +193,7 @@ async function main(): Promise<void> {
     console.log(`| ${name} | ${cells.join(' | ')} |`);
   }
   if (notes.length > 0) console.log(`\nbyte counts that differ from ours:\n${notes.map((n) => `- ${n}`).join('\n')}`);
-  fs.writeFileSync(path.join(OFFICIAL, 'official-node.json'), JSON.stringify({ rows, notes }, null, 2));
+  fs.writeFileSync(path.join(OFFICIAL, typescript ? 'official-typescript.json' : 'official-node.json'), JSON.stringify({ rows, notes }, null, 2));
 }
 
 main().catch((error) => { console.error(error); process.exit(1); });

@@ -220,11 +220,14 @@ export function projectTypescriptCodec(schema: CanonicalObjectSchema): Typescrip
 
       // Presence is decided by whether the field was on the wire, not by what the member happens to hold.
       const tracked = field.cardinality !== 'optional';
-      readCases.push(`case ${field.id}: ${member} = dpRead(r, ${codec});${tracked ? ` seen${field.id} = true;` : ''} break;`);
+      const isList = field.node.kind === 'list';
+      const trackRead = tracked || isList;
+      const take = isList ? `dpReadListPart(r, ${codec}, seen${field.id} ? ${member} : undefined)` : `dpRead(r, ${codec})`;
+      readCases.push(`case ${field.id}: ${member} = ${take};${trackRead ? ` seen${field.id} = true;` : ''} break;`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
-      orderedReads.push(`if (r.nextIs(${codec}.wire, ${field.id})) { ${member} = ${codec}.take(r);${tracked ? ` seen${field.id} = true;` : ''} }`);
-      if (tracked) seenDeclarations.push(`let seen${field.id} = false;`);
+      orderedReads.push(`if (r.nextIs(${codec}.wire, ${field.id})) { ${member} = ${codec}.take(r);${trackRead ? ` seen${field.id} = true;` : ''} }`);
+      if (trackRead) seenDeclarations.push(`let seen${field.id} = false;`);
 
       const isCollection = field.node.kind === 'list' || field.node.kind === 'set' || field.node.kind === 'map';
       const required = field.cardinality === 'required';

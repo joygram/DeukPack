@@ -1,5 +1,7 @@
 # 공식 라이브러리 대비
 
+[언어별 호환 코덱과 공식 구현의 동일 포맷 성능 비교](BENCHMARK_COMPAT.md)
+
 - 대상 = 공식 컴파일러가 낸 코드 (protoc, Apache Thrift compiler)
 - 값 = 같은 레코드. 공식 객체는 우리 코덱이 그 포맷으로 쓴 바이트를 읽어 만듦
 - 배수 = dppack 초당 호출 ÷ 공식 초당 호출. 1 초과 = dppack 이 빠름

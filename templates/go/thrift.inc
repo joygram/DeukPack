@@ -31,36 +31,32 @@ func (w *thriftOut) length(n int) {
 }
 func (w *thriftOut) record(v reflect.Value, d int) {
 	fmtDepth(d)
-	last := 0
-	for _, f := range fmtSchema(v).fields {
-		if !fmtPresent(v, f) {
-			continue
+	writer := compatWriter{thriftOut: *w, depth: d}
+	writer.recordFields(v)
+	w.b = append(writer.b, 0)
+}
+func (w *thriftOut) fieldHeader(id int, t byte, truth bool, last *int) bool {
+	if w.compact {
+		c := thCT(t)
+		if t == 2 && !truth {
+			c = 2
 		}
-		x := fmtDeref(v.Field(f.index))
-		t := thType[wire(f.tag)]
-		if w.compact {
-			c := thCT(t)
-			if t == 2 && !x.Bool() {
-				c = 2
-			}
-			delta := f.id - last
-			if delta > 0 && delta <= 15 {
-				w.b = append(w.b, byte(delta<<4)|c)
-			} else {
-				w.b = append(w.b, c)
-				w.b = binary.AppendUvarint(w.b, zz(int64(f.id)))
-			}
-			last = f.id
-			if t == 2 {
-				continue
-			}
+		delta := id - *last
+		if delta > 0 && delta <= 15 {
+			w.b = append(w.b, byte(delta<<4)|c)
 		} else {
-			w.b = append(w.b, t)
-			w.b = binary.BigEndian.AppendUint16(w.b, uint16(f.id))
+			w.b = append(w.b, c)
+			w.b = binary.AppendUvarint(w.b, zz(int64(id)))
 		}
-		w.value(x, f.tag, d+1)
+		*last = id
+		if t == 2 {
+			return false
+		}
+	} else {
+		w.b = append(w.b, t)
+		w.b = binary.BigEndian.AppendUint16(w.b, uint16(id))
 	}
-	w.b = append(w.b, 0)
+	return true
 }
 func (w *thriftOut) value(v reflect.Value, tag string, d int) {
 	fmtDepth(d)
@@ -69,13 +65,7 @@ func (w *thriftOut) value(v reflect.Value, tag string, d int) {
 	fmtEnum(v)
 	switch kind {
 	case 2:
-		n := byte(0)
-		if v.Bool() {
-			n = 1
-		} else if w.compact {
-			n = 2
-		}
-		w.b = append(w.b, n)
+		w.boolValue(v.Bool())
 	case 3, 4, 5, 6, 7, 8, 9, 10:
 		var bits uint64
 		if v.Kind() >= reflect.Uint && v.Kind() <= reflect.Uint64 {
@@ -83,35 +73,9 @@ func (w *thriftOut) value(v reflect.Value, tag string, d int) {
 		} else {
 			bits = uint64(v.Int())
 		}
-		switch thType[kind] {
-		case 3:
-			w.b = append(w.b, byte(bits))
-		case 6:
-			if w.compact {
-				w.b = binary.AppendUvarint(w.b, zz(int64(int16(bits))))
-			} else {
-				w.b = binary.BigEndian.AppendUint16(w.b, uint16(bits))
-			}
-		case 8:
-			if w.compact {
-				w.b = binary.AppendUvarint(w.b, zz(int64(int32(bits))))
-			} else {
-				w.b = binary.BigEndian.AppendUint32(w.b, uint32(bits))
-			}
-		case 10:
-			if w.compact {
-				w.b = binary.AppendUvarint(w.b, zz(int64(bits)))
-			} else {
-				w.b = binary.BigEndian.AppendUint64(w.b, bits)
-			}
-		}
+		w.integerBits(thType[kind], bits)
 	case 11, 12:
-		bits := math.Float64bits(v.Float())
-		if w.compact {
-			w.b = binary.LittleEndian.AppendUint64(w.b, bits)
-		} else {
-			w.b = binary.BigEndian.AppendUint64(w.b, bits)
-		}
+		w.doubleValue(v.Float())
 	case 13, 14:
 		fmtBytes(v.Len())
 		w.length(v.Len())
@@ -129,15 +93,7 @@ func (w *thriftOut) value(v reflect.Value, tag string, d int) {
 		n := v.Len()
 		fmtLimit(n)
 		t := thType[wire(tag[1:])]
-		if w.compact {
-			w.b = append(w.b, byte(min(n, 15)<<4)|thCT(t))
-			if n >= 15 {
-				w.length(n)
-			}
-		} else {
-			w.b = append(w.b, t)
-			w.length(n)
-		}
+		w.sequenceHeader(t, n)
 		for i := 0; i < n; i++ {
 			w.value(v.Index(i), tag[1:], d+1)
 		}
@@ -145,15 +101,7 @@ func (w *thriftOut) value(v reflect.Value, tag string, d int) {
 		n := v.Len()
 		fmtLimit(n)
 		k, t := thType[wire(tag[1:])], thType[wire(tag[2:])]
-		if w.compact {
-			w.length(n)
-			if n > 0 {
-				w.b = append(w.b, thCT(k)<<4|thCT(t))
-			}
-		} else {
-			w.b = append(w.b, k, t)
-			w.length(n)
-		}
+		w.mapHeader(k, t, n)
 		it := v.MapRange()
 		for it.Next() {
 			w.value(it.Key(), tag[1:2], d+1)
@@ -181,7 +129,15 @@ func (r *thriftIn) length(limit int) int {
 }
 func (r *thriftIn) record(v reflect.Value, d int) {
 	fmtDepth(d)
-	var spec *recordSpec
+	if v.IsValid() {
+		if typed := binaryRecordAt(v); typed != nil {
+			reader := compatReader{thriftIn: *r, depth: d}
+			typed.dpDecodeFields(&reader, false)
+			r.input = reader.input
+			return
+		}
+	}
+	var spec *compatRecordSpec
 	seen := map[int]bool{}
 	if v.IsValid() {
 		fmtRecord(v)
@@ -189,39 +145,17 @@ func (r *thriftIn) record(v reflect.Value, d int) {
 	}
 	last := 0
 	for {
-		h := r.input.byte()
-		if h == 0 {
+		id, t, flag, more := r.fieldHeader(&last)
+		if !more {
 			break
-		}
-		var t, flag byte
-		var id int
-		if r.compact {
-			code := h & 15
-			t = thTT(code)
-			delta := int(h >> 4)
-			if delta != 0 {
-				id = last + delta
-			} else {
-				id = int(unzz(r.input.uvar()))
-			}
-			if id < -32768 || id > 32767 {
-				fmtFail("invalid thrift field ID")
-			}
-			last = id
-			if t == 2 {
-				flag = code
-			}
-		} else {
-			t = h
-			id = int(int16(binary.BigEndian.Uint16(r.input.take(2))))
 		}
 		var x reflect.Value
 		tag := ""
 		if spec != nil {
-			if i, ok := spec.byID[uint64(id)]; ok {
-				x = v.Field(i)
-				tag = spec.fields[i].tag
-				seen[i] = true
+			if f, field, ok := spec.fieldForID(v, uint64(id)); ok {
+				x = field
+				tag = f.tag
+				seen[f.index] = true
 			}
 		}
 		r.value(x, tag, t, flag, d+1)
@@ -243,32 +177,12 @@ func (r *thriftIn) value(v reflect.Value, tag string, t, flag byte, d int) {
 	}
 	switch t {
 	case 2:
-		n := flag
-		if n == 0 {
-			n = r.input.byte()
-		}
-		if (r.compact && (n != 1 && n != 2)) || (!r.compact && n > 1) {
-			fmtFail("invalid bool")
-		}
+		truth := r.boolValue(flag)
 		if known {
-			v.SetBool(n == 1)
+			v.SetBool(truth)
 		}
 	case 3, 6, 8, 10:
-		var n int64
-		if t == 3 {
-			n = int64(int8(r.input.byte()))
-		} else if r.compact {
-			n = unzz(r.input.uvar())
-		} else {
-			switch t {
-			case 6:
-				n = int64(int16(binary.BigEndian.Uint16(r.input.take(2))))
-			case 8:
-				n = int64(int32(binary.BigEndian.Uint32(r.input.take(4))))
-			case 10:
-				n = int64(binary.BigEndian.Uint64(r.input.take(8)))
-			}
-		}
+		n := r.integerBits(t)
 		if known {
 			if v.Kind() >= reflect.Uint && v.Kind() <= reflect.Uint64 {
 				v.SetUint(uint64(n))
@@ -278,13 +192,9 @@ func (r *thriftIn) value(v reflect.Value, tag string, t, flag byte, d int) {
 			}
 		}
 	case 4:
-		b := r.input.take(8)
+		value := r.doubleValue()
 		if known {
-			bits := binary.BigEndian.Uint64(b)
-			if r.compact {
-				bits = binary.LittleEndian.Uint64(b)
-			}
-			v.SetFloat(math.Float64frombits(bits))
+			v.SetFloat(value)
 		}
 	case 11:
 		b := r.input.take(r.length(10 * 1024 * 1024))
@@ -301,22 +211,7 @@ func (r *thriftIn) value(v reflect.Value, tag string, t, flag byte, d int) {
 	case 12:
 		r.record(v, d)
 	case 14, 15:
-		var elem byte
-		var n int
-		if r.compact {
-			h := r.input.byte()
-			elem = thTT(h & 15)
-			n = int(h >> 4)
-			if n == 15 {
-				n = r.length(1000000)
-			}
-		} else {
-			elem = r.input.byte()
-			n = r.length(1000000)
-		}
-		if n > len(r.input.b) {
-			fmtFail("truncated collection")
-		}
+		elem, n := r.sequenceHeader()
 		var et string
 		if known {
 			et = tag[1:]
@@ -336,21 +231,7 @@ func (r *thriftIn) value(v reflect.Value, tag string, t, flag byte, d int) {
 			}
 		}
 	case 13:
-		var k, elem byte
-		var n int
-		if r.compact {
-			n = r.length(1000000)
-			if n > 0 {
-				h := r.input.byte()
-				k, elem = thTT(h>>4), thTT(h&15)
-			}
-		} else {
-			k, elem = r.input.byte(), r.input.byte()
-			n = r.length(1000000)
-		}
-		if n > len(r.input.b)/2 {
-			fmtFail("truncated map")
-		}
+		k, elem, n := r.mapHeader()
 		var kt, et string
 		if known {
 			kt, et = tag[1:2], tag[2:]
@@ -374,4 +255,175 @@ func (r *thriftIn) value(v reflect.Value, tag string, t, flag byte, d int) {
 	default:
 		fmtFail("invalid thrift wire type")
 	}
+}
+
+func (w *thriftOut) integerBits(t byte, bits uint64) {
+	switch t {
+	case 3:
+		w.b = append(w.b, byte(bits))
+	case 6:
+		if w.compact {
+			w.b = binary.AppendUvarint(w.b, zz(int64(int16(bits))))
+		} else {
+			w.b = binary.BigEndian.AppendUint16(w.b, uint16(bits))
+		}
+	case 8:
+		if w.compact {
+			w.b = binary.AppendUvarint(w.b, zz(int64(int32(bits))))
+		} else {
+			w.b = binary.BigEndian.AppendUint32(w.b, uint32(bits))
+		}
+	case 10:
+		if w.compact {
+			w.b = binary.AppendUvarint(w.b, zz(int64(bits)))
+		} else {
+			w.b = binary.BigEndian.AppendUint64(w.b, bits)
+		}
+	}
+}
+
+func (r *thriftIn) integerBits(t byte) int64 {
+	var n int64
+	if t == 3 {
+		n = int64(int8(r.input.byte()))
+	} else if r.compact {
+		n = unzz(r.input.uvar())
+	} else {
+		switch t {
+		case 6:
+			n = int64(int16(binary.BigEndian.Uint16(r.input.take(2))))
+		case 8:
+			n = int64(int32(binary.BigEndian.Uint32(r.input.take(4))))
+		case 10:
+			n = int64(binary.BigEndian.Uint64(r.input.take(8)))
+		}
+	}
+	return n
+}
+
+func (r *thriftIn) sequenceHeader() (byte, int) {
+	var elem byte
+	var n int
+	if r.compact {
+		h := r.input.byte()
+		elem = thTT(h & 15)
+		n = int(h >> 4)
+		if n == 15 {
+			n = r.length(1000000)
+		}
+	} else {
+		elem = r.input.byte()
+		n = r.length(1000000)
+	}
+	if n > len(r.input.b) {
+		fmtFail("truncated collection")
+	}
+	return elem, n
+}
+
+func (w *thriftOut) sequenceHeader(t byte, n int) {
+	if w.compact {
+		w.b = append(w.b, byte(min(n, 15)<<4)|thCT(t))
+		if n >= 15 {
+			w.length(n)
+		}
+	} else {
+		w.b = append(w.b, t)
+		w.length(n)
+	}
+}
+
+func (r *thriftIn) fieldHeader(last *int) (int, byte, byte, bool) {
+	h := r.input.byte()
+	if h == 0 {
+		return 0, 0, 0, false
+	}
+	var t, flag byte
+	var id int
+	if r.compact {
+		code := h & 15
+		t = thTT(code)
+		delta := int(h >> 4)
+		if delta != 0 {
+			id = *last + delta
+		} else {
+			id = int(unzz(r.input.uvar()))
+		}
+		if id < -32768 || id > 32767 {
+			fmtFail("invalid thrift field ID")
+		}
+		*last = id
+		if t == 2 {
+			flag = code
+		}
+	} else {
+		t = h
+		id = int(int16(binary.BigEndian.Uint16(r.input.take(2))))
+	}
+	return id, t, flag, true
+}
+
+func (w *thriftOut) mapHeader(k, t byte, n int) {
+	if w.compact {
+		w.length(n)
+		if n > 0 {
+			w.b = append(w.b, thCT(k)<<4|thCT(t))
+		}
+	} else {
+		w.b = append(w.b, k, t)
+		w.length(n)
+	}
+}
+func (r *thriftIn) mapHeader() (byte, byte, int) {
+	var k, elem byte
+	var n int
+	if r.compact {
+		n = r.length(1000000)
+		if n > 0 {
+			h := r.input.byte()
+			k, elem = thTT(h>>4), thTT(h&15)
+		}
+	} else {
+		k, elem = r.input.byte(), r.input.byte()
+		n = r.length(1000000)
+	}
+	if n > len(r.input.b)/2 {
+		fmtFail("truncated map")
+	}
+	return k, elem, n
+}
+
+func (w *thriftOut) boolValue(value bool) {
+	n := byte(0)
+	if value {
+		n = 1
+	} else if w.compact {
+		n = 2
+	}
+	w.b = append(w.b, n)
+}
+func (r *thriftIn) boolValue(flag byte) bool {
+	n := flag
+	if n == 0 {
+		n = r.input.byte()
+	}
+	if (r.compact && (n != 1 && n != 2)) || (!r.compact && n > 1) {
+		fmtFail("invalid bool")
+	}
+	return n == 1
+}
+func (w *thriftOut) doubleValue(value float64) {
+	bits := math.Float64bits(value)
+	if w.compact {
+		w.b = binary.LittleEndian.AppendUint64(w.b, bits)
+	} else {
+		w.b = binary.BigEndian.AppendUint64(w.b, bits)
+	}
+}
+func (r *thriftIn) doubleValue() float64 {
+	b := r.input.take(8)
+	if r.compact {
+		return math.Float64frombits(binary.LittleEndian.Uint64(b))
+	}
+	return math.Float64frombits(binary.BigEndian.Uint64(b))
 }

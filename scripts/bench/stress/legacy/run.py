@@ -21,6 +21,12 @@ def summarize(rows):
             if len(result) != 30:
                 raise ValueError(f"{shape}/{codec}: expected 30 samples")
             return result
+        for codec, peer in (("xpb", "protobuf"), ("xtbinary", "Thrift-binary"), ("xtcompact", "Thrift-compact"), ("dpjson", "JSON")):
+            for column, op in ((6, "pack"), (7, "unpack")):
+                ratios = [p / c for p, c in zip(sample(peer, column), sample(codec, column))]
+                print(f"{shape} {codec} {op}: {statistics.median(sample(codec, column)):.0f} ns/op, {statistics.median(ratios):.2f}x official throughput")
+        if shape == "Point":
+            print(f"Point dpcsv: pack {statistics.median(sample('dpcsv', 6)):.0f}, unpack {statistics.median(sample('dpcsv', 7)):.0f} ns/op")
         for peer in ("protobuf", "Thrift-binary", "Thrift-compact", "JSON"):
             for column, op in [(6, "pack"), (7, "unpack")]:
                 ratios = [p / d for p,d in zip(sample(peer,column),sample("dppack",column))]

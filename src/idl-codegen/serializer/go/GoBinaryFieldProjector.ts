@@ -1,0 +1,77 @@
+import type { CanonicalObjectSchema, CanonicalType } from '../../contracts/CanonicalObjectSchema';
+import { goThriftField } from './GoThriftFieldProjector';
+import { goProtobufField } from './GoProtobufFieldProjector';
+import { toPascalCase } from '../../lang/NamingConvention';
+import { scopedTypeName } from '../../lang/TypeNameScope';
+
+// The three binary compatibility formats share one projection of the model.
+// Writers supply field framing; readers supply the field ID from the input.
+export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: CanonicalType) => [string, string]): string {
+  return schema.records.map(record => {
+    const name = scopedTypeName(record.qualifiedName);
+    const descriptors: string[] = [];
+    const writes: string[] = [];
+    const thriftMethods: string[] = [];
+    const orderedReads: string[] = [];
+    const reads: string[] = [];
+    const protobufWrites: string[] = [];
+    const protobufReads: string[] = [];
+    const clearDefaults: string[] = [];
+    const required: string[] = [];
+    const children: string[] = [];
+    let keepDefaults = false;
+    record.fields.forEach((field, index) => {
+      const spec = `dpFields${name}[${index}]`;
+      const member = `v.${toPascalCase(field.schemaName)}`;
+      const [, tag] = project(field.type);
+      const kind = tag.charCodeAt(0) - 65;
+      descriptors.push(`{index:${index}, id:${field.id}, tag:${JSON.stringify(tag)}, card:${JSON.stringify(field.cardinality)}, ` +
+        `jsonName:${JSON.stringify(field.schemaName)}, ` +
+        `hasDefault:${field.default.kind === 'value'}, pbUnpacked:${Boolean(field.unpacked)}},`);
+      const id = field.id < 0 ? `^uint64(${-field.id - 1})` : String(field.id);
+      const [pbWrite, pbRead] = goProtobufField(field, project);
+      const [thriftWrite, thriftRead] = goThriftField(field, project);
+      protobufWrites.push(`{ ${pbWrite} }`);
+      writes.push(thriftWrite);
+      protobufReads.push(`case ${id}: ${pbRead}`);
+      const retain = field.default.kind === 'value' && field.cardinality !== 'required' &&
+        (field.cardinality === 'optional' || kind < 16);
+      keepDefaults ||= retain;
+      if (!retain && (field.default.kind === 'value' || field.type.kind === 'enum')) {
+        clearDefaults.push(`${member} = zero.${toPascalCase(field.schemaName)}`);
+      }
+      const needed = field.cardinality === 'required';
+      if (needed) required.push(`if orderedUntil <= ${index} && !seen[${index}] { fmtFail("missing required field " + ${spec}.jsonName) }`);
+      if (needed && field.type.kind === 'record') {
+        children.push(`if ${member} == nil { ${member} = new(${scopedTypeName(field.type.typeName)}); child := compatReader{proto:true,depth:r.depth+1}; ${member}.dpDecodeFields(&child,false) }`);
+      }
+      const method = `dpReadThriftField${index}`;
+      thriftMethods.push(`func (v *${name}) ${method}(r *compatReader) { ${thriftRead} }`);
+      const decode = `v.${method}(r)${needed ? `; seen[${index}] = true` : ''}`;
+      orderedReads.push(`if r.matchThriftField(${field.id},thType[${kind}],&last) { v.${method}(r) }${needed ? ` else { orderedUntil=${index}; goto thriftFallback }` : ''}`);
+      reads.push(`case ${id}: if r.typ!=thType[${kind}] {fmtFail("thrift wire type mismatch")}; ${decode}`);
+    });
+    return [
+      `var dpFields${name} = []compatFieldSpec{`, ...descriptors, '}',
+      `func (*${name}) dpWireFields() []compatFieldSpec { return dpFields${name} }`,
+      `func (v *${name}) dpWriteBinary(w *compatWriter) {`, 'if w.proto {', ...protobufWrites, 'return }', ...writes, '}',
+      `func (v *${name}) dpDecodeFields(r *compatReader, merge bool) {`,
+      'fmtDepth(r.depth)',
+      `if !merge { var zero ${name}; *v = zero; if !r.proto { v.dpDefaults() }`,
+      ...(keepDefaults ? ['if r.proto { v.dpDefaults()', ...clearDefaults, '}'] : []), '}',
+      'if r.proto { for len(r.input.b)>0 { id,typ:=pbKey(&r.input); r.typ=typ; switch id {',
+      ...protobufReads, 'default: pbSkip(&r.input,id,typ,r.depth) } }', ...children, 'return }',
+      ...(required.length ? [`orderedUntil := ${record.fields.length}`] : []),
+      'last := 0', ...orderedReads,
+      'if len(r.input.b)>0 && r.input.b[0]==0 { r.input.b=r.input.b[1:]; return }',
+      ...(required.length ? ['thriftFallback:', `var seen [${record.fields.length}]bool`] : []),
+      'for { id, more := r.nextField(&last); if !more { break }; switch id {',
+      ...reads, 'default: r.skipField(id)', '} }',
+      ...(required.length ? ['if !r.proto {', ...required, '}'] : []),
+      '}',
+      ...thriftMethods,
+      `func (v *${name}) dpDecodeWhole(r *compatReader) { var next ${name}; next.dpDecodeFields(r,false)`,
+      'if len(r.input.b)!=0 { fmtFail("trailing bytes") }; *v=next', '}',
+    ].join('\n');
+  }).join('\n');
+}

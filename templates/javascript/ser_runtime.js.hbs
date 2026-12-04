@@ -113,6 +113,30 @@ export class DpOutput {
     this.view = new DataView(next.buffer);
   }
 
+  openPbLength() {
+    const slot = this.len;
+    this.byte(0);
+    return slot;
+  }
+
+  closePbLength(slot) {
+    const length = this.len - slot - 1;
+    if (length < 128) {
+      this.buf[slot] = length;
+      return;
+    }
+    const extra = Math.floor((31 - Math.clz32(length)) / 7);
+    this.room(extra);
+    this.buf.copyWithin(slot + 1 + extra, slot + 1, this.len);
+    this.len += extra;
+    let rest = length;
+    while (rest >= 128) {
+      this.buf[slot++] = (rest & 127) | 128;
+      rest >>>= 7;
+    }
+    this.buf[slot] = rest;
+  }
+
   byte(value) {
     this.room(1);
     this.buf[this.len++] = value & 255;
@@ -143,6 +167,19 @@ export class DpOutput {
       }
     }
     this.len += UTF8_ENCODER.encodeInto(value, this.buf.subarray(this.len)).written;
+  }
+
+  lengthPrefixedText(value, fixed) {
+    if (fixed) {
+      const slot = this.len;
+      this.u32(0, false);
+      this.text(value);
+      this.view.setUint32(slot, this.len - slot - 4, false);
+    } else {
+      const slot = this.openPbLength();
+      this.text(value);
+      this.closePbLength(slot);
+    }
   }
 
   u16(value, little) {
@@ -368,6 +405,17 @@ export class DpInput {
       }
     }
     return fail('varint exceeds 5 bytes');
+  }
+
+  // Protobuf accepts sign-extended int32 values encoded in up to ten bytes.
+  protobufLow32() {
+    let result = 0;
+    for (let i = 0; i < 10; i++) {
+      const b = this.byte();
+      if (i < 5) result |= (b & 127) << (7 * i);
+      if (b < 128) return result >>> 0;
+    }
+    return fail('varint exceeds 10 bytes');
   }
 
   varint64() {
@@ -838,7 +886,7 @@ export class XtBinaryWriter {
   }
 
   string(value) {
-    this.binary(UTF8_ENCODER.encode(value));
+    this.out.lengthPrefixedText(value, true);
   }
 
   binary(value) {
@@ -1221,7 +1269,7 @@ export class XtCompactWriter {
   }
 
   string(value) {
-    this.binary(UTF8_ENCODER.encode(value));
+    this.out.lengthPrefixedText(value, false);
   }
 
   binary(value) {
@@ -2519,8 +2567,8 @@ export class DpXpbWriter {
         this.tag(frame.id, wire);
     }
     else if (frame.stage === 0) {
-      frame.saved = this.cur;
-      this.cur = new DpOutput();
+      this.tag(frame.id, PB_LEN);
+      frame.slot = this.cur.openPbLength();
       this.tag(1, wire);
     }
     else {
@@ -2536,11 +2584,7 @@ export class DpXpbWriter {
       frame.stage = 2;
       return;
     }
-    const payload = this.cur.toBytes();
-    this.cur = frame.saved;
-    this.tag(frame.id, PB_LEN);
-    this.cur.varint(payload.length);
-    this.cur.bytes(payload);
+    this.cur.closePbLength(frame.slot);
     frame.stage = 0;
   }
 
@@ -2552,26 +2596,22 @@ export class DpXpbWriter {
 
   structBegin(_fields) {
     if (this.frames.length === 0) {
-      this.frames.push({ kind: PB_STRUCT, id: 0, packed: false, count: 0, stage: 0, saved: undefined });
+      this.frames.push({ kind: PB_STRUCT, id: 0, packed: false, count: 0, stage: 0, slot: -1 });
     }
     else {
       this.begin(PB_LEN);
-      this.frames.push({ kind: PB_STRUCT, id: 0, packed: false, count: 0, stage: 0, saved: this.cur });
-      this.cur = new DpOutput();
+      this.frames.push({ kind: PB_STRUCT, id: 0, packed: false, count: 0, stage: 0, slot: this.cur.openPbLength() });
     }
     checkDepth(this.frames.length);
   }
 
   structEnd() {
     const frame = this.frames.pop();
-    if (!frame.saved) {
+    if (frame.slot < 0) {
       this.sink.flush();
       return;
     }
-    const payload = this.cur.toBytes();
-    this.cur = frame.saved;
-    this.cur.varint(payload.length);
-    this.cur.bytes(payload);
+    this.cur.closePbLength(frame.slot);
     this.end();
   }
 
@@ -2591,7 +2631,21 @@ export class DpXpbWriter {
 
   signed(value) {
     this.begin(PB_VARINT);
-    this.cur.varint64(BigInt(value));
+    if (value !== (value | 0)) {
+      this.cur.varint64(BigInt(value));
+    } else if (value >= 0) {
+      this.cur.varint(value);
+    } else {
+      // Negative int32 uses a sign-extended, ten-byte protobuf varint.
+      let bits = value >>> 0;
+      for (let i = 0; i < 4; i++) {
+        this.cur.byte((bits & 127) | 128);
+        bits >>>= 7;
+      }
+      this.cur.byte(bits | 240);
+      for (let i = 0; i < 4; i++) this.cur.byte(255);
+      this.cur.byte(1);
+    }
     this.end();
   }
 
@@ -2650,7 +2704,9 @@ export class DpXpbWriter {
   }
 
   string(value) {
-    this.binary(UTF8_ENCODER.encode(value));
+    this.begin(PB_LEN);
+    this.cur.lengthPrefixedText(value, false);
+    this.end();
   }
 
   binary(value) {
@@ -2669,23 +2725,19 @@ export class DpXpbWriter {
     this.parentIsStruct();
     const packed = !this.unpackedNext && pbWire(elementType) !== PB_LEN;
     this.unpackedNext = false;
-    const frame = { kind: PB_LIST, id: this.pendingId, packed, count, stage: 0, saved: undefined };
+    const frame = { kind: PB_LIST, id: this.pendingId, packed, count, stage: 0, slot: -1 };
     if (packed && count > 0) {
-      frame.saved = this.cur;
-      this.cur = new DpOutput();
+      this.tag(frame.id, PB_LEN);
+      frame.slot = this.cur.openPbLength();
     }
     this.frames.push(frame);
   }
 
   listEnd() {
     const frame = this.frames.pop();
-    if (!frame.saved)
+    if (frame.slot < 0)
       return;
-    const payload = this.cur.toBytes();
-    this.cur = frame.saved;
-    this.tag(frame.id, PB_LEN);
-    this.cur.varint(payload.length);
-    this.cur.bytes(payload);
+    this.cur.closePbLength(frame.slot);
   }
 
   setBegin(elementType, count) {
@@ -2700,7 +2752,7 @@ export class DpXpbWriter {
     this.parentIsStruct();
     pbWire(keyType);
     pbWire(valueType);
-    this.frames.push({ kind: PB_MAP, id: this.pendingId, packed: false, count: 0, stage: 0, saved: undefined });
+    this.frames.push({ kind: PB_MAP, id: this.pendingId, packed: false, count: 0, stage: 0, slot: -1 });
   }
 
   mapEnd() {
@@ -2928,11 +2980,11 @@ export class DpXpbReader {
   }
 
   signed() {
-    return this.scalar(0, () => Number(BigInt.asIntN(32, this.cur.varint64())));
+    return this.scalar(0, () => this.cur.protobufLow32() | 0);
   }
 
   unsigned() {
-    return this.scalar(0, () => Number(BigInt.asUintN(32, this.cur.varint64())));
+    return this.scalar(0, () => this.cur.protobufLow32());
   }
 
   i8() {
@@ -2983,6 +3035,52 @@ export class DpXpbReader {
     return this.scalar(PB_EMPTY, () => this.cur.take(this.length()));
   }
 
+
+  // Generated list codecs can consume a field as they decode it. They do not
+  // need the element count required by the general listBegin API.
+  readList(element) {
+    const parent = this.top();
+    if (parent && parent.kind !== PB_STRUCT) fail('xpb cannot carry a collection directly inside a collection');
+    const wire = pbWire(element.wire);
+    const tag = this.lastId * 8 + wire;
+    const packed = wire !== PB_LEN && this.lastWire === PB_LEN;
+    let end = parent ? parent.end : -1;
+    if (packed) {
+      const length = this.length();
+      const stop = this.cur.offset() + length;
+      if (end >= 0 && stop > end) fail('packed field overruns its message frame');
+      end = stop;
+    } else if (this.lastWire !== wire) {
+      typeMismatch(wire, this.lastWire);
+    }
+    // This loop owns the tags. enter() must only read element payloads.
+    this.frames.push({ kind: PB_LIST, id: this.lastId, end, packed: true, index: 0, stage: 0, outer: undefined, key: undefined, value: undefined });
+    const out = [];
+    while (!packed || this.cur.offset() < end) {
+      checkCount(out.length + 1);
+      out.push(element.take(this));
+      const pos = this.cur.offset();
+      if (end >= 0 && pos > end) fail('field overruns its message frame');
+      if (!packed && (pos === end || !this.takeRepeatedTag(tag, end < 0 ? 5 : Math.min(5, end - pos)))) break;
+    }
+    this.frames.pop();
+    return out;
+  }
+
+  takeRepeatedTag(tag, limit) {
+    let value = 0;
+    for (let i = 0; i < limit; i++) {
+      const b = this.cur.peekAt(i);
+      if (b < 0) return false;
+      value += (b & 127) * 2 ** (7 * i);
+      if (b < 128) {
+        if (value !== tag) return false;
+        this.cur.advance(i + 1);
+        return true;
+      }
+    }
+    return false;
+  }
   listBegin(elementType) {
     const frame = this.top();
     if (frame && frame.kind !== PB_STRUCT)
@@ -3158,6 +3256,14 @@ export function dpRecord(codec, make) {
   });
 }
 
+export function dpReadListPart(r, codec, previous) {
+  const part = dpRead(r, codec);
+  if (!r.absentIsZero || previous == null) return part;
+  checkCount(previous.length + part.length);
+  for (const item of part) previous.push(item);
+  return previous;
+}
+
 export function dpListOf(element) {
   return Object.freeze({
     wire: DpType.List,
@@ -3169,9 +3275,10 @@ export function dpListOf(element) {
       w.listEnd();
     },
     take(r) {
+      if (r instanceof DpXpbReader) return r.readList(element);
       const count = r.listBegin(element.wire);
-      const out = [];
-      for (let i = 0; i < count; i += 1) out.push(element.take(r));
+      const out = new Array(Math.min(count, 4096));
+      for (let i = 0; i < count; i += 1) out[i] = element.take(r);
       r.listEnd();
       return out;
     },

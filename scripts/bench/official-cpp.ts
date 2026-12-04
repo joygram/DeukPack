@@ -26,7 +26,7 @@ function sh(command: string, args: readonly string[], cwd = ROOT): { status: num
 function main(): void {
   const stage = path.join(ROOT, 'test-output', 'bench', 'serializer-deuk', 'cpp');
   const stageSrc = path.join(stage, 'src');
-  if (!fs.existsSync(path.join(stageSrc, 'serializer.codec.cpp'))) throw new Error('no bench stage: run npm run bench -- --lang cpp first');
+  if (!fs.existsSync(path.join(stageSrc, 'sercat.codec.cpp'))) throw new Error('no bench stage: run npm run bench -- --lang cpp first');
   const tools = path.join(VCPKG, 'installed', TRIPLET, 'tools');
   const protoc = path.join(tools, 'protobuf', 'protoc.exe');
   const thrift = path.join(tools, 'thrift', 'thrift.exe');
@@ -54,7 +54,7 @@ function main(): void {
     'find_package(Protobuf CONFIG REQUIRED)',
     'find_package(Thrift CONFIG REQUIRED)',
     `set(STAGE "${forward(stageSrc)}")`,
-    'add_executable(dp_official_bench bench_cpp.cpp ${STAGE}/dp_serializer.cpp ${STAGE}/serializer.codec.cpp',
+    'add_executable(dp_official_bench bench_cpp.cpp ${STAGE}/dp_serializer.cpp ${STAGE}/sercat.codec.cpp',
     '  gen/serializer.pb.cc gen-cpp/serializer_types.cpp)',
     'target_include_directories(dp_official_bench PRIVATE ${STAGE} gen gen-cpp)',
     'target_link_libraries(dp_official_bench PRIVATE protobuf::libprotobuf thrift::thrift)',

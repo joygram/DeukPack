@@ -6,6 +6,7 @@ import type { SerializerBackend } from '../SerializerPlan';
 import { planType, planSchema } from '../SerializerPlan';
 import { scopedTypeName } from '../../lang/TypeNameScope';
 import { toPascalCase } from '../../lang/NamingConvention';
+import { goBinaryFields } from './GoBinaryFieldProjector';
 import { goWireCode } from './GoWireProjector';
 
 const scalars = { bool: 'bool', byte: 'uint8', sbyte: 'int8', int16: 'int16', uint16: 'uint16',
@@ -105,7 +106,8 @@ export function goSerializer(root: string): SerializerBackend {
         template('dp_codec.go'),
         goWireCode(schema, project),
         goFormatSupport(schema),
-        ...['formats.inc', 'protobuf.inc', 'thrift.inc'].map(template),
+        goBinaryFields(schema, project),
+        ...['formats.inc', 'protobuf.inc', 'thrift.inc', 'binary-fields.inc'].map(template),
       ];
       return [{ artifact: 'ser-runtime', path: 'dp_codec.go', content: sections.join('\n') }];
     },

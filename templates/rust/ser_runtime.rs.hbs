@@ -483,6 +483,7 @@ pub trait DpWriter {
 }
 
 pub trait DpReader {
+    fn binary_words(&mut self, _bytes: usize) -> DpResult<Option<&[u8]>> { Ok(None) }
     // true when the format drops zero values from the wire, so an absent required field reads as zero.
     fn absent_is_zero(&self) -> bool {
         false
@@ -1106,6 +1107,10 @@ impl<'a> DpReader for XtBinaryReader<'a> {
     }
     fn u16(&mut self) -> DpResult<u16> {
         self.input.u16(false)
+    }
+    fn binary_words(&mut self, bytes: usize) -> DpResult<Option<&[u8]>> {
+        let range = self.input.borrow_range(bytes)?;
+        Ok(Some(self.input.slice(range)))
     }
     fn i32(&mut self) -> DpResult<i32> {
         Ok(self.input.u32(false)? as i32)
@@ -3243,19 +3248,27 @@ impl<'a> DpXpbReader<'a> {
         let mut offset = self.span_at(0, wire)?;
         let mut count = 0usize;
         while offset != PB_OPEN && offset < limit {
-            let tag_size = self.span_at(offset, PB_VARINT)?;
-            if tag_size == PB_OPEN {
-                break;
-            }
-            let mut next: u64 = 0;
-            let mut i = 0;
-            while i < tag_size && i < 5 {
-                next |= ((self.input.peek_at(offset + i) & 0x7f) as u64) << (7 * i);
-                i += 1;
-            }
-            if next != tag as u64 {
-                break;
-            }
+            let first = self.input.peek_at(offset);
+            if first < 0 { break; }
+            let tag_size = if first < 128 {
+                if first as u32 != tag { break; }
+                1
+            } else {
+                let tag_size = self.span_at(offset, PB_VARINT)?;
+                if tag_size == PB_OPEN {
+                    break;
+                }
+                let mut next: u64 = 0;
+                let mut i = 0;
+                while i < tag_size && i < 5 {
+                    next |= ((self.input.peek_at(offset + i) & 0x7f) as u64) << (7 * i);
+                    i += 1;
+                }
+                if next != tag as u64 {
+                    break;
+                }
+                tag_size
+            };
             let span = self.span_at(offset + tag_size, wire)?;
             if span == PB_OPEN {
                 break;
@@ -3639,6 +3652,7 @@ pub trait DpTag {
     const WIRE: DpType;
     fn put(v: &Self::V, w: &mut dyn DpWriter) -> DpResult<()>;
     fn take(r: &mut dyn DpReader) -> DpResult<Self::V>;
+    fn take_words(_r: &mut dyn DpReader, _count: usize) -> DpResult<Option<Vec<Self::V>>> { Ok(None) }
     fn direct_put(v: &Self::V, o: &mut Vec<u8>, depth: usize) -> DpResult<()>;
     fn direct_take(c: &mut DpCursor<'_>, depth: usize) -> DpResult<Self::V>;
     // the next element of a list, read into the list (a record is read in place, not moved in)
@@ -3817,13 +3831,18 @@ fn direct_varint(o: &mut Vec<u8>, mut value: u32) {
 }
 
 macro_rules! dp_scalar_tag {
-    ($tag:ident, $ty:ty, $wire:ident, $method:ident, $zero:expr, $put:expr, $take:expr) => {
+    ($tag:ident, $ty:ty, $wire:ident, $method:ident, $zero:expr, $put:expr, $take:expr $(, $word:ty)?) => {
         pub struct $tag;
         impl DpTag for $tag {
             type V = $ty;
             const WIRE: DpType = DpType::$wire;
             fn put(v: &$ty, w: &mut dyn DpWriter) -> DpResult<()> { w.$method(*v) }
             fn take(r: &mut dyn DpReader) -> DpResult<$ty> { r.$method() }
+            $(fn take_words(r: &mut dyn DpReader, count: usize) -> DpResult<Option<Vec<$ty>>> {
+                const WIDTH: usize = std::mem::size_of::<$word>();
+                Ok(r.binary_words(count * WIDTH)?.map(|raw|
+                    raw.chunks_exact(WIDTH).map(|word| <$word>::from_be_bytes(word.try_into().unwrap())).collect()))
+            })?
             #[inline]
             fn direct_put(v: &$ty, o: &mut Vec<u8>, _depth: usize) -> DpResult<()> {
                 let put: fn(&$ty, &mut Vec<u8>) = $put;
@@ -3847,14 +3866,14 @@ dp_scalar_tag!(TBool, bool, Bool, bool_, false, |v, o| o.push(*v as u8), |c| {
     }
     Ok(value == 1)
 });
-dp_scalar_tag!(TI8, i8, SByte, i8, 0, |v, o| o.push(*v as u8), |c| Ok(c.byte()? as i8));
-dp_scalar_tag!(TU8, u8, Byte, u8, 0, |v, o| o.push(*v), |c| c.byte());
-dp_scalar_tag!(TI16, i16, Int16, i16, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i16::from_le_bytes(c.array()?)));
-dp_scalar_tag!(TU16, u16, UInt16, u16, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u16::from_le_bytes(c.array()?)));
-dp_scalar_tag!(TI32, i32, Int32, i32, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i32::from_le_bytes(c.array()?)));
-dp_scalar_tag!(TU32, u32, UInt32, u32, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u32::from_le_bytes(c.array()?)));
-dp_scalar_tag!(TI64, i64, Int64, i64, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i64::from_le_bytes(c.array()?)));
-dp_scalar_tag!(TU64, u64, UInt64, u64, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u64::from_le_bytes(c.array()?)));
+dp_scalar_tag!(TI8, i8, SByte, i8, 0, |v, o| o.push(*v as u8), |c| Ok(c.byte()? as i8), i8);
+dp_scalar_tag!(TU8, u8, Byte, u8, 0, |v, o| o.push(*v), |c| c.byte(), u8);
+dp_scalar_tag!(TI16, i16, Int16, i16, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i16::from_le_bytes(c.array()?)), i16);
+dp_scalar_tag!(TU16, u16, UInt16, u16, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u16::from_le_bytes(c.array()?)), u16);
+dp_scalar_tag!(TI32, i32, Int32, i32, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i32::from_le_bytes(c.array()?)), i32);
+dp_scalar_tag!(TU32, u32, UInt32, u32, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u32::from_le_bytes(c.array()?)), u32);
+dp_scalar_tag!(TI64, i64, Int64, i64, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(i64::from_le_bytes(c.array()?)), i64);
+dp_scalar_tag!(TU64, u64, UInt64, u64, 0, |v, o| o.extend_from_slice(&v.to_le_bytes()), |c| Ok(u64::from_le_bytes(c.array()?)), u64);
 dp_scalar_tag!(TF32, f32, Float, f32, 0.0, |v, o| o.extend_from_slice(&v.to_bits().to_le_bytes()), |c| Ok(f32::from_bits(u32::from_le_bytes(c.array()?))));
 dp_scalar_tag!(TF64, f64, Double, f64, 0.0, |v, o| o.extend_from_slice(&v.to_bits().to_le_bytes()), |c| Ok(f64::from_bits(u64::from_le_bytes(c.array()?))));
 
@@ -3950,6 +3969,12 @@ impl<T: DpTag> DpTag for TBox<T> {
     fn zero() -> Box<T::V> { Box::new(T::zero()) }
 }
 
+pub fn dp_extend_list<T>(target: &mut Vec<T>, part: Vec<T>) -> DpResult<()> {
+    check_count(target.len() as u64 + part.len() as u64)?;
+    target.extend(part);
+    Ok(())
+}
+
 pub struct TList<T>(::std::marker::PhantomData<T>);
 impl<T: DpTag> DpTag for TList<T> {
     type V = Vec<T::V>;
@@ -3961,6 +3986,10 @@ impl<T: DpTag> DpTag for TList<T> {
     }
     fn take(r: &mut dyn DpReader) -> DpResult<Vec<T::V>> {
         let count = r.list_begin(T::WIRE)?;
+        if let Some(values) = T::take_words(r, count)? {
+            r.list_end()?;
+            return Ok(values);
+        }
         let mut out = Vec::with_capacity(count.min(4096));
         for _ in 0..count { out.push(T::take(r)?); }
         r.list_end()?;

@@ -14,6 +14,23 @@ func pbTag(b []byte, id int, t byte) []byte {
 	return binary.AppendUvarint(b, (uint64(id)<<3)|uint64(t))
 }
 func pbBlock(b, p []byte) []byte { b = binary.AppendUvarint(b, uint64(len(p))); return append(b, p...) }
+
+// Start with a one-byte length slot. Only move the body when its length
+// needs a wider varint; nested writers append to the same backing slice.
+func pbEndBlock(b []byte, slot int) []byte {
+	length := len(b) - slot - 1
+	if length < 128 {
+		b[slot] = byte(length)
+		return b
+	}
+	var prefix [binary.MaxVarintLen64]byte
+	width := binary.PutUvarint(prefix[:], uint64(length))
+	end := len(b)
+	b = append(b, prefix[1:width]...)
+	copy(b[slot+width:], b[slot+1:end])
+	copy(b[slot:slot+width], prefix[:width])
+	return b
+}
 func pbScalar(b []byte, v reflect.Value, tag string, d int) []byte {
 	fmtDepth(d)
 	v = fmtDeref(v)
@@ -43,54 +60,72 @@ func pbScalar(b []byte, v reflect.Value, tag string, d int) []byte {
 		fmtBytes(v.Len())
 		return pbBlock(b, v.Bytes())
 	case 15:
-		return pbBlock(b, pbRecord(nil, v, d))
+		slot := len(b)
+		return pbEndBlock(pbRecord(append(b, 0), v, d), slot)
 	}
 	fmtFail("unsupported protobuf value")
 	return nil
 }
+func (w *compatWriter) pbChild(id int, child compatRecord) {
+	w.depth++
+	fmtDepth(w.depth)
+	w.b = pbTag(w.b, id, 2)
+	slot := len(w.b)
+	w.b = append(w.b, 0)
+	child.dpWriteBinary(w)
+	w.b = pbEndBlock(w.b, slot)
+	w.depth--
+}
 func pbRecord(b []byte, v reflect.Value, d int) []byte {
 	fmtDepth(d)
-	for _, f := range fmtSchema(v).fields {
-		if !fmtPresent(v, f) {
-			continue
+	w := compatWriter{thriftOut: thriftOut{b: b}, proto: true, depth: d}
+	w.recordFields(v)
+	return w.b
+}
+func pbWriteField(b []byte, f compatFieldSpec, value reflect.Value, d int) []byte {
+	if !fmtPresent(value, f) {
+		return b
+	}
+	x := fmtDeref(value)
+	w := wire(f.tag)
+	if f.card == "implicit" && w < 15 && !f.hasDefault && x.IsZero() {
+		return b
+	}
+	switch w {
+	case 16, 17:
+		fmtLimit(x.Len())
+		if x.Len() == 0 {
+			return b
 		}
-		x := fmtDeref(v.Field(f.index))
-		w := wire(f.tag)
-		s := v.Type().Field(f.index)
-		if f.card == "implicit" && w < 15 && s.Tag.Get("dpDefault") == "" && x.IsZero() {
-			continue
+		et := f.tag[1:]
+		ew := pbWire(wire(et))
+		if ew != 2 && !f.pbUnpacked {
+			b = pbTag(b, f.id, 2)
+			slot := len(b)
+			b = append(b, 0)
+			for i := 0; i < x.Len(); i++ {
+				b = pbScalar(b, x.Index(i), et, d+1)
+			}
+			b = pbEndBlock(b, slot)
+		} else {
+			for i := 0; i < x.Len(); i++ {
+				b = pbScalar(pbTag(b, f.id, ew), x.Index(i), et, d+1)
+			}
 		}
-		switch w {
-		case 16, 17:
-			fmtLimit(x.Len())
-			if x.Len() == 0 {
-				continue
-			}
-			et := f.tag[1:]
-			ew := pbWire(wire(et))
-			if ew != 2 && s.Tag.Get("pbUnpacked") == "" {
-				var payload []byte
-				for i := 0; i < x.Len(); i++ {
-					payload = pbScalar(payload, x.Index(i), et, d+1)
-				}
-				b = pbBlock(pbTag(b, f.id, 2), payload)
-			} else {
-				for i := 0; i < x.Len(); i++ {
-					b = pbScalar(pbTag(b, f.id, ew), x.Index(i), et, d+1)
-				}
-			}
-		case 18:
-			fmtLimit(x.Len())
-			it := x.MapRange()
-			kt, vt := f.tag[1:2], f.tag[2:]
-			for it.Next() {
-				p := pbScalar(pbTag(nil, 1, pbWire(wire(kt))), it.Key(), kt, d+1)
-				p = pbScalar(pbTag(p, 2, pbWire(wire(vt))), it.Value(), vt, d+1)
-				b = pbBlock(pbTag(b, f.id, 2), p)
-			}
-		default:
-			b = pbScalar(pbTag(b, f.id, pbWire(w)), x, f.tag, d+1)
+	case 18:
+		fmtLimit(x.Len())
+		it := x.MapRange()
+		kt, vt := f.tag[1:2], f.tag[2:]
+		for it.Next() {
+			b = pbTag(b, f.id, 2)
+			slot := len(b)
+			b = append(b, 0)
+			b = pbScalar(pbTag(b, 1, pbWire(wire(kt))), it.Key(), kt, d+1)
+			b = pbScalar(pbTag(b, 2, pbWire(wire(vt))), it.Value(), vt, d+1)
+			b = pbEndBlock(b, slot)
 		}
+	default:
+		b = pbScalar(pbTag(b, f.id, pbWire(w)), x, f.tag, d+1)
 	}
 	return b
 }
@@ -101,7 +136,7 @@ func pbKey(r *formatInput) (uint64, byte) {
 	}
 	return k >> 3, byte(k & 7)
 }
-func pbSkip(r *formatInput, t byte) {
+func pbSkip(r *formatInput, id uint64, t byte, depth int) {
 	switch t {
 	case 0:
 		r.uvar()
@@ -109,6 +144,18 @@ func pbSkip(r *formatInput, t byte) {
 		r.take(8)
 	case 2:
 		r.block()
+	case 3:
+		fmtDepth(depth + 1)
+		for {
+			childID, typ := pbKey(r)
+			if typ == 4 {
+				if childID != id {
+					fmtFail("mismatched protobuf end group")
+				}
+				break
+			}
+			pbSkip(r, childID, typ, depth+1)
+		}
 	case 5:
 		r.take(4)
 	default:
@@ -150,80 +197,122 @@ func pbReadScalar(r *formatInput, t byte, v reflect.Value, tag string, d int) {
 		pbReadRecord(r.block(), v, d, merge)
 	}
 }
+
+// Protobuf absence/default rules depend on the IDL, not on the incoming message.
+type pbRecordPlan struct {
+	initializeDefaults bool
+	clearDefaults      []int
+	requiredChildren   []int
+}
+
+var pbPlans sync.Map // *compatRecordSpec -> immutable protobuf-only read plan
+func pbPlanFor(s *compatRecordSpec) *pbRecordPlan {
+	if cached, ok := pbPlans.Load(s); ok {
+		return cached.(*pbRecordPlan)
+	}
+	var plan pbRecordPlan
+	for _, f := range s.fields {
+		kind := wire(f.tag)
+		if f.card == "required" && kind == 15 {
+			plan.requiredChildren = append(plan.requiredChildren, f.index)
+		}
+		if s.defaults.Field(f.index).IsZero() {
+			continue
+		}
+		if f.hasDefault && f.card != "required" && (f.card == "optional" || kind < 16) {
+			plan.initializeDefaults = true
+		} else {
+			plan.clearDefaults = append(plan.clearDefaults, f.index)
+		}
+	}
+	cached, _ := pbPlans.LoadOrStore(s, &plan)
+	return cached.(*pbRecordPlan)
+}
+
 func pbReadRecord(data []byte, v reflect.Value, d int, merge bool) {
 	fmtDepth(d)
+	if typed := binaryRecordAt(v); typed != nil {
+		reader := compatReader{proto: true, depth: d}
+		reader.input.b = data
+		typed.dpDecodeFields(&reader, merge)
+		return
+	}
 	s := fmtSchema(v)
+	plan := pbPlanFor(s)
 	if !merge {
-		fmtRecord(v)
-		for _, f := range s.fields {
-			if f.card == "required" || (f.card != "optional" && wire(f.tag) >= 16) || v.Type().Field(f.index).Tag.Get("dpDefault") == "" {
-				v.Field(f.index).SetZero()
+		v.SetZero()
+		if plan.initializeDefaults {
+			fmtRecord(v)
+			for _, index := range plan.clearDefaults {
+				v.Field(index).SetZero()
 			}
 		}
 	}
-	r := formatInput{b: data}
-	for len(r.b) > 0 {
-		id, t := pbKey(&r)
-		i, ok := s.byID[id]
-		if !ok {
-			pbSkip(&r, t)
-			continue
-		}
-		f := s.fields[i]
-		x := v.Field(i)
-		switch wire(f.tag) {
-		case 16, 17:
-			et := f.tag[1:]
-			ew := pbWire(wire(et))
-			add := func(input *formatInput, wireType byte) {
-				fmtLimit(x.Len() + 1)
-				item := reflect.New(x.Type().Elem()).Elem()
-				pbReadScalar(input, wireType, item, et, d+1)
-				x.Set(reflect.Append(x, item))
-			}
-			if t == 2 && ew != 2 {
-				p := formatInput{b: r.block()}
-				for len(p.b) > 0 {
-					add(&p, ew)
-				}
-			} else {
-				add(&r, t)
-			}
-		case 18:
-			if t != 2 {
-				fmtFail("protobuf map wire type mismatch")
-			}
-			p := formatInput{b: r.block()}
-			k := reflect.New(x.Type().Key()).Elem()
-			val := reflect.New(x.Type().Elem()).Elem()
-			for len(p.b) > 0 {
-				n, wt := pbKey(&p)
-				switch n {
-				case 1:
-					pbReadScalar(&p, wt, k, f.tag[1:2], d+1)
-				case 2:
-					pbReadScalar(&p, wt, val, f.tag[2:], d+1)
-				default:
-					pbSkip(&p, wt)
-				}
-			}
-			if val.Kind() == reflect.Pointer && val.IsNil() {
-				pbReadRecord(nil, fmtDest(val), d+1, false)
-			}
-			if x.IsNil() {
-				x.Set(reflect.MakeMap(x.Type()))
-			}
-			x.SetMapIndex(k, val)
-			fmtLimit(x.Len())
-		default:
-			pbReadScalar(&r, t, x, f.tag, d+1)
+	r := compatReader{proto: true, depth: d}
+	r.input.b = data
+	for len(r.input.b) != 0 {
+		id, typ := pbKey(&r.input)
+		r.typ = typ
+		if !r.readField(v, s, id) {
+			pbSkip(&r.input, id, typ, d)
 		}
 	}
 	// A required child omitted by a protobuf producer represents its zero message.
-	for _, f := range s.fields {
-		if f.card == "required" && wire(f.tag) == 15 && v.Field(f.index).IsNil() {
-			pbReadRecord(nil, fmtDest(v.Field(f.index)), d+1, false)
+	for _, index := range plan.requiredChildren {
+		child := v.Field(index)
+		if child.IsNil() {
+			pbReadRecord(nil, fmtDest(child), d+1, false)
 		}
 	}
 
+}
+
+func pbReadField(r *formatInput, f compatFieldSpec, x reflect.Value, t byte, d int) {
+	switch wire(f.tag) {
+	case 16, 17:
+		et := f.tag[1:]
+		ew := pbWire(wire(et))
+		add := func(input *formatInput, wireType byte) {
+			fmtLimit(x.Len() + 1)
+			item := reflect.New(x.Type().Elem()).Elem()
+			pbReadScalar(input, wireType, item, et, d+1)
+			x.Set(reflect.Append(x, item))
+		}
+		if t == 2 && ew != 2 {
+			p := formatInput{b: r.block()}
+			for len(p.b) > 0 {
+				add(&p, ew)
+			}
+		} else {
+			add(r, t)
+		}
+	case 18:
+		if t != 2 {
+			fmtFail("protobuf map wire type mismatch")
+		}
+		p := formatInput{b: r.block()}
+		k := reflect.New(x.Type().Key()).Elem()
+		val := reflect.New(x.Type().Elem()).Elem()
+		for len(p.b) > 0 {
+			n, wt := pbKey(&p)
+			switch n {
+			case 1:
+				pbReadScalar(&p, wt, k, f.tag[1:2], d+1)
+			case 2:
+				pbReadScalar(&p, wt, val, f.tag[2:], d+1)
+			default:
+				pbSkip(&p, n, wt, d+1)
+			}
+		}
+		if val.Kind() == reflect.Pointer && val.IsNil() {
+			pbReadRecord(nil, fmtDest(val), d+1, false)
+		}
+		if x.IsNil() {
+			x.Set(reflect.MakeMap(x.Type()))
+		}
+		x.SetMapIndex(k, val)
+		fmtLimit(x.Len())
+	default:
+		pbReadScalar(r, t, x, f.tag, d+1)
+	}
 }
