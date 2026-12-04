@@ -1,5 +1,7 @@
 # 호환 코덱과 외부 프로토콜 구현의 성능 비교
 
+[3.2.1 릴리스의 7개 언어 호환성 검증과 외부 구현 대비 처리량](BENCHMARK_COMPAT_3_2_1.md)
+
 [6개 언어의 최신 동일 모델 실측과 반복 필드 할당 실험](BENCHMARK_COMPAT_LANGUAGES.md) · [dppack 100점 기준 호환 코덱 실측](BENCHMARK_DP_SCORES.md)
 
 

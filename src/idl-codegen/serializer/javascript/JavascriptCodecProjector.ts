@@ -210,8 +210,13 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
       // Presence is decided by whether the field was on the wire, not by what the member happens to hold.
       const tracked = field.cardinality !== 'optional';
       const isList = field.node.kind === 'list';
-      const trackRead = tracked || isList;
-      const take = isList ? `dpReadListPart(r, ${codec}, seen${field.id} ? ${member} : undefined)` : `dpRead(r, ${codec})`;
+      const isRecord = field.node.kind === 'record';
+      const isKeyed = field.node.kind === 'map' || field.node.kind === 'set';
+      const trackRead = tracked || isList || isRecord || isKeyed;
+      const previous = `(seen${field.id} || merging) ? ${member} : undefined`;
+      const take = isRecord || isKeyed
+        ? `dpReadMergedPart(r, ${codec}, ${previous})`
+        : isList ? `dpReadListPart(r, ${codec}, ${previous})` : `dpRead(r, ${codec})`;
       readCases.push(`case ${field.id}: ${member} = ${take};${trackRead ? ` seen${field.id} = true;` : ''} break;`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.

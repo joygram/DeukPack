@@ -3,7 +3,7 @@ from .{{runtimeModule}} import (
     DpFieldTable, {{errorType}},
     dp_bool, dp_i8, dp_u8, dp_i16, dp_u16, dp_i32, dp_u32, dp_i64, dp_u64, dp_f32, dp_f64, dp_string, dp_binary,
     dp_enum, dp_record, dp_choice, dp_list_of, dp_set_of, dp_map_of,
-    dp_write_required, dp_write_optional, dp_write_implicit, dp_read, dp_read_list_part, dp_missing, dp_missing_self, dp_absent,
+    dp_write_required, dp_write_optional, dp_write_implicit, dp_read, dp_read_record_part, dp_read_collection_part, dp_missing, dp_missing_self, dp_absent,
     dp_pack, dp_unpack, dp_blank, dp_bound, dp_bound_enum, dp_bound_shape, dp_same_float, DP_UNSET,
     DpPackWriter, DpPackReader,
     _as_i8, _as_u8, _as_i16, _as_u16, _as_i32, _as_u32, _as_i64, _as_u64, _fround, _utf8_encode, _utf8_decode, _fail,
@@ -106,7 +106,7 @@ class {{recordName}}Codec:
         w.struct_end()
 
     @staticmethod
-    def read(record: {{recordName}}, r) -> {{recordName}}:
+    def read(record: {{recordName}}, r, merging=False) -> {{recordName}}:
         r.struct_begin(_{{recordName}}_FIELDS)
         held = record.__dict__
         marked = record.__pydantic_fields_set__
@@ -133,6 +133,8 @@ class {{recordName}}Codec:
                     r.skip()
             r.field_end()
         r.struct_end()
+        if merging:
+            return record
 {{{requiredChecks}}}
         return record
 

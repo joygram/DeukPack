@@ -9,7 +9,7 @@ using {{../namespaceName}};
 public static partial class {{recordName}}Codec
 {
     // first: the field codecs below may name it (a record that holds itself)
-    public static readonly IDpCodec<{{recordName}}> Instance = new DpRecordCodec<{{recordName}}>(Write, Read, Zero);
+    public static readonly IDpCodec<{{recordName}}> Instance = new DpRecordCodec<{{recordName}}>(Write, Read, Zero, ReadPart);
 
 {{{codecFields}}}
 
@@ -43,7 +43,9 @@ public static partial class {{recordName}}Codec
         w.StructEnd();
     }
 
-    public static {{recordName}} Read({{recordName}} record, IDpReader r)
+    public static {{recordName}} Read({{recordName}} record, IDpReader r) => ReadPart(record, r, false);
+
+    private static {{recordName}} ReadPart({{recordName}} record, IDpReader r, bool merging)
     {
 {{{readDeclarations}}}
         r.StructBegin(DpFields);
@@ -72,6 +74,7 @@ public static partial class {{recordName}}Codec
         }
 
         r.StructEnd();
+        if (merging) return record;
 {{{requiredChecks}}}
         return record;
     }

@@ -360,11 +360,12 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       const slot = `held['${context.memberName}']`;
       const mark = `marked.add('${context.memberName}')`;
       readCases.push(`case ${field.id}:`);
-      const isList = field.node.kind === 'list';
-      const take = isList ? `dp_read_list_part(r, ${codec}, ${slot} if ${seen} else None)` : `dp_read(r, ${codec})`;
+      const isRecord = field.node.kind === 'record' && !choiceNames.has(typeContext.recordType!);
+      const previous = `held.get('${context.memberName}') if (${seen} or merging) else None`;
+      const take = isRecord ? `dp_read_record_part(r, ${codec}, ${previous})` : isCollection ? `dp_read_collection_part(r, ${codec}, ${previous})` : `dp_read(r, ${codec})`;
       readCases.push(`${INDENT}${slot} = ${take}`);
       readCases.push(`${INDENT}${mark}`);
-      if (tracked || isList) {
+      if (tracked || isCollection || isRecord) {
         readCases.push(`${INDENT}${seen} = True`);
         seenDeclarations.push(`${seen} = False`);
       }

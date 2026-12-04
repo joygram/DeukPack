@@ -30,6 +30,7 @@ void DpZero({{record.qualifiedType}}& record);
 // (DpCreateWriter / DpCreateReader), compiled once in the runtime source.
 void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpWriter& w);
 void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r);
+void DpReadPart({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r, bool merging);
 
 // The dppack dedicated path: the same bodies over the dppack writer / reader by their own (final) type, so no
 // call in them is virtual.
@@ -46,6 +47,7 @@ void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>&
 template <>
 struct {{runtimeNamespace}}::DpCodec<{{record.qualifiedType}}> {
     static void Write(const {{record.qualifiedType}}& record, DpWriter& w) { ::{{namespaceName}}::DpWrite(record, w); }
+    static void Merge({{record.qualifiedType}}& record, DpReader& r) { ::{{namespaceName}}::DpReadPart(record, r, true); }
     static void Read({{record.qualifiedType}}& record, DpReader& r) { ::{{namespaceName}}::DpRead(record, r); }
     static void Write(const {{record.qualifiedType}}& record, DpPackWriter& w) { ::{{namespaceName}}::DpWrite(record, w); }
     static void Read({{record.qualifiedType}}& record, DpPackReader& r) { ::{{namespaceName}}::DpRead(record, r); }

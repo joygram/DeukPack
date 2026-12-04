@@ -766,18 +766,23 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
         required ||
         (field.cardinality !== 'optional' && (collection || (!field.declaredDefault && (field.node.kind === 'scalar' || field.node.kind === 'enum'))));
       const take = `dp_take::<${tag}>(r)?`;
-      const isList = field.node.kind === 'list';
+      const isRecord = field.node.kind === 'record';
       const assign = `${member} = ${option ? `${STD_OPTION}::Some(${take})` : take}`;
       const target = option ? `${member}.as_mut().unwrap()` : `&mut ${member}`;
-      const read = isList ? `if seen${field.id} && r.absent_is_zero() { dp_extend_list(${target}, ${take})? } else { ${assign} }` : assign;
-      readCases.push(`${field.id} => { ${read};${(tracked || isList) ? ` seen${field.id} = true;` : ''} }`);
+      const canMerge = `(seen${field.id} || merging) && r.absent_is_zero()${option ? ` && ${member}.is_some()` : ''}`;
+      let merge: string | undefined;
+      if (isRecord) merge = `r.expect(DpType::Struct)?; (${target}).dp_read_part(r, true)?`;
+      else if (field.node.kind === 'list') merge = `dp_extend_list(${target}, ${take})?`;
+      else if (collection) merge = `(${target}).extend(${take}); dp_check_collection_size((${target}).len())?`;
+      const read = merge ? `if ${canMerge} { ${merge} } else { ${assign} }` : assign;
+      readCases.push(`${field.id} => { ${read};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
       const direct = `<${tag} as DpTag>::take(r)?`;
       orderedReads.push(
-        `if r.next_is(<${tag} as DpTag>::WIRE, ${field.id}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${(tracked || isList) ? ` seen${field.id} = true;` : ''} }`,
+        `if r.next_is(<${tag} as DpTag>::WIRE, ${field.id}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`,
       );
-      if (tracked || isList) seenDecls.push(`let mut seen${field.id} = false;`);
+      if (tracked || collection || isRecord) seenDecls.push(`let mut seen${field.id} = false;`);
 
       const where = rustString(`${plan.name}.${field.schemaName}`);
       const selfRequired = field.node.kind === 'record' && recordPath(context, field.node.typeName) === path;
@@ -858,7 +863,8 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push(indent(writeBody, 8));
     codecLines.push('        w.struct_end()');
     codecLines.push('    }');
-    codecLines.push('    fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()> {');
+    codecLines.push('    fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()> { self.dp_read_part(r, false) }');
+    codecLines.push('    fn dp_read_part(&mut self, r: &mut dyn DpReader, merging: bool) -> DpResult<()> {');
     codecLines.push(`        r.struct_begin(${path}::DP_FIELDS)?;`);
     codecLines.push(indent(seenDecls, 8));
     codecLines.push(indent(orderedReads, 8));
@@ -872,6 +878,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('            r.field_end()?;');
     codecLines.push('        }');
     codecLines.push('        r.struct_end()?;');
+    codecLines.push('        if merging { return Ok(()); }');
     codecLines.push(indent(checks, 8));
     codecLines.push('        Ok(())');
     codecLines.push('    }');

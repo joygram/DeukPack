@@ -348,6 +348,24 @@ export class DpInput {
     this.pos += count;
   }
 
+  text(count: number): string {
+    if (count < 0 || count > DP_MAX_LENGTH) fail(`length ${count} exceeds limit ${DP_MAX_LENGTH}`);
+    this.need(count);
+    const start = this.pos;
+    this.pos += count;
+    // Keep TextDecoder's handling of BOM and malformed UTF-8.
+    if (this.buf[start] !== 0xef) {
+      if (count >= 8 && dpxNodeText !== null) {
+        const text = dpxNodeText.call(this.buf, start, this.pos);
+        if (!text.includes('�')) return text;
+      } else if (count < 24) {
+        const text = dpxShortText(this.buf, start, this.pos);
+        if (text !== null) return text;
+      }
+    }
+    return utf8Decode(this.buf.subarray(start, this.pos));
+  }
+
   take(count: number): Uint8Array {
     if (count < 0 || count > DP_MAX_LENGTH) fail(`length ${count} exceeds limit ${DP_MAX_LENGTH}`);
     this.need(count);
@@ -1105,7 +1123,7 @@ export class XtBinaryReader implements DpReader {
   }
 
   string(): string {
-    return utf8Decode(this.binary());
+    return this.input.text(this.length());
   }
 
   binary(): Uint8Array {
@@ -3447,6 +3465,7 @@ export interface DpValueCodec<T> {
   readonly record: boolean;
   put(w: DpWriter, value: T): void;
   take(r: DpReader): T;
+  merge?(r: DpReader, value: T): T;
   isZero(value: T): boolean;
   zero(): T;
 }
@@ -3506,7 +3525,7 @@ export function dpEnum<E extends number>(
 
 interface DpRecordCodec<R> {
   write(record: R, w: DpWriter): void;
-  read(record: R, r: DpReader): R;
+  read(record: R, r: DpReader, merging?: boolean): R;
   zero(): R;
 }
 
@@ -3518,9 +3537,16 @@ export function dpRecord<R>(codec: () => DpRecordCodec<R>, make: () => R): DpVal
     record: true,
     put: (w, v) => codec().write(v, w),
     take: (r) => codec().read(make(), r),
+    merge: (r, value) => codec().read(value, r, true),
     isZero: () => false,
     zero: () => codec().zero(),
   };
+}
+
+export function dpReadMergedPart<T>(r: DpReader, codec: DpValueCodec<T>, previous: T | null | undefined): T {
+  if (previous == null || !r.absentIsZero || !codec.merge) return dpRead(r, codec);
+  r.expect(codec.wire);
+  return codec.merge(r, previous);
 }
 
 export function dpReadListPart<T>(r: DpReader, codec: DpValueCodec<T[]>, previous: T[] | undefined | null): T[] {
@@ -3571,6 +3597,12 @@ export function dpSetOf<T>(element: DpValueCodec<T>): DpValueCodec<Set<T>> {
       r.setEnd();
       return out;
     },
+    merge(r, previous) {
+      const part = this.take(r);
+      for (const item of part) previous.add(item);
+      checkCount(previous.size);
+      return previous;
+    },
     isZero: (v) => v.size === 0,
     zero: () => new Set<T>(),
   };
@@ -3598,6 +3630,12 @@ export function dpMapOf<K, V>(key: DpValueCodec<K>, value: DpValueCodec<V>): DpV
       }
       r.mapEnd();
       return out;
+    },
+    merge(r, previous) {
+      const part = this.take(r);
+      for (const [key, value] of part) previous.set(key, value);
+      checkCount(previous.size);
+      return previous;
     },
     isZero: (v) => v.size === 0,
     zero: () => new Map<K, V>(),

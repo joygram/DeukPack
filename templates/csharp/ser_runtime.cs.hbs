@@ -4157,13 +4157,17 @@ public sealed class DpRecordCodec<R> : IDpCodec<R> where R : class, new()
     private readonly Func<R, IDpReader, R> read;
     private readonly Func<R> zero;
 
-    public DpRecordCodec(Action<R, IDpWriter> write, Func<R, IDpReader, R> read, Func<R> zero)
+    private readonly Func<R, IDpReader, bool, R>? readPart;
+
+    public DpRecordCodec(Action<R, IDpWriter> write, Func<R, IDpReader, R> read, Func<R> zero, Func<R, IDpReader, bool, R>? readPart = null)
     {
         this.write = write;
         this.read = read;
         this.zero = zero;
+        this.readPart = readPart;
     }
 
+    public R Merge(R current, IDpReader r) => readPart is null ? read(current, r) : readPart(current, r, true);
     public int Wire => DpType.Struct;
     public bool IsCollection => false;
     public bool IsRecord => true;
@@ -4285,9 +4289,33 @@ public sealed class DpMapCodec<K, V> : IDpCodec<Dictionary<K, V>> where K : notn
 // Field-level rules, once: presence, required, the zero of a format that drops zero values.
 public static class DpField
 {
+    public static R ReadRecordPart<R>(IDpReader r, IDpCodec<R> codec, R current, bool seen, bool reuse) where R : class, new()
+    {
+        if (!seen || !r.AbsentIsZero || current is null || codec is not DpRecordCodec<R> record)
+            return Read(r, codec, current!, reuse);
+        r.Expect(codec.Wire);
+        return record.Merge(current, r);
+    }
+
+    public static HashSet<T> ReadSetPart<T>(IDpReader r, IDpCodec<HashSet<T>> codec, HashSet<T> current, bool seen)
+    {
+        if (!seen || !r.AbsentIsZero || current is null) return Read(r, codec, current!, true);
+        current.UnionWith(Read(r, codec, default!, false));
+        Dp.CheckCount(current.Count);
+        return current;
+    }
+
+    public static Dictionary<K, V> ReadMapPart<K, V>(IDpReader r, IDpCodec<Dictionary<K, V>> codec, Dictionary<K, V> current, bool seen) where K : notnull
+    {
+        if (!seen || !r.AbsentIsZero || current is null) return Read(r, codec, current!, true);
+        foreach (var entry in Read(r, codec, default!, false)) current[entry.Key] = entry.Value;
+        Dp.CheckCount(current.Count);
+        return current;
+    }
+
     public static List<T> ReadListPart<T>(IDpReader r, IDpCodec<List<T>> codec, List<T> current, bool seen)
     {
-        if (!seen || !r.AbsentIsZero) return Read(r, codec, current, true);
+        if (!seen || !r.AbsentIsZero || current is null) return Read(r, codec, current!, true);
         var part = Read(r, codec, default!, false);
         Dp.CheckCount(current.Count + part.Count);
         current.AddRange(part);

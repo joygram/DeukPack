@@ -349,6 +349,24 @@ export class DpInput {
     this.pos += count;
   }
 
+  text(count) {
+    if (count < 0 || count > DP_MAX_LENGTH) fail(`length ${count} exceeds limit ${DP_MAX_LENGTH}`);
+    this.need(count);
+    const start = this.pos;
+    this.pos += count;
+    // Keep TextDecoder's handling of BOM and malformed UTF-8.
+    if (this.buf[start] !== 0xef) {
+      if (count >= 8 && dpxNodeText !== null) {
+        const text = dpxNodeText.call(this.buf, start, this.pos);
+        if (!text.includes('�')) return text;
+      } else if (count < 24) {
+        const text = dpxShortText(this.buf, start, this.pos);
+        if (text !== null) return text;
+      }
+    }
+    return utf8Decode(this.buf.subarray(start, this.pos));
+  }
+
   take(count) {
     if (count < 0 || count > DP_MAX_LENGTH)
       fail(`length ${count} exceeds limit ${DP_MAX_LENGTH}`);
@@ -1067,7 +1085,7 @@ export class XtBinaryReader {
   }
 
   string() {
-    return utf8Decode(this.binary());
+    return this.input.text(this.length());
   }
 
   binary() {
@@ -3251,9 +3269,16 @@ export function dpRecord(codec, make) {
     record: true,
     put: (w, v) => codec().write(v, w),
     take: (r) => codec().read(make(), r),
+    merge: (r, value) => codec().read(value, r, true),
     isZero: () => false,
     zero: () => codec().zero(),
   });
+}
+
+export function dpReadMergedPart(r, codec, previous) {
+  if (previous == null || !r.absentIsZero || !codec.merge) return dpRead(r, codec);
+  r.expect(codec.wire);
+  return codec.merge(r, previous);
 }
 
 export function dpReadListPart(r, codec, previous) {
@@ -3304,6 +3329,12 @@ export function dpSetOf(element) {
       r.setEnd();
       return out;
     },
+    merge(r, previous) {
+      const part = this.take(r);
+      for (const item of part) previous.add(item);
+      checkCount(previous.size);
+      return previous;
+    },
     isZero: (v) => v.size === 0,
     zero: () => new Set(),
   });
@@ -3331,6 +3362,12 @@ export function dpMapOf(key, value) {
       }
       r.mapEnd();
       return out;
+    },
+    merge(r, previous) {
+      const part = this.take(r);
+      for (const [key, value] of part) previous.set(key, value);
+      checkCount(previous.size);
+      return previous;
     },
     isZero: (v) => v.size === 0,
     zero: () => new Map(),

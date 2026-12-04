@@ -1,0 +1,11 @@
+namespace pbmerge
+record Child {
+  1> optional int32 x
+  2> optional int32 y
+  3> optional list<string> labels
+  4> optional map<string, int32> scores
+  5> optional set<string> tags
+}
+record Parent {
+  1> required Child child
+}

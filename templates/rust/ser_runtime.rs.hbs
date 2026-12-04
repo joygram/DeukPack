@@ -3639,6 +3639,7 @@ pub trait DpRecord: ::std::default::Default {
     const DP_DIRECT_SIZE: Option<usize>;
     fn dp_write(&self, w: &mut dyn DpWriter) -> DpResult<()>;
     fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()>;
+    fn dp_read_part(&mut self, r: &mut dyn DpReader, _merging: bool) -> DpResult<()> { self.dp_read(r) }
     // the dppack dedicated path: the struct body (fields, STOP) on the bytes directly; `depth` 1 at the top
     fn dp_direct_write(&self, o: &mut Vec<u8>, depth: usize) -> DpResult<()>;
     fn dp_direct_read(&mut self, c: &mut DpCursor<'_>, depth: usize) -> DpResult<()>;
@@ -3968,6 +3969,8 @@ impl<T: DpTag> DpTag for TBox<T> {
     fn is_zero(v: &Box<T::V>) -> bool { T::is_zero(v) }
     fn zero() -> Box<T::V> { Box::new(T::zero()) }
 }
+
+pub fn dp_check_collection_size(size: usize) -> DpResult<()> { check_count(size as u64).map(|_| ()) }
 
 pub fn dp_extend_list<T>(target: &mut Vec<T>, part: Vec<T>) -> DpResult<()> {
     check_count(target.len() as u64 + part.len() as u64)?;

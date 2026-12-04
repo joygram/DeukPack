@@ -30,6 +30,10 @@ void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpWri
 }
 
 void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r) {
+    DpReadPart(record, r, false);
+}
+
+void DpReadPart({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r, bool merging) {
     (void)record;
 {{{record.seenDeclarations}}}
     r.StructBegin(k{{record.recordName}}DpFields);
@@ -45,6 +49,7 @@ void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader& r)
         r.FieldEnd();
     }
     r.StructEnd();
+    if (merging) return;
 {{{record.requiredChecks}}}
 }
 
@@ -56,6 +61,7 @@ void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPac
 }
 
 void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPackReader& r) {
+    [[maybe_unused]] constexpr bool merging = false;
     (void)record;
 {{{record.seenDeclarations}}}
     r.StructBegin(k{{record.recordName}}DpFields);

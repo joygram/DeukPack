@@ -248,9 +248,11 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
         field.cardinality === 'implicit' &&
         (['list', 'set', 'map'].includes(field.node.kind) ||
           (!field.declaredDefault && ['scalar', 'enum'].includes(field.node.kind)));
-      const seen = field.cardinality === 'required' || implicitZero || field.node.kind === 'list' ? `seen[${tracked++}]` : undefined;
-      const read = field.node.kind === 'list'
-        ? `${NS}::DpReadListPart<${tag}>(r, record, ${member}, ${seen})`
+      const seen = field.cardinality === 'required' || implicitZero || ['list', 'set', 'map', 'record'].includes(field.node.kind) ? `seen[${tracked++}]` : undefined;
+      const read = field.node.kind === 'record'
+        ? `${NS}::DpReadRecordPart<${tag}>(r, record, ${member}, ${seen} || merging)`
+        : ['list', 'set', 'map'].includes(field.node.kind)
+        ? `${NS}::DpReadCollectionPart<${tag}>(r, record, ${member}, ${seen} || merging)`
         : `${NS}::DpReadField<${tag}>(r, record, ${member})`;
       readCases.push(`case ${field.id}: ${read};${seen ? ` ${seen} = true;` : ''} break;`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss

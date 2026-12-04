@@ -2763,9 +2763,9 @@ def create_reader(format_name, source):
 class DpValueCodec:
     # `zero` is None where the type has no zero value (a scalar choice); an enum's is its first member
     # `parts`: a collection's shape and element codecs, for reshaping to a bound model's containers
-    __slots__ = ("wire", "collection", "record", "put", "take", "is_zero", "zero", "parts")
+    __slots__ = ("wire", "collection", "record", "put", "take", "is_zero", "zero", "parts", "merge")
 
-    def __init__(self, wire, put, take, is_zero, zero, collection=False, record=False):
+    def __init__(self, wire, put, take, is_zero, zero, collection=False, record=False, merge=None):
         self.wire = wire
         self.put = put
         self.take = take
@@ -2774,6 +2774,7 @@ class DpValueCodec:
         self.collection = collection
         self.record = record
         self.parts = None
+        self.merge = merge
 
 
 dp_bool = DpValueCodec(DpType.Bool, lambda w, v: w.bool(v), lambda r: r.bool(), lambda v: not v, lambda: False)
@@ -2814,7 +2815,15 @@ def dp_record(codec, make):
         lambda v: False,
         lambda: codec().zero(),
         record=True,
+        merge=lambda r, value: codec().read(value, r, True),
     )
+
+
+def dp_read_record_part(r, codec, previous):
+    if previous is None or previous is DP_UNSET or not r.absent_is_zero:
+        return dp_read(r, codec)
+    r.expect(codec.wire)
+    return codec.merge(r, previous)
 
 
 def dp_choice(codec):
@@ -2966,12 +2975,19 @@ def _dp_take_set(element, r, into):
     return out if into is set else into(out)
 
 
-def dp_read_list_part(r, codec, previous):
+def dp_read_collection_part(r, codec, previous):
     part = dp_read(r, codec)
-    if previous is None or not r.absent_is_zero:
+    if previous is None or previous is DP_UNSET or not r.absent_is_zero:
         return part
-    _check_count(len(previous) + len(part))
-    previous += part
+    if codec.wire == DpType.Set:
+        previous |= part
+    elif codec.wire == DpType.Map:
+        previous.update(part)
+    else:
+        _check_count(len(previous) + len(part))
+        previous += part
+        return previous
+    _check_count(len(previous))
     return previous
 
 

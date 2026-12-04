@@ -1,7 +1,7 @@
 // DeukPack codecs of one IDL file: one helper call per field. Generated: edit the schema, not this file.
 import {
   dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
-  dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead, dpReadListPart,
+  dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead, dpReadMergedPart, dpReadListPart,
   dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack, dpSameBytes,
 } from './{{runtimeModule}}';
 import * as dpRuntime from './{{runtimeModule}}';
@@ -62,7 +62,7 @@ export const {{recordName}}Codec = {
     w.structEnd();
   },
 
-  read(record: {{recordName}}, r: DpReader): {{recordName}} {
+  read(record: {{recordName}}, r: DpReader, merging = false): {{recordName}} {
     r.structBegin({{recordName}}Fields);
 {{{seenDeclarations}}}
     if (r.nextIs) {
@@ -79,6 +79,7 @@ export const {{recordName}}Codec = {
       r.fieldEnd();
     }
     r.structEnd();
+    if (merging) return record;
 {{{requiredChecks}}}
     return record;
   },

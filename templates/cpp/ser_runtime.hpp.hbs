@@ -1406,7 +1406,22 @@ void DpReadField(R& r, Owner& owner, M& member) {
 }
 
 template <typename Tag, typename R, typename Owner, typename M>
-void DpReadListPart(R& r, Owner& owner, M& member, bool seen) {
+void DpReadRecordPart(R& r, Owner& owner, M& member, bool merge) {
+    if (merge && r.AbsentIsZero()) {
+        r.Expect(Tag::kWire);
+        if constexpr (detail::IsOptional<M>::value) {
+            if (member) { DpCodec<typename M::value_type>::Merge(*member, r); return; }
+        } else {
+            DpCodec<M>::Merge(member, r);
+            return;
+        }
+    }
+    DpReadField<Tag>(r, owner, member);
+}
+
+template <typename Tag, typename R, typename Owner, typename M>
+void DpReadCollectionPart(R& r, Owner& owner, M& member, bool seen) {
+    if constexpr (detail::IsOptional<M>::value) seen = seen && member.has_value();
     if (!seen || !r.AbsentIsZero()) {
         DpReadField<Tag>(r, owner, member);
         return;

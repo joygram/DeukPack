@@ -2,6 +2,7 @@
 // unpacks those bytes; what it read must equal the values the schema-driven sampler started from.
 //
 //   npx tsx scripts/compile-gate/serializer-cross.ts [language ...]      (default: all five)
+import { Reader, Writer } from 'protobufjs';
 import { goCross } from './go-cross';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -34,10 +35,26 @@ const INPUTS: readonly SchemaInput[] = [
   fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'serializer.deuk')),
   fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'net.deuk')),
   fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'numeric-lists.deuk')),
+  fileInput(path.join(ROOT, 'test', 'fixtures', 'idl', 'protobuf-merge.deuk')),
   convertedInput(CATALOG, 'proto'),
   fuzzInput(7),
   fuzzInput(3, true),
 ];
+
+// Split the singular Child into one message per field occurrence, then an empty message.
+function splitChild(bytes: Buffer): Buffer {
+  const parent = Reader.create(bytes);
+  if (parent.uint32() !== 10) throw new Error('expected Parent.child');
+  const child = Reader.create(parent.bytes());
+  const out = Writer.create();
+  while (child.pos < child.len) {
+    const start = child.pos;
+    child.skipType(child.uint32() & 7);
+    out.uint32(10).bytes(child.buf.subarray(start, child.pos));
+  }
+  out.uint32(10).bytes(new Uint8Array(0));
+  return Buffer.from(out.finish());
+}
 
 interface Side {
   readonly language: GeneratorLanguage;
@@ -130,14 +147,18 @@ function main(): void {
         for (const caseName of CASES) {
           for (const format of formatsFor(side.language)) {
             if (!carries(plan, format)) continue;
+            const bytes = oracleEncode(format, plan, expected.get(`${plan.name}.${caseName}`)!);
             fs.writeFileSync(
               path.join(side.stage, 'oracle', `${plan.name}.${caseName}.${format}`),
-              oracleEncode(format, plan, expected.get(`${plan.name}.${caseName}`)!),
+              format === 'xpb' && plan.name === 'pbmerge.Parent' ? splitChild(bytes) : bytes,
             );
           }
         }
       }
       const reads = runHost(side, 'packing');
+      for (const [key, result] of reads) {
+        if (result !== 'ok') errors.push(`${side.language}/oracle/${key}: ${result}`);
+      }
       if (side.language === 'go') {
         for (const plan of plans) for (const caseName of CASES) {
           const stem = plan.name + '.' + caseName;
