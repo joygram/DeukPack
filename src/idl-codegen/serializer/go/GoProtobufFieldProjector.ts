@@ -4,18 +4,34 @@ import { toPascalCase } from '../../lang/NamingConvention';
 type Field = CanonicalObjectSchema['records'][number]['fields'][number];
 type Project = (t: CanonicalType) => [string, string];
 
+function appendTag(id: number, wire: number): string {
+  // Preserve the fallback for schemas that cannot express this ID in protobuf.
+  if (id < 1 || id > 0x1fffffff) return `w.b=pbTag(w.b,${id},${wire})`;
+  const bytes: number[] = [];
+  let tag = id * 8 + wire;
+  while (tag >= 128) {
+    bytes.push((tag % 128) | 128);
+    tag = Math.floor(tag / 128);
+  }
+  bytes.push(tag);
+  return `w.b=append(w.b,${bytes.join(',')})`;
+}
+
+export function goProtobufWire(tag: string): number {
+  return tag === 'L' ? 5 : tag === 'M' ? 1 : 'NOP'.includes(tag) ? 2 : 0;
+}
+
 export function goProtobufField(f: Field, project: Project): [string, string] {
   const member = 'v.' + toPascalCase(f.schemaName);
-  const number = String(f.id);
+  const number = f.id;
   function wire(t: CanonicalType) {
-    const tag = project(t)[1];
-    return tag === 'L' ? 5 : tag === 'M' ? 1 : 'NOP'.includes(tag) ? 2 : 0;
+    return goProtobufWire(project(t)[1]);
   }
-  function put(t: CanonicalType, value: string, id?: string): string {
+  function put(t: CanonicalType, value: string, id?: number): string {
     if (t.kind === 'record')
-      return `if ${value} == nil {fmtFail("missing value")}; w.pbChild(${id}, ${value})`;
+      return `if ${value} == nil {fmtFail("missing value")}; ${appendTag(id!, 2)}; w.pbChild(${value})`;
     const parts = ['fmtDepth(w.depth+1)'];
-    if (id) parts.push(`w.b = pbTag(w.b,${id},${wire(t)})`);
+    if (id !== undefined) parts.push(appendTag(id, wire(t)));
     if (t.kind === 'enum') parts.push(`if !(${value}).dpValidEnum() {fmtFail("unknown enum value")}`);
     switch (project(t)[1]) {
       case 'C':
@@ -75,7 +91,7 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
     const packed = wire(e) !== 2 && !f.unpacked;
     const packLoop = `for _, item:=range ${member} { ${put(e, 'item', packed ? undefined : number)} }`;
     const write = packed
-      ? `if len(${member})>0 { w.b=pbTag(w.b,${number},2); slot:=len(w.b); w.b=append(w.b,0); ${packLoop}; w.b=pbEndBlock(w.b,slot) }`
+      ? `if len(${member})>0 { ${appendTag(number, 2)}; slot:=len(w.b); w.b=append(w.b,0); ${packLoop}; w.b=pbEndBlock(w.b,slot) }`
       : packLoop;
     const add = (input: string, wt: string) =>
       `fmtLimit(len(${member})+1); var item ${project(e)[0]}; ${get(e, 'item', input, wt)}; ${member}=append(${member},item)`;
@@ -91,7 +107,7 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
   if (t.kind === 'map') {
     if (['map', 'list', 'set'].includes(t.value.kind))
       return ['fmtFail("unsupported protobuf collection")', 'fmtFail("unsupported protobuf collection")'];
-    const write = `fmtLimit(len(${member})); for k,val:=range ${member} { w.b=pbTag(w.b,${number},2); slot:=len(w.b); w.b=append(w.b,0); ${put(t.key, 'k', '1')}; ${put(t.value, 'val', '2')}; w.b=pbEndBlock(w.b,slot) }`;
+    const write = `fmtLimit(len(${member})); for k,val:=range ${member} { ${appendTag(number, 2)}; slot:=len(w.b); w.b=append(w.b,0); ${put(t.key, 'k', 1)}; ${put(t.value, 'val', 2)}; w.b=pbEndBlock(w.b,slot) }`;
     const missing =
       t.value.kind === 'record'
         ? `if val==nil {val=new(${project(t.value)[0].slice(1)}); child:=compatReader{proto:true,depth:r.depth+1}; val.dpDecodeFields(&child,false)};`

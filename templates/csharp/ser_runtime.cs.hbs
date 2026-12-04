@@ -615,6 +615,13 @@ public sealed class DpInput
         buf = new byte[RefillChunk];
     }
 
+    internal bool TakeBufferedTag(int tag, long messageEnd)
+    {
+        if (pos >= end || consumed + pos >= messageEnd || buf[pos] != tag) return false;
+        pos++;
+        return true;
+    }
+
     // the next two bytes are a, b: consumed and true; otherwise nothing consumed
     public bool TakeIf2(int a, int b)
     {
@@ -846,6 +853,7 @@ public interface IDpWriter
     void StructBegin(DpFieldTable fields);
     void StructEnd();
     void FieldBegin(int id, string name, int type);
+    void SchemaFieldBegin(int id, string name, int type, int binary, int compact, int shortTag) => FieldBegin(id, name, type);
     void FieldEnd();
     void Bool(bool value);
     void I8(sbyte value);
@@ -866,6 +874,12 @@ public interface IDpWriter
     void SetEnd();
     void MapBegin(int keyType, int valueType, int count);
     void MapEnd();
+}
+
+public interface IDpOrderedReader
+{
+    bool NextIs(int type, int id);
+    bool NextSchemaField(int type, int id, int binary, int compact, int shortTag) => NextIs(type, id);
 }
 
 public interface IDpReader
@@ -1020,7 +1034,7 @@ public sealed class DpPackWriter : IDpWriter
     }
 }
 
-public sealed class DpPackReader : IDpReader
+public sealed class DpPackReader : IDpReader, IDpOrderedReader
 {
     public bool AbsentIsEmpty => true;
 
@@ -1341,14 +1355,16 @@ public sealed class XtBinaryWriter : IDpWriter
         if (--depth == 0) output.Flush();
     }
 
-    public void FieldBegin(int id, string name, int type)
+    public void FieldBegin(int id, string name, int type) => SchemaFieldBegin(id, name, type, XtThrift.TypeOf(type), 0, 0);
+
+    public void SchemaFieldBegin(int id, string name, int type, int binary, int compact, int shortTag)
     {
         if (id > XtThrift.MaxFieldId)
         {
             throw Dp.Error("field id " + Dp.N(id) + " exceeds the thrift i16 range");
         }
 
-        output.Byte(XtThrift.TypeOf(type));
+        output.Byte(binary);
         output.U16(unchecked((ushort)id), false);
     }
 
@@ -1424,7 +1440,7 @@ public sealed class XtBinaryWriter : IDpWriter
     }
 }
 
-public sealed class XtBinaryReader : IDpReader
+public sealed class XtBinaryReader : IDpReader, IDpOrderedReader
 {
     private readonly DpInput input;
     private int depth;
@@ -1447,6 +1463,17 @@ public sealed class XtBinaryReader : IDpReader
     public void StructEnd()
     {
         depth -= 1;
+    }
+
+    public bool NextIs(int type, int id) => NextSchemaField(type, id, XtThrift.TypeOf(type), 0, 0);
+
+    public bool NextSchemaField(int type, int id, int binary, int compact, int shortTag)
+    {
+        int code = binary;
+        if (input.PeekAt(0) != code || input.PeekAt(1) != (id >> 8) || input.PeekAt(2) != (id & 255)) return false;
+        input.Advance(3);
+        lastType = code;
+        return true;
     }
 
     public int FieldBegin()
@@ -1735,7 +1762,9 @@ public sealed class XtCompactWriter : IDpWriter
         lastId = id;
     }
 
-    public void FieldBegin(int id, string name, int type)
+    public void FieldBegin(int id, string name, int type) => SchemaFieldBegin(id, name, type, 0, XtCompact.TypeOf(type), 0);
+
+    public void SchemaFieldBegin(int id, string name, int type, int binary, int compact, int shortTag)
     {
         if (id > XtThrift.MaxFieldId)
         {
@@ -1748,7 +1777,7 @@ public sealed class XtCompactWriter : IDpWriter
             return;
         }
 
-        Header(id, XtCompact.TypeOf(type));
+        Header(id, compact);
     }
 
     public void FieldEnd()
@@ -1846,7 +1875,7 @@ public sealed class XtCompactWriter : IDpWriter
     }
 }
 
-public sealed class XtCompactReader : IDpReader
+public sealed class XtCompactReader : IDpReader, IDpOrderedReader
 {
     private readonly DpInput input;
     private readonly Stack<int> lastIds = new();
@@ -1875,6 +1904,21 @@ public sealed class XtCompactReader : IDpReader
     {
         lastId = lastIds.Pop();
         depth -= 1;
+    }
+
+    public bool NextIs(int type, int id) => NextSchemaField(type, id, 0, XtCompact.TypeOf(type), 0);
+
+    public bool NextSchemaField(int type, int id, int binary, int compact, int shortTag)
+    {
+        int head = input.PeekAt(0);
+        int delta = head >> 4;
+        int actual = head & 15;
+        if (delta <= 0 || id != (long)lastId + delta || XtCompact.BoolFolded(actual) != compact) return false;
+        input.Advance(1);
+        lastId = id;
+        lastType = actual;
+        pendingBool = actual == XtCompact.True ? 1 : actual == XtCompact.False ? 0 : -1;
+        return true;
     }
 
     public int FieldBegin()
@@ -3194,6 +3238,7 @@ public sealed class DpXpbWriter : IDpWriter
     private readonly List<DpXpbWriteFrame> frames = new(8);
     private DpOutput cur;
     private int pendingId;
+    private int pendingTag;
 
     public DpXpbWriter(DpOutput output)
     {
@@ -3228,7 +3273,8 @@ public sealed class DpXpbWriter : IDpWriter
         var frame = Top();
         if (frame is null || frame.Kind == DpXpb.KindStruct)
         {
-            Tag(pendingId, wire);
+            if (pendingTag != 0) cur.Byte(pendingTag);
+            else Tag(pendingId, wire);
         }
         else if (frame.Kind == DpXpb.KindList)
         {
@@ -3301,7 +3347,9 @@ public sealed class DpXpbWriter : IDpWriter
         End();
     }
 
-    public void FieldBegin(int id, string name, int type)
+    public void FieldBegin(int id, string name, int type) => SchemaFieldBegin(id, name, type, 0, 0, 0);
+
+    public void SchemaFieldBegin(int id, string name, int type, int binary, int compact, int shortTag)
     {
         if (id < 0 || id > DpXpb.MaxFieldId)
         {
@@ -3309,6 +3357,7 @@ public sealed class DpXpbWriter : IDpWriter
         }
 
         pendingId = id;
+        pendingTag = shortTag;
     }
 
     public void FieldEnd()
@@ -3478,7 +3527,7 @@ internal sealed class DpXpbReadFrame
     }
 }
 
-public sealed class DpXpbReader : IDpReader
+public sealed class DpXpbReader : IDpReader, IDpOrderedReader
 {
     private readonly List<DpXpbReadFrame> frames = new(8);
     private DpInput cur;
@@ -3726,6 +3775,28 @@ public sealed class DpXpbReader : IDpReader
 
             Leave();
         }
+    }
+
+    public long MessageEnd
+    {
+        get
+        {
+            long end = Top()!.End;
+            return end >= 0 ? end : long.MaxValue;
+        }
+    }
+
+    public bool TakeScalarTag(int tag, long messageEnd)
+    {
+        if (!cur.TakeBufferedTag(tag, messageEnd)) return false;
+        lastWire = tag & 7;
+        lastId = (uint)tag >> 3;
+        return true;
+    }
+
+    public bool NextIs(int type, int id)
+    {
+        return id < 16 && type < DpType.Struct && TakeScalarTag(id * 8 + DpXpb.Wire(type), MessageEnd);
     }
 
     public int FieldBegin()
@@ -4205,6 +4276,25 @@ public sealed class DpListCodec<T> : IDpCodec<List<T>>
         return output;
     }
 
+    internal List<T> AppendPart(IDpReader reader, List<T> output)
+    {
+        reader.Expect(Wire);
+        int count = reader.ListBegin(element.Wire);
+        int start = output.Count;
+        Dp.CheckCount(start + count);
+        try
+        {
+            for (int i = 0; i < count; i++) output.Add(element.Read(reader, default!, false));
+            reader.ListEnd();
+            return output;
+        }
+        catch
+        {
+            output.RemoveRange(start, output.Count - start);
+            throw;
+        }
+    }
+
     public bool IsZero(List<T> value) => value.Count == 0;
     public List<T> Zero() => new List<T>();
 }
@@ -4289,6 +4379,20 @@ public sealed class DpMapCodec<K, V> : IDpCodec<Dictionary<K, V>> where K : notn
 // Field-level rules, once: presence, required, the zero of a format that drops zero values.
 public static class DpField
 {
+    public static bool ReadBool(IDpReader r) { r.Expect(DpType.Bool); return r.Bool(); }
+    public static sbyte ReadI8(IDpReader r) { r.Expect(DpType.SByte); return r.I8(); }
+    public static byte ReadU8(IDpReader r) { r.Expect(DpType.Byte); return r.U8(); }
+    public static short ReadI16(IDpReader r) { r.Expect(DpType.Int16); return r.I16(); }
+    public static ushort ReadU16(IDpReader r) { r.Expect(DpType.UInt16); return r.U16(); }
+    public static int ReadI32(IDpReader r) { r.Expect(DpType.Int32); return r.I32(); }
+    public static uint ReadU32(IDpReader r) { r.Expect(DpType.UInt32); return r.U32(); }
+    public static long ReadI64(IDpReader r) { r.Expect(DpType.Int64); return r.I64(); }
+    public static ulong ReadU64(IDpReader r) { r.Expect(DpType.UInt64); return r.U64(); }
+    public static float ReadF32(IDpReader r) { r.Expect(DpType.Float); return r.F32(); }
+    public static double ReadF64(IDpReader r) { r.Expect(DpType.Double); return r.F64(); }
+    public static string ReadString(IDpReader r) { r.Expect(DpType.String); return r.String(); }
+    public static byte[] ReadBinary(IDpReader r) { r.Expect(DpType.Binary); return r.Binary(); }
+
     public static R ReadRecordPart<R>(IDpReader r, IDpCodec<R> codec, R current, bool seen, bool reuse) where R : class, new()
     {
         if (!seen || !r.AbsentIsZero || current is null || codec is not DpRecordCodec<R> record)
@@ -4316,15 +4420,17 @@ public static class DpField
     public static List<T> ReadListPart<T>(IDpReader r, IDpCodec<List<T>> codec, List<T> current, bool seen)
     {
         if (!seen || !r.AbsentIsZero || current is null) return Read(r, codec, current!, true);
+        if (codec is DpListCodec<T> list) return list.AppendPart(r, current);
         var part = Read(r, codec, default!, false);
         Dp.CheckCount(current.Count + part.Count);
         current.AddRange(part);
         return current;
     }
 
-    private static void Put<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool unpacked)
+    private static void Put<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool unpacked, int binary, int compact, int shortTag)
     {
-        w.FieldBegin(id, name, codec.Wire);
+        if (binary == 0) w.FieldBegin(id, name, codec.Wire);
+        else w.SchemaFieldBegin(id, name, codec.Wire, binary, compact, shortTag);
         if (unpacked) w.Unpacked();
         codec.Write(w, value);
         w.FieldEnd();
@@ -4335,35 +4441,35 @@ public static class DpField
     private static bool NoPresence<T>(IDpCodec<T> codec) => codec.IsCollection || codec.Wire == DpType.String || codec.Wire == DpType.Binary;
 
     // required: an unset reference is an error
-    public static void Required<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, string field, bool unpacked = false)
+    public static void Required<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, string field, bool unpacked = false, int binary = 0, int compact = 0, int shortTag = 0)
     {
         if (value is null) throw new {{errorType}}("required field " + field + " is unset");
         // a format that drops empty collections (dppack) leaves one off, whatever the cardinality
         if (NoPresence(codec) && w.DropsEmpty && codec.IsZero(value)) return;
-        Put(w, id, name, codec, value, unpacked);
+        Put(w, id, name, codec, value, unpacked, binary, compact, shortTag);
     }
 
     // optional reference: unset is not written, nor an empty collection
-    public static void Optional<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T? value, bool unpacked = false) where T : class
+    public static void Optional<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T? value, bool unpacked = false, int binary = 0, int compact = 0, int shortTag = 0) where T : class
     {
         if (value is null || (codec.IsCollection && codec.IsZero(value))) return;
-        Put(w, id, name, codec, value, unpacked);
+        Put(w, id, name, codec, value, unpacked, binary, compact, shortTag);
     }
 
     // optional value type
-    public static void Optional<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T? value, bool unpacked = false) where T : struct
+    public static void Optional<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T? value, bool unpacked = false, int binary = 0, int compact = 0, int shortTag = 0) where T : struct
     {
-        if (value is { } set) Put(w, id, name, codec, set, unpacked);
+        if (value is { } set) Put(w, id, name, codec, set, unpacked, binary, compact, shortTag);
     }
 
     // implicit (no presence): a format that drops zero values leaves the zero off unless a default is declared
-    public static void Implicit<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool hasDefault, bool unpacked = false)
+    public static void Implicit<T>(IDpWriter w, int id, string name, IDpCodec<T> codec, T value, bool hasDefault, bool unpacked = false, int binary = 0, int compact = 0, int shortTag = 0)
     {
         if (value is null) return;
         if (!hasDefault && !codec.IsRecord && w.DropsZero && codec.IsZero(value)) return;
         // a string with a declared default is written while empty: absent means the default there
         if ((codec.IsCollection || !hasDefault) && NoPresence(codec) && w.DropsEmpty && codec.IsZero(value)) return;
-        Put(w, id, name, codec, value, unpacked);
+        Put(w, id, name, codec, value, unpacked, binary, compact, shortTag);
     }
 
     public static T Read<T>(IDpReader r, IDpCodec<T> codec, T current, bool reuse)

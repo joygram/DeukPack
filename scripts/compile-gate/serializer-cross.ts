@@ -53,6 +53,8 @@ function splitChild(bytes: Buffer): Buffer {
     out.uint32(10).bytes(child.buf.subarray(start, child.pos));
   }
   out.uint32(10).bytes(new Uint8Array(0));
+  // Unknown to Parent but identical to Child.y's tag: an empty child must leave it for Parent.
+  out.uint32(16).int32(42);
   return Buffer.from(out.finish());
 }
 

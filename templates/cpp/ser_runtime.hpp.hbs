@@ -737,6 +737,7 @@ public:
     virtual void StructBegin(DpFieldTable fields) = 0;
     virtual void StructEnd() = 0;
     virtual void FieldBegin(std::int32_t id, std::string_view name, DpType type) = 0;
+    virtual void SchemaFieldBegin(std::int32_t id, std::string_view name, DpType type, int, int, int) { FieldBegin(id, name, type); }
     virtual void FieldEnd() = 0;
     virtual void Bool(bool value) = 0;
     virtual void I8(std::int8_t value) = 0;
@@ -778,6 +779,7 @@ public:
     // A reader whose header the schema predicts (dppack): the next field is `id` of `type`, header consumed. A
     // miss consumes nothing. The other readers never predict.
     virtual bool NextIs(DpType, std::int32_t) { return false; }
+    virtual bool NextSchemaField(DpType type, std::int32_t id, int, int, int) { return NextIs(type, id); }
     virtual void FieldEnd() = 0;
     virtual void Expect(DpType type) = 0;
     virtual void Skip() = 0;
@@ -1088,6 +1090,10 @@ inline DpFormat DpParseFormat(std::string_view format) {
 std::unique_ptr<DpWriter> DpCreateWriter(std::string_view format, DpOutput& out);
 std::unique_ptr<DpReader> DpCreateReader(std::string_view format, DpInput& input);
 
+// A whole-record call owns its reader or writer for the duration of the callback.
+void DpWriteOnce(std::string_view format, DpOutput& out, const void* record, void (*write)(const void*, DpWriter&));
+bool DpReadOnce(std::string_view format, DpInput& input, void* record, void (*read)(void*, DpReader&));
+
 // ── codec helpers ───────────────────────────────────────────────────────
 // A generated codec is one helper call per field. What a field does (presence, required, zero, expect, the
 // loops of a collection) lives here once per type, not unrolled per field. The type is a compile-time tag
@@ -1360,10 +1366,11 @@ enum class DpCard : std::uint8_t { Required, Optional, Implicit };
 // Writes one field. Presence: an unset optional is not written, nor an empty optional collection; a field without
 // presence or declared default (implicit) is left off a format that drops zero values when it holds zero.
 // `W`: DpWriter (any format, virtual calls) or DpPackWriter itself (the dedicated path, direct calls).
-template <typename Tag, DpCard Card, bool HasDefault, bool Unpacked, typename W, typename M>
-void DpWriteField(W& w, std::int32_t id, std::string_view name, const M& member) {
+template <typename Tag, DpCard Card, bool HasDefault, bool Unpacked, int Binary, int Compact, int ShortTag, typename W, typename M>
+void DpWriteSchemaField(W& w, std::int32_t id, std::string_view name, const M& member) {
     const auto put = [&](const auto& value) {
-        w.FieldBegin(id, name, Tag::kWire);
+        if constexpr (Binary == 0 || std::is_same_v<W, DpPackWriter>) w.FieldBegin(id, name, Tag::kWire);
+        else w.SchemaFieldBegin(id, name, Tag::kWire, Binary, Compact, ShortTag);
         if constexpr (Unpacked) w.Unpacked();
         Tag::Write(w, value);
         w.FieldEnd();
@@ -1391,6 +1398,11 @@ void DpWriteField(W& w, std::int32_t id, std::string_view name, const M& member)
         }
         put(member);
     }
+}
+
+template <typename Tag, DpCard Card, bool HasDefault, bool Unpacked, typename W, typename M>
+void DpWriteField(W& w, std::int32_t id, std::string_view name, const M& member) {
+    DpWriteSchemaField<Tag, Card, HasDefault, Unpacked, 0, 0, 0>(w, id, name, member);
 }
 
 // Reads one field into its member. An optional is engaged (with the owning record's allocator when its value

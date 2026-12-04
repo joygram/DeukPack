@@ -256,7 +256,7 @@ func compatWriteSequence[T any](w *compatWriter, f compatFieldSpec, values []T) 
 
 // Consume a schema-expected header only on a complete match. All other
 // encodings, including explicit compact field IDs, use the regular decoder.
-func (r *compatReader) matchThriftField(id int, typ byte, last *int) bool {
+func (r *compatReader) matchThriftField(id int, typ, compactType byte, last *int) bool {
 	b := r.input.b
 	if r.compact {
 		delta := id - *last
@@ -264,7 +264,7 @@ func (r *compatReader) matchThriftField(id int, typ byte, last *int) bool {
 			return false
 		}
 		code := b[0] & 15
-		if code != thCompact[typ] && !(typ == 2 && code == 2) { return false }
+		if code != compactType && !(typ == 2 && code == 2) { return false }
 		r.flag = code
 		r.input.b = b[1:]
 	} else {

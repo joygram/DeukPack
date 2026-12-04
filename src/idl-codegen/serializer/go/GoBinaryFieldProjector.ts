@@ -1,6 +1,7 @@
+import { thriftCompactType } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema, CanonicalType } from '../../contracts/CanonicalObjectSchema';
-import { goThriftField } from './GoThriftFieldProjector';
-import { goProtobufField } from './GoProtobufFieldProjector';
+import { goThriftField, goThriftType } from './GoThriftFieldProjector';
+import { goProtobufField, goProtobufWire } from './GoProtobufFieldProjector';
 import { toPascalCase } from '../../lang/NamingConvention';
 import { scopedTypeName } from '../../lang/TypeNameScope';
 
@@ -16,6 +17,8 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
     const reads: string[] = [];
     const protobufWrites: string[] = [];
     const protobufReads: string[] = [];
+    const orderedProtobufReads: string[] = [];
+    const protobufMethods: string[] = [];
     const clearDefaults: string[] = [];
     const required: string[] = [];
     const children: string[] = [];
@@ -33,7 +36,15 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
       const [thriftWrite, thriftRead] = goThriftField(field, project);
       protobufWrites.push(`{ ${pbWrite} }`);
       writes.push(thriftWrite);
-      protobufReads.push(`case ${id}: ${pbRead}`);
+      if (field.id > 0 && field.id < 16 && (field.type.kind === 'scalar' || field.type.kind === 'enum')) {
+        const wire = goProtobufWire(tag);
+        const method = `dpReadProtobufField${index}`;
+        protobufMethods.push(`func (v *${name}) ${method}(r *compatReader) { ${pbRead} }`);
+        orderedProtobufReads.push(`if len(r.input.b)>0 && r.input.b[0]==${field.id * 8 + wire} { r.input.b=r.input.b[1:]; r.typ=${wire}; v.${method}(r) }`);
+        protobufReads.push(`case ${id}: v.${method}(r)`);
+      } else {
+        protobufReads.push(`case ${id}: ${pbRead}`);
+      }
       const retain = field.default.kind === 'value' && field.cardinality !== 'required' &&
         (field.cardinality === 'optional' || kind < 16);
       keepDefaults ||= retain;
@@ -48,8 +59,8 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
       const method = `dpReadThriftField${index}`;
       thriftMethods.push(`func (v *${name}) ${method}(r *compatReader) { ${thriftRead} }`);
       const decode = `v.${method}(r)${needed ? `; seen[${index}] = true` : ''}`;
-      orderedReads.push(`if r.matchThriftField(${field.id},thType[${kind}],&last) { v.${method}(r) }${needed ? ` else { orderedUntil=${index}; goto thriftFallback }` : ''}`);
-      reads.push(`case ${id}: if r.typ!=thType[${kind}] {fmtFail("thrift wire type mismatch")}; ${decode}`);
+      orderedReads.push(`if r.matchThriftField(${field.id},${goThriftType(tag)},${thriftCompactType(goThriftType(tag))},&last) { v.${method}(r) }${needed ? ` else { orderedUntil=${index}; goto thriftFallback }` : ''}`);
+      reads.push(`case ${id}: if r.typ!=${goThriftType(tag)} {fmtFail("thrift wire type mismatch")}; ${decode}`);
     });
     return [
       `var dpFields${name} = []compatFieldSpec{`, ...descriptors, '}',
@@ -59,7 +70,7 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
       'fmtDepth(r.depth)',
       `if !merge { var zero ${name}; *v = zero; if !r.proto { v.dpDefaults() }`,
       ...(keepDefaults ? ['if r.proto { v.dpDefaults()', ...clearDefaults, '}'] : []), '}',
-      'if r.proto { for len(r.input.b)>0 { id,typ:=pbKey(&r.input); r.typ=typ; switch id {',
+      'if r.proto {', ...orderedProtobufReads, 'for len(r.input.b)>0 { id,typ:=pbKey(&r.input); r.typ=typ; switch id {',
       ...protobufReads, 'default: pbSkip(&r.input,id,typ,r.depth) } }', ...children, 'return }',
       ...(required.length ? [`orderedUntil := ${record.fields.length}`] : []),
       'last := 0', ...orderedReads,
@@ -69,7 +80,7 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
       ...reads, 'default: r.skipField(id)', '} }',
       ...(required.length ? ['if !r.proto {', ...required, '}'] : []),
       '}',
-      ...thriftMethods,
+      ...thriftMethods, ...protobufMethods,
       `func (v *${name}) dpDecodeWhole(r *compatReader) { var next ${name}; next.dpDecodeFields(r,false)`,
       'if len(r.input.b)!=0 { fmtFail("trailing bytes") }; *v=next', '}',
     ].join('\n');

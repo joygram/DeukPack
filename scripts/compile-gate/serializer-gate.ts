@@ -1425,6 +1425,15 @@ export function malformedCases(record: SerRecord, filled: RecordValue): { name: 
       add('huge-length', format, format === 'xtbinary' ? [...head, 0x7f, 0xff, 0xff, 0xff] : [...head, 0xff, 0xff, 0xff, 0xff, 0x0f]);
     }
   }
+  const stringField = record.fields.find(isScalar('string'));
+  if (stringField) {
+    const compact = fieldHeader('xtcompact', stringField.id, 'String');
+    add('invalid-utf8', 'xtcompact', [...compact, 2, 0xc0, 0x80, 0]);
+    if (record.proto) {
+      const badString = protobuf.Writer.create().uint32(stringField.id * 8 + 2).bytes(Uint8Array.of(0xc0, 0x80));
+      add('invalid-utf8', 'xpb', Buffer.from(badString.finish()));
+    }
+  }
   add('bad-magic', 'dppack', [0x44, 0x51, 0x03, 2, 0]);
 
   if (record.proto) {

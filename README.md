@@ -235,7 +235,7 @@ Windows x64, i7-13700K, one worker. After 100,000 warm-up round trips, each lang
 
 ### Go protocol performance
 
-[Compatibility codec throughput by language (same wire format)](docs/public/BENCHMARK_COMPAT.md) · [Six-language measurements against native dppack and official libraries](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [Compatibility throughput with dppack = 100](docs/public/BENCHMARK_DP_SCORES.md)
+[Compatibility codec throughput by language (same wire format)](docs/public/BENCHMARK_COMPAT.md) · [Six-language measurements against native dppack and official libraries](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [Compatibility throughput with dppack = 100](docs/public/BENCHMARK_DP_SCORES.md) · [Seven-language compatibility benchmarks and allocation measurements](docs/public/BENCHMARK_SCHEMA_FIELDS.md)
 
 Run `npm run bench:go:compare` for the Go codecs and official libraries. The [Go performance table and samples](docs/public/languages/go.md#go-benchmarks) include the 3.2.0 compatibility codecs.
 

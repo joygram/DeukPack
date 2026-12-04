@@ -49,7 +49,14 @@ public static partial class {{recordName}}Codec
     {
 {{{readDeclarations}}}
         r.StructBegin(DpFields);
-        if (r is DpPackReader dp)
+        if (r is DpXpbReader pb)
+        {
+{{#if protobufReads}}
+            long messageEnd = pb.MessageEnd;
+{{{protobufReads}}}
+{{/if}}
+        }
+        else if (r is IDpOrderedReader dp)
         {
 {{{orderedReads}}}
         }

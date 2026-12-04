@@ -130,11 +130,7 @@ macro_rules! own {
             concat!($format, " (DeukPack)"),
             &|| $value.dp_pack($format).expect("pack"),
             &|data| {
-                if $format == "dppack" {
-                    std::hint::black_box(dp_direct_unpack::<$ours>(data, $record).expect("unpack"));
-                } else {
-                    std::hint::black_box(<$ours>::dp_unpack(data.to_vec(), $format).expect("unpack"));
-                }
+                std::hint::black_box(<$ours>::dp_unpack_slice(data, $format).expect("unpack"));
             },
         );
     };

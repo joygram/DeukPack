@@ -87,10 +87,13 @@ public:
         if (--depth_ == 0) out_.Flush();
     }
 
-    void FieldBegin(std::int32_t id, std::string_view, DpType type) override {
+    void FieldBegin(std::int32_t id, std::string_view name, DpType type) override {
+        SchemaFieldBegin(id, name, type, detail::ThriftType(type), 0, 0);
+    }
+    void SchemaFieldBegin(std::int32_t id, std::string_view, DpType , int binary, int, int) override {
         detail::CheckThriftFieldId(id);
         std::uint8_t* at = out_.Reserve(3);
-        *at = detail::ThriftType(type);
+        *at = static_cast<std::uint8_t>(binary);
         detail::StoreFixed(at + 1, static_cast<std::uint16_t>(id), false);
         out_.Commit(at + 3);
     }
@@ -158,6 +161,17 @@ public:
     void StructBegin(DpFieldTable) override { detail::CheckDepth(++depth_); }
 
     void StructEnd() override { depth_ -= 1; }
+
+    bool NextIs(DpType type, std::int32_t id) override {
+        return NextSchemaField(type, id, detail::ThriftType(type), 0, 0);
+    }
+
+    bool NextSchemaField(DpType, std::int32_t id, int code, int, int) override {
+        if (input_.PeekAt(0) != code || input_.PeekAt(1) != (id >> 8) || input_.PeekAt(2) != (id & 255)) return false;
+        input_.Advance(3);
+        last_ = code;
+        return true;
+    }
 
     std::int32_t FieldBegin() override {
         const std::uint8_t type = input_.Byte();
@@ -374,13 +388,16 @@ public:
         if (--depth_ == 0) out_.Flush();
     }
 
-    void FieldBegin(std::int32_t id, std::string_view, DpType type) override {
+    void FieldBegin(std::int32_t id, std::string_view name, DpType type) override {
+        SchemaFieldBegin(id, name, type, 0, detail::CompactType(type), 0);
+    }
+    void SchemaFieldBegin(std::int32_t id, std::string_view, DpType type, int, int compact, int) override {
         detail::CheckThriftFieldId(id);
         if (type == DpType::Bool) {
             pending_bool_id_ = id;
             return;
         }
-        Header(id, detail::CompactType(type));
+        Header(id, static_cast<std::uint8_t>(compact));
     }
 
     void FieldEnd() override {}
@@ -472,6 +489,22 @@ public:
     void StructEnd() override {
         depth_ -= 1;
         last_id_ = last_ids_[depth_];
+    }
+
+    bool NextIs(DpType type, std::int32_t id) override {
+        return NextSchemaField(type, id, 0, detail::CompactType(type), 0);
+    }
+
+    bool NextSchemaField(DpType, std::int32_t id, int, int compact, int) override {
+        const int head = input_.PeekAt(0);
+        const int delta = head >> 4;
+        const auto actual = static_cast<std::uint8_t>(head & 15);
+        if (delta <= 0 || id != static_cast<std::int64_t>(last_id_) + delta || detail::FoldCompactBool(actual) != compact) return false;
+        input_.Advance(1);
+        last_id_ = id;
+        last_ = actual;
+        pending_bool_ = actual == detail::kCtTrue ? 1 : actual == detail::kCtFalse ? 0 : -1;
+        return true;
     }
 
     std::int32_t FieldBegin() override {
@@ -1616,9 +1649,13 @@ public:
         End();
     }
 
-    void FieldBegin(std::int32_t id, std::string_view, DpType) override {
+    void FieldBegin(std::int32_t id, std::string_view name, DpType type) override {
+        SchemaFieldBegin(id, name, type, 0, 0, 0);
+    }
+    void SchemaFieldBegin(std::int32_t id, std::string_view, DpType , int, int, int short_tag) override {
         if (id < 0 || static_cast<std::uint32_t>(id) > detail::kPbMaxFieldId) detail::PbFieldIdOverRange(id);
         pending_id_ = static_cast<std::uint32_t>(id);
+        pending_tag_ = static_cast<std::uint8_t>(short_tag);
     }
 
     void FieldEnd() override {}
@@ -1742,7 +1779,8 @@ private:
     // entry's key / value tag.
     void Begin(unsigned wire) {
         if (frames_.empty() || frames_.back().kind == detail::kPbStruct) {
-            Tag(pending_id_, wire);
+            if (pending_tag_) out_.Byte(pending_tag_);
+            else Tag(pending_id_, wire);
             return;
         }
         Frame& frame = frames_.back();
@@ -1797,6 +1835,7 @@ private:
     DpOutput& out_;
     detail::FrameStack<Frame, kDpMaxDepth + 2> frames_;
     std::uint32_t pending_id_ = 0;
+    std::uint8_t pending_tag_ = 0;
     bool unpacked_next_ = false;
 };
 
@@ -1830,6 +1869,22 @@ public:
             if (in_.Offset() != end) detail::Fail("message frame misaligned");
             Leave();
         }
+    }
+
+    bool NextIs(DpType type, std::int32_t id) override {
+        return NextSchemaField(type, id, 0, 0, id < 16 && type < DpType::Struct ? id * 8 + detail::PbWire(type) : 0);
+    }
+
+    bool NextSchemaField(DpType, std::int32_t id, int, int, int short_tag) override {
+        if (!short_tag) return false;
+        if (frames_.empty()) return false;
+        const auto end = frames_.back().end;
+        if (end != detail::kPbOpen && in_.Offset() >= end) return false;
+        if (in_.PeekAt(0) != short_tag) return false;
+        in_.Advance(1);
+        last_wire_ = short_tag & 7;
+        last_id_ = static_cast<std::uint32_t>(id);
+        return true;
     }
 
     std::int32_t FieldBegin() override {
@@ -2147,6 +2202,40 @@ private:
 };
 
 // ── run-time selection ──────────────────────────────────────────────────
+
+namespace {
+template<class Types, class Function>
+decltype(auto) WithBinaryCodec(DpFormat format, auto& io, Function&& use, auto&& fallback) {
+    switch (format) {
+        case DpFormat::XtBinary: {
+            typename Types::Binary codec(io);
+            return use(codec);
+        }
+        case DpFormat::XtCompact: {
+            typename Types::Compact codec(io);
+            return use(codec);
+        }
+        case DpFormat::Xpb: {
+            typename Types::Protobuf codec(io);
+            return use(codec);
+        }
+        default: return use(*fallback());
+    }
+}
+
+struct ReaderTypes { using Binary = XtBinaryReader; using Compact = XtCompactReader; using Protobuf = DpXpbReader; };
+struct WriterTypes { using Binary = XtBinaryWriter; using Compact = XtCompactWriter; using Protobuf = DpXpbWriter; };
+} // namespace
+
+void DpWriteOnce(std::string_view format, DpOutput& out, const void* record, void (*write)(const void*, DpWriter&)) {
+    WithBinaryCodec<WriterTypes>(DpParseFormat(format), out, [&](DpWriter& w) { write(record, w); },
+                                 [&] { return DpCreateWriter(format, out); });
+}
+
+bool DpReadOnce(std::string_view format, DpInput& input, void* record, void (*read)(void*, DpReader&)) {
+    return WithBinaryCodec<ReaderTypes>(DpParseFormat(format), input, [&](DpReader& r) { read(record, r); return r.AtEnd(); },
+                                       [&] { return DpCreateReader(format, input); });
+}
 
 // The run-time path: a writer or reader behind the abstract interface.
 std::unique_ptr<DpWriter> DpCreateWriter(std::string_view format, DpOutput& out) {

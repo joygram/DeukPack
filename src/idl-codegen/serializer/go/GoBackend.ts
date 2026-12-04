@@ -6,6 +6,7 @@ import type { SerializerBackend } from '../SerializerPlan';
 import { planType, planSchema } from '../SerializerPlan';
 import { scopedTypeName } from '../../lang/TypeNameScope';
 import { toPascalCase } from '../../lang/NamingConvention';
+import { goThriftTypeTable } from './GoThriftFieldProjector';
 import { goBinaryFields } from './GoBinaryFieldProjector';
 import { goWireCode } from './GoWireProjector';
 
@@ -107,6 +108,7 @@ export function goSerializer(root: string): SerializerBackend {
         goWireCode(schema, project),
         goFormatSupport(schema),
         goBinaryFields(schema, project),
+        goThriftTypeTable,
         ...['formats.inc', 'protobuf.inc', 'thrift.inc', 'binary-fields.inc'].map(template),
       ];
       return [{ artifact: 'ser-runtime', path: 'dp_codec.go', content: sections.join('\n') }];

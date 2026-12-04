@@ -1,8 +1,8 @@
 // DeukPack codecs of one IDL file: one helper call per field. Generated: edit the schema, not this file.
 import {
-  dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
+  DpType, DpXpbReader, DpXpbWriter, dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
   dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead, dpReadMergedPart, dpReadListPart,
-  dpMissing, dpMissingSelf, dpAbsent, dpPack, dpUnpack, dpSameBytes,
+  dpMissing, dpMissingSelf, dpAbsent, dpPackRecord, dpUnpack, dpSameBytes,
   dpx, dpxFail, dpxRoom, dpxVarint, dpxString, dpxBinary, dpxUnset, dpxEnter, dpxPack, dpxNeed, dpxView,
   dpxDescend, dpxReadVarint, dpxCount, dpxBool, dpxReadString, dpxReadBinary, dpxMismatch, dpxSkip, dpxUnpack,
 } from './{{runtimeModule}}.js';
@@ -35,6 +35,14 @@ export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
 
   write(record, w) {
     w.structBegin({{recordName}}Fields);
+{{#if proto}}
+    if (w instanceof DpXpbWriter && w.constructor === DpXpbWriter) {
+      const out = w.fieldOutput;
+{{{protobufWrite}}}
+      w.structEnd();
+      return;
+    }
+{{/if}}
 {{{writeBody}}}
     w.structEnd();
   },
@@ -42,6 +50,13 @@ export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
   read(record, r, merging = false) {
     r.structBegin({{recordName}}Fields);
 {{{seenDeclarations}}}
+{{#if protobufRead}}
+    if (r instanceof DpXpbReader && r.constructor === DpXpbReader) {
+      const input = r.fieldInput;
+      const messageEnd = r.messageEnd;
+{{{protobufRead}}}
+    } else
+{{/if}}
     if (r.nextIs) {
 {{{orderedReads}}}
     }
@@ -66,7 +81,7 @@ export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
 
   pack: (record, format) => (format === 'dppack'
     ? dpxPack({{recordName}}_dpw, record)
-    : dpPack({{recordName}}Codec, record, format)),
+    : dpPackRecord({{recordName}}Codec, record, format)),
   unpack: (data, format) => (format === 'dppack' && data instanceof Uint8Array
     ? dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}')
     : dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}')),

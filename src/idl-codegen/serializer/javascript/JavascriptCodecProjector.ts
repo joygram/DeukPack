@@ -1,3 +1,5 @@
+import { headerArguments } from '../CompatibilityHeader';
+import { writeScriptScalar, writeProtobufField, readProtobufScalar } from '../ScriptScalarField';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import {
   projectJavascriptEnum,
@@ -23,6 +25,8 @@ export interface JavascriptCodecRecordPlan {
   readonly equalsBody: string;
   readonly fields: readonly { readonly id: number; readonly schemaName: string }[];
   readonly writeBody: string;
+  readonly protobufWrite: string;
+  readonly protobufRead: string;
   readonly readCases: string;
   readonly orderedReads: string;
   readonly requiredChecks: string;
@@ -165,6 +169,8 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
     const zeroBody: string[] = [];
     const equalsBody: string[] = [];
     const writeBody: string[] = [];
+    const protobufWrite: string[] = [];
+    const protobufRead: string[] = [];
     const readCases: string[] = [];
     const orderedReads: string[] = [];
     const requiredChecks: string[] = [];
@@ -181,8 +187,11 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
       codecConsts.push(`const ${codec} = ${codecOf(field.node, typeContext, first)};`);
       collect(field.node, typeContext, heldRecords, usedEnums);
 
-      const unpacked = field.unpacked ? ', true' : '';
-      if (field.cardinality === 'required') {
+      protobufWrite.push(...writeProtobufField(field, name, context.memberName, codec, typeContext));
+      const unpacked = `, ${field.unpacked}, ${headerArguments(field)}`;
+      if (field.node.kind === 'scalar') {
+        writeBody.push(...writeScriptScalar(field, field.node, name, context.memberName, codec));
+      } else if (field.cardinality === 'required') {
         writeBody.push(`dpWriteRequired(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, '${plan.name}.${field.schemaName}'${unpacked});`);
       } else if (field.cardinality === 'optional') {
         writeBody.push(`dpWriteOptional(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}${unpacked});`);
@@ -217,10 +226,15 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
       const take = isRecord || isKeyed
         ? `dpReadMergedPart(r, ${codec}, ${previous})`
         : isList ? `dpReadListPart(r, ${codec}, ${previous})` : `dpRead(r, ${codec})`;
-      readCases.push(`case ${field.id}: ${member} = ${take};${trackRead ? ` seen${field.id} = true;` : ''} break;`);
+      const read = field.node.kind === 'scalar'
+        ? `r.expect(${codec}.wire); ${member} = r.${field.node.op}();`
+        : `${member} = ${take};`;
+      readCases.push(`case ${field.id}: ${read}${trackRead ? ` seen${field.id} = true;` : ''} break;`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
-      orderedReads.push(`if (r.nextIs(${codec}.wire, ${field.id})) { ${member} = ${codec}.take(r);${trackRead ? ` seen${field.id} = true;` : ''} }`);
+      const orderedValue = field.node.kind === 'scalar' ? `r.${field.node.op}()` : `${codec}.take(r)`;
+      protobufRead.push(...readProtobufScalar(field, member, trackRead));
+      orderedReads.push(`if (r.nextIs(${codec}.wire, ${field.id}, ${headerArguments(field)})) { ${member} = ${orderedValue};${trackRead ? ` seen${field.id} = true;` : ''} }`);
       if (trackRead) seenDeclarations.push(`let seen${field.id} = false;`);
 
       const isCollection = field.node.kind === 'list' || field.node.kind === 'set' || field.node.kind === 'map';
@@ -273,6 +287,8 @@ export function projectJavascriptCodec(schema: CanonicalObjectSchema): Javascrip
         equalsBody: indentBlock(equalsBody, 2),
         fields: plan.fields.map((field) => ({ id: field.id, schemaName: field.schemaName })),
         writeBody: indentBlock(writeBody, 4),
+        protobufWrite: indentBlock(protobufWrite, 6),
+        protobufRead: indentBlock(protobufRead, 6),
         readCases: indentBlock(readCases, 8),
         orderedReads: indentBlock(orderedReads, 6),
         requiredChecks: indentBlock(requiredChecks, 4),

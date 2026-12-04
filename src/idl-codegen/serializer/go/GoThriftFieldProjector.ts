@@ -1,13 +1,23 @@
+import { thriftCompactType } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema, CanonicalType } from '../../contracts/CanonicalObjectSchema';
 import { toPascalCase } from '../../lang/NamingConvention';
 
 type Field = CanonicalObjectSchema['records'][number]['fields'][number];
 type Project = (t: CanonicalType) => [string, string];
 
+// Indexed by the same wire tag used by the reflective fallback. Typed fields use a literal.
+const thriftTypes = [0, 0, 2, 3, 3, 6, 6, 8, 8, 10, 10, 4, 4, 11, 11, 12, 15, 14, 13];
+export const goThriftTypeTable = `var thType = [...]byte{${thriftTypes.join(', ')}}`;
+export function goThriftType(tag: string): number {
+  const code = thriftTypes[tag.charCodeAt(0) - 65];
+  if (!code) throw new Error(`unknown Go field tag: ${tag}`);
+  return code;
+}
+
 export function goThriftField(field: Field, project: Project): [string, string] {
   const member = 'v.' + toPascalCase(field.schemaName);
   const type = field.type;
-  const code = (t: CanonicalType) => `thType[wire(${JSON.stringify(project(t)[1])})]`;
+  const code = (t: CanonicalType) => goThriftType(project(t)[1]);
   function body(t: CanonicalType, value: string, wr: boolean, level: number): string {
     const [gt, tag] = project(t);
     const stream = wr ? 'w' : 'r';
@@ -96,7 +106,7 @@ export function goThriftField(field: Field, project: Project): [string, string] 
   const pointer = field.cardinality === 'optional' && !collection && type.kind !== 'record';
   const value = (pointer ? '*' : '') + member;
   const bool = project(type)[1] === 'C' ? value : 'false';
-  let write = `if w.fieldHeader(${field.id},${code(type)},${bool},&w.last) { ${body(type, value, true, 1)} }`;
+  let write = `if w.schemaFieldHeader(${field.id},${code(type)},${thriftCompactType(code(type))},${bool},&w.last) { ${body(type, value, true, 1)} }`;
   if (pointer || type.kind === 'record')
     write =
       `if ${member}!=nil { ${write} }` +

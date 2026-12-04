@@ -1,4 +1,3 @@
-var thType = [...]byte{2: 2, 3: 3, 4: 3, 5: 6, 6: 6, 7: 8, 8: 8, 9: 10, 10: 10, 11: 4, 12: 4, 13: 11, 14: 11, 15: 12, 16: 15, 17: 14, 18: 13}
 var thCompact = [...]byte{2: 1, 3: 3, 4: 7, 6: 4, 8: 5, 10: 6, 11: 8, 12: 12, 13: 11, 14: 10, 15: 9}
 var thFromCompact = [...]byte{0, 2, 2, 3, 6, 8, 10, 4, 11, 15, 14, 13, 12}
 
@@ -36,8 +35,11 @@ func (w *thriftOut) record(v reflect.Value, d int) {
 	w.b = append(writer.b, 0)
 }
 func (w *thriftOut) fieldHeader(id int, t byte, truth bool, last *int) bool {
+	return w.schemaFieldHeader(id, t, thCT(t), truth, last)
+}
+
+func (w *thriftOut) schemaFieldHeader(id int, t, c byte, truth bool, last *int) bool {
 	if w.compact {
-		c := thCT(t)
 		if t == 2 && !truth {
 			c = 2
 		}

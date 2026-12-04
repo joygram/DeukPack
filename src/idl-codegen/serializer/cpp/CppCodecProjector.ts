@@ -1,3 +1,4 @@
+import { headerArguments } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import { projectCppEnum, projectCppRecord } from '../../backend/cpp/CppProjector';
 import type { CppAllocatorMode, CppTypeContext } from '../../backend/cpp/CppContext';
@@ -214,7 +215,7 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
       const type: CppTypeContext = { ...context, declaredType: context.valueType };
       const tag = tagOf(field.node, type);
       const card = CARD[field.cardinality];
-      const put = `${NS}::DpWriteField<${tag}, ${card}, ${field.declaredDefault}, ${field.unpacked}>(w, ${field.id}, "${field.schemaName}", ${member});`;
+      const put = `${NS}::DpWriteSchemaField<${tag}, ${card}, ${field.declaredDefault}, ${field.unpacked}, ${headerArguments(field)}>(w, ${field.id}, "${field.schemaName}", ${member});`;
       // A field a codec leaves off the wire while it holds its default (SERIALIZER_CONTRACT presence): an implicit
       // scalar or enum, compared to the same member of the record's default value (`base`); a float by its bits.
       const omittable =
@@ -258,7 +259,7 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
       orderedReads.push(
-        `if (r.NextIs(${tag}::kWire, ${field.id})) { ${NS}::DpTakeField<${tag}>(r, record, ${member});${seen ? ` ${seen} = true;` : ''} }`,
+        `if (r.NextSchemaField(${tag}::kWire, ${field.id}, ${headerArguments(field)})) { ${NS}::DpTakeField<${tag}>(r, record, ${member});${seen ? ` ${seen} = true;` : ''} }`,
       );
 
       if (field.cardinality === 'required') {

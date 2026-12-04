@@ -272,8 +272,10 @@ impl DpOutput {
 }
 
 // The readable window over one in-memory buffer. Offsets are absolute in the buffer.
-pub struct DpInput {
-    data: Vec<u8>,
+pub type DpInput = DpInputBuffer<Vec<u8>>;
+
+pub struct DpInputBuffer<B> {
+    data: B,
     pos: usize,
     end: usize,
 }
@@ -284,10 +286,10 @@ pub struct DpWindow {
     end: usize,
 }
 
-impl DpInput {
-    pub fn new(data: Vec<u8>) -> Self {
+impl<B: std::ops::Deref<Target = [u8]>> DpInputBuffer<B> {
+    pub fn new(data: B) -> Self {
         let end = data.len();
-        DpInput { data, pos: 0, end }
+        Self { data, pos: 0, end }
     }
 
     pub fn ensure(&self, count: usize) -> bool {
@@ -451,6 +453,7 @@ pub trait DpWriter {
     fn struct_begin(&mut self, fields: DpFieldTable) -> DpResult<()>;
     fn struct_end(&mut self) -> DpResult<()>;
     fn field_begin(&mut self, id: i32, name: &str, ty: DpType) -> DpResult<()>;
+    fn schema_field_begin(&mut self, id: i32, name: &str, ty: DpType, _: (u8, u8, u8)) -> DpResult<()> { self.field_begin(id, name, ty) }
     fn field_end(&mut self) -> DpResult<()>;
     fn bool_(&mut self, value: bool) -> DpResult<()>;
     fn i8(&mut self, value: i8) -> DpResult<()>;
@@ -498,6 +501,9 @@ pub trait DpReader {
     fn field_begin(&mut self) -> DpResult<i32>;
     // A reader whose header the schema predicts (dppack): the next field is `id` of `ty`, header consumed. A miss
     // consumes nothing. The other readers never predict.
+    fn next_schema_field(&mut self, ty: DpType, id: u32, _binary: u8, _compact: u8, _short_tag: u8) -> bool {
+        self.next_is(ty, id)
+    }
     fn next_is(&mut self, _ty: DpType, _id: u32) -> bool {
         false
     }
@@ -646,14 +652,14 @@ impl<'a> DpWriter for DpPackWriter<'a> {
     }
 }
 
-pub struct DpPackReader<'a> {
-    input: &'a mut DpInput,
+pub struct DpPackReader<'a, B = Vec<u8>> {
+    input: &'a mut DpInputBuffer<B>,
     depth: usize,
     last: u8,
 }
 
-impl<'a> DpPackReader<'a> {
-    pub fn new(input: &'a mut DpInput) -> Self {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpPackReader<'a, B> {
+    pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
         DpPackReader { input, depth: 0, last: 0 }
     }
 
@@ -704,7 +710,7 @@ impl<'a> DpPackReader<'a> {
     }
 }
 
-impl<'a> DpReader for DpPackReader<'a> {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for DpPackReader<'a, B> {
     fn absent_is_empty(&self) -> bool {
         true
     }
@@ -909,9 +915,12 @@ impl<'a> DpWriter for XtBinaryWriter<'a> {
         self.depth -= 1;
         Ok(())
     }
-    fn field_begin(&mut self, id: i32, _name: &str, ty: DpType) -> DpResult<()> {
+    fn field_begin(&mut self, id: i32, name: &str, ty: DpType) -> DpResult<()> {
+        self.schema_field_begin(id, name, ty, (thrift_type(ty)?, 0, 0))
+    }
+    fn schema_field_begin(&mut self, id: i32, _: &str, _: DpType, (binary, _, _): (u8, u8, u8)) -> DpResult<()> {
         check_thrift_field_id(id)?;
-        self.out.byte(thrift_type(ty)?);
+        self.out.byte(binary);
         self.out.u16(id as u16, false);
         Ok(())
     }
@@ -995,14 +1004,14 @@ impl<'a> DpWriter for XtBinaryWriter<'a> {
     }
 }
 
-pub struct XtBinaryReader<'a> {
-    input: &'a mut DpInput,
+pub struct XtBinaryReader<'a, B = Vec<u8>> {
+    input: &'a mut DpInputBuffer<B>,
     depth: usize,
     last: u8,
 }
 
-impl<'a> XtBinaryReader<'a> {
-    pub fn new(input: &'a mut DpInput) -> Self {
+impl<'a, B: std::ops::Deref<Target = [u8]>> XtBinaryReader<'a, B> {
+    pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
         XtBinaryReader { input, depth: 0, last: 0 }
     }
     fn count(&mut self) -> DpResult<usize> {
@@ -1055,7 +1064,7 @@ impl<'a> XtBinaryReader<'a> {
     }
 }
 
-impl<'a> DpReader for XtBinaryReader<'a> {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for XtBinaryReader<'a, B> {
     fn at_end(&mut self) -> bool {
         self.input.at_end()
     }
@@ -1067,6 +1076,20 @@ impl<'a> DpReader for XtBinaryReader<'a> {
         self.depth -= 1;
         Ok(())
     }
+    fn next_is(&mut self, ty: DpType, id: u32) -> bool {
+        let Ok(code) = thrift_type(ty) else { return false };
+        self.next_schema_field(ty, id, code, 0, 0)
+    }
+
+    fn next_schema_field(&mut self, _: DpType, id: u32, code: u8, _: u8, _: u8) -> bool {
+        if self.input.peek_at(0) != i32::from(code) || self.input.peek_at(1) != (id >> 8) as i32 || self.input.peek_at(2) != (id & 255) as i32 {
+            return false;
+        }
+        if self.input.advance(3).is_err() { return false; }
+        self.last = code;
+        true
+    }
+
     fn field_begin(&mut self) -> DpResult<i32> {
         let ty = self.input.byte()?;
         if ty == 0 {
@@ -1268,14 +1291,16 @@ impl<'a> DpWriter for XtCompactWriter<'a> {
         self.last_id = self.last_ids.pop().unwrap_or(0);
         Ok(())
     }
-    fn field_begin(&mut self, id: i32, _name: &str, ty: DpType) -> DpResult<()> {
+    fn field_begin(&mut self, id: i32, name: &str, ty: DpType) -> DpResult<()> {
+        self.schema_field_begin(id, name, ty, (0, compact_type(ty)?, 0))
+    }
+    fn schema_field_begin(&mut self, id: i32, _: &str, ty: DpType, (_, compact, _): (u8, u8, u8)) -> DpResult<()> {
         check_thrift_field_id(id)?;
         if ty == DpType::Bool {
             self.pending_bool_id = id;
             return Ok(());
         }
-        let ct = compact_type(ty)?;
-        self.header(id, ct);
+        self.header(id, compact);
         Ok(())
     }
     fn field_end(&mut self) -> DpResult<()> {
@@ -1375,16 +1400,16 @@ impl<'a> DpWriter for XtCompactWriter<'a> {
     }
 }
 
-pub struct XtCompactReader<'a> {
-    input: &'a mut DpInput,
+pub struct XtCompactReader<'a, B = Vec<u8>> {
+    input: &'a mut DpInputBuffer<B>,
     last_id: i32,
     last_ids: Vec<i32>,
     last: u8,
     pending_bool: i32,
 }
 
-impl<'a> XtCompactReader<'a> {
-    pub fn new(input: &'a mut DpInput) -> Self {
+impl<'a, B: std::ops::Deref<Target = [u8]>> XtCompactReader<'a, B> {
+    pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
         XtCompactReader { input, last_id: 0, last_ids: Vec::new(), last: 0, pending_bool: -1 }
     }
     fn length(&mut self) -> DpResult<usize> {
@@ -1446,7 +1471,7 @@ impl<'a> XtCompactReader<'a> {
     }
 }
 
-impl<'a> DpReader for XtCompactReader<'a> {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for XtCompactReader<'a, B> {
     fn at_end(&mut self) -> bool {
         self.input.at_end()
     }
@@ -1460,6 +1485,25 @@ impl<'a> DpReader for XtCompactReader<'a> {
         self.last_id = self.last_ids.pop().unwrap_or(0);
         Ok(())
     }
+    fn next_is(&mut self, ty: DpType, id: u32) -> bool {
+        let Ok(code) = compact_type(ty) else { return false };
+        self.next_schema_field(ty, id, 0, code, 0)
+    }
+
+    fn next_schema_field(&mut self, _: DpType, id: u32, _: u8, compact: u8, _: u8) -> bool {
+        let head = self.input.peek_at(0);
+        let delta = head >> 4;
+        let actual = (head & 15) as u8;
+        if delta <= 0 || i64::from(id) != i64::from(self.last_id) + i64::from(delta) || compact != fold_compact_bool(actual) {
+            return false;
+        }
+        if self.input.advance(1).is_err() { return false; }
+        self.last_id = id as i32;
+        self.last = actual;
+        self.pending_bool = if actual == CT_TRUE { 1 } else if actual == CT_FALSE { 0 } else { -1 };
+        true
+    }
+
     fn field_begin(&mut self) -> DpResult<i32> {
         let head = self.input.byte()?;
         if head == 0 {
@@ -2081,19 +2125,19 @@ fn id_by_key(fields: DpFieldTable, key: &[u8], _plain: bool, from: usize) -> (i3
     (0, from)
 }
 
-pub struct DpJsonReader<'a> {
-    input: &'a mut DpInput,
+pub struct DpJsonReader<'a, B = Vec<u8>> {
+    input: &'a mut DpInputBuffer<B>,
     frames: Vec<JsonReadFrame>,
     // the json format (see DpJsonWriter)
     plain: bool,
 }
 
-impl<'a> DpJsonReader<'a> {
-    pub fn new(input: &'a mut DpInput) -> Self {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpJsonReader<'a, B> {
+    pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
         DpJsonReader { input, frames: vec![JsonReadFrame { kind: JSON_TOP, index: 0, ids: &[], next: 0 }], plain: false }
     }
 
-    pub fn plain(input: &'a mut DpInput) -> Self {
+    pub fn plain(input: &'a mut DpInputBuffer<B>) -> Self {
         DpJsonReader { input, frames: vec![JsonReadFrame { kind: JSON_TOP, index: 0, ids: &[], next: 0 }], plain: true }
     }
 
@@ -2391,7 +2435,7 @@ impl<'a> DpJsonReader<'a> {
     }
 }
 
-impl<'a> DpReader for DpJsonReader<'a> {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for DpJsonReader<'a, B> {
     fn at_end(&mut self) -> bool {
         self.ws();
         self.input.at_end()
@@ -2657,8 +2701,8 @@ struct CsvCell {
     quoted: bool,
 }
 
-pub struct DpCsvReader<'a> {
-    input: &'a mut DpInput,
+pub struct DpCsvReader<'a, B = Vec<u8>> {
+    input: &'a mut DpInputBuffer<B>,
     has_header: bool,
     ids: Vec<i32>,
     row: Vec<CsvCell>,
@@ -2667,8 +2711,8 @@ pub struct DpCsvReader<'a> {
     open: bool,
 }
 
-impl<'a> DpCsvReader<'a> {
-    pub fn new(input: &'a mut DpInput) -> Self {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpCsvReader<'a, B> {
+    pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
         DpCsvReader { input, has_header: false, ids: Vec::new(), row: Vec::new(), column: 0, started: false, open: false }
     }
 
@@ -2741,7 +2785,7 @@ impl<'a> DpCsvReader<'a> {
     }
 }
 
-impl<'a> DpReader for DpCsvReader<'a> {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for DpCsvReader<'a, B> {
     fn at_end(&mut self) -> bool {
         self.input.at_end()
     }
@@ -2922,12 +2966,13 @@ pub struct DpXpbWriter<'a> {
     out: &'a mut DpOutput,
     frames: Vec<PbWriteFrame>,
     pending_id: u32,
+    pending_tag: u8,
     unpacked_next: bool,
 }
 
 impl<'a> DpXpbWriter<'a> {
     pub fn new(out: &'a mut DpOutput) -> Self {
-        DpXpbWriter { out, frames: Vec::new(), pending_id: 0, unpacked_next: false }
+        DpXpbWriter { out, frames: Vec::new(), pending_id: 0, pending_tag: 0, unpacked_next: false }
     }
 
     fn pop(&mut self) -> DpResult<PbWriteFrame> {
@@ -2956,18 +3001,29 @@ impl<'a> DpXpbWriter<'a> {
         if size > u32::MAX as usize {
             return dp_fail("xpb payload exceeds the 32-bit length range");
         }
-        let mut length = DpOutput::new();
-        length.varint(size as u32);
-        let length = length.into_bytes();
+        let mut prefix = [0u8; 5];
+        let mut value = size as u32;
+        let mut n = 0;
+        while value >= 128 {
+            prefix[n] = (value as u8) | 0x80;
+            value >>= 7;
+            n += 1;
+        }
+        prefix[n] = value as u8;
+        n += 1;
         let buf = &mut self.out.buf;
-        buf.splice(slot..slot + reserved, length);
+        if n == reserved {
+            buf[slot..slot + n].copy_from_slice(&prefix[..n]);
+        } else {
+            buf.splice(slot..slot + reserved, prefix[..n].iter().copied());
+        }
         Ok(())
     }
 
     fn begin(&mut self, wire: u32) {
         if self.frames.is_empty() || self.frames.last().unwrap().kind == PB_STRUCT {
             let id = self.pending_id;
-            self.tag(id, wire);
+            if self.pending_tag != 0 { self.out.byte(self.pending_tag); } else { self.tag(id, wire); }
             return;
         }
         let frame = *self.frames.last().unwrap();
@@ -3057,11 +3113,15 @@ impl<'a> DpWriter for DpXpbWriter<'a> {
         self.close_slot(frame.slot, frame.reserved)?;
         self.end()
     }
-    fn field_begin(&mut self, id: i32, _name: &str, _ty: DpType) -> DpResult<()> {
+    fn field_begin(&mut self, id: i32, name: &str, ty: DpType) -> DpResult<()> {
+        self.schema_field_begin(id, name, ty, (0, 0, 0))
+    }
+    fn schema_field_begin(&mut self, id: i32, _: &str, _: DpType, (_, _, short_tag): (u8, u8, u8)) -> DpResult<()> {
         if id < 0 || id as u32 > PB_MAX_FIELD_ID {
             return dp_fail(format!("field id {} exceeds the protobuf range", id));
         }
         self.pending_id = id as u32;
+        self.pending_tag = short_tag;
         Ok(())
     }
     fn field_end(&mut self) -> DpResult<()> {
@@ -3174,16 +3234,16 @@ fn pb_new_frame(kind: u8, id: u32) -> PbReadFrame {
     PbReadFrame { kind, id, end: PB_OPEN, packed: false, index: 0, stage: 0, outer: DpWindow::default(), key: None, value: None, entry_end: 0 }
 }
 
-pub struct DpXpbReader<'a> {
-    input: &'a mut DpInput,
+pub struct DpXpbReader<'a, B = Vec<u8>> {
+    input: &'a mut DpInputBuffer<B>,
     frames: Vec<PbReadFrame>,
     last_wire: u32,
     last_id: u32,
     missing: bool,
 }
 
-impl<'a> DpXpbReader<'a> {
-    pub fn new(input: &'a mut DpInput) -> Self {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpXpbReader<'a, B> {
+    pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
         DpXpbReader { input, frames: Vec::new(), last_wire: 0, last_id: 0, missing: false }
     }
 
@@ -3380,7 +3440,7 @@ impl<'a> DpXpbReader<'a> {
         self.input.restore(outer);
     }
 
-    fn scalar<T>(&mut self, zero: T, read: impl FnOnce(&mut DpInput) -> DpResult<T>) -> DpResult<T> {
+    fn scalar<T>(&mut self, zero: T, read: impl FnOnce(&mut DpInputBuffer<B>) -> DpResult<T>) -> DpResult<T> {
         self.enter()?;
         let value = if self.missing {
             self.missing = false;
@@ -3401,7 +3461,7 @@ impl<'a> DpXpbReader<'a> {
     }
 }
 
-impl<'a> DpReader for DpXpbReader<'a> {
+impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for DpXpbReader<'a, B> {
     fn absent_is_zero(&self) -> bool {
         true
     }
@@ -3433,6 +3493,23 @@ impl<'a> DpReader for DpXpbReader<'a> {
         }
         Ok(())
     }
+    fn next_is(&mut self, ty: DpType, id: u32) -> bool {
+        if id >= 16 || ty.raw() >= DpType::Struct.raw() { return false; }
+        let Ok(wire) = pb_wire(ty) else { return false };
+        self.next_schema_field(ty, id, 0, 0, (id * 8 + wire) as u8)
+    }
+
+    fn next_schema_field(&mut self, _: DpType, id: u32, _: u8, _: u8, short_tag: u8) -> bool {
+        if short_tag == 0 { return false; }
+        let Some(frame) = self.frames.last() else { return false };
+        if frame.end != PB_OPEN && self.input.offset() >= frame.end { return false; }
+        if self.input.peek_at(0) != i32::from(short_tag) { return false; }
+        if self.input.advance(1).is_err() { return false; }
+        self.last_wire = u32::from(short_tag & 7);
+        self.last_id = id;
+        true
+    }
+
     fn field_begin(&mut self) -> DpResult<i32> {
         let end = match self.frames.last() {
             Some(frame) => frame.end,
@@ -3605,6 +3682,10 @@ pub fn dp_create_writer<'a>(format: &str, out: &'a mut DpOutput) -> DpResult<Box
 }
 
 pub fn dp_create_reader<'a>(format: &str, input: &'a mut DpInput) -> DpResult<Box<dyn DpReader + 'a>> {
+    reader_for_input(format, input)
+}
+
+fn reader_for_input<'a, B: std::ops::Deref<Target = [u8]> + 'a>(format: &str, input: &'a mut DpInputBuffer<B>) -> DpResult<Box<dyn DpReader + 'a>> {
     Ok(match format {
         "dppack" => Box::new(DpPackReader::new(input)),
         "xtbinary" => Box::new(XtBinaryReader::new(input)),
@@ -3979,6 +4060,20 @@ pub fn dp_extend_list<T>(target: &mut Vec<T>, part: Vec<T>) -> DpResult<()> {
 }
 
 pub struct TList<T>(::std::marker::PhantomData<T>);
+impl<T: DpTag> TList<T> {
+    pub fn append_part(r: &mut dyn DpReader, target: &mut Vec<T::V>) -> DpResult<()> {
+        r.expect(DpType::List)?;
+        let count = r.list_begin(T::WIRE)?;
+        let start = target.len();
+        check_count(start as u64 + count as u64)?;
+        let result = (|| {
+            for _ in 0..count { target.push(T::take(r)?); }
+            r.list_end()
+        })();
+        if result.is_err() { target.truncate(start); }
+        result
+    }
+}
 impl<T: DpTag> DpTag for TList<T> {
     type V = Vec<T::V>;
     const WIRE: DpType = DpType::List;
@@ -4151,13 +4246,18 @@ pub enum DpSkip {
 }
 
 pub fn dp_write_field<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &T::V, skip: DpSkip, unpacked: bool) -> DpResult<()> {
+    dp_write_schema_field::<T>(w, id, name, v, skip, unpacked, (0, 0, 0))
+}
+
+pub fn dp_write_schema_field<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &T::V, skip: DpSkip, unpacked: bool, header: (u8, u8, u8)) -> DpResult<()> {
     match skip {
         DpSkip::Empty if T::is_zero(v) => return Ok(()),
         DpSkip::ZeroOnDrop if w.drops_zero() && T::is_zero(v) => return Ok(()),
         DpSkip::EmptyOnDrop if (w.drops_empty() || w.drops_zero()) && T::is_zero(v) => return Ok(()),
         _ => {}
     }
-    w.field_begin(id, name, T::WIRE)?;
+    if header.0 == 0 { w.field_begin(id, name, T::WIRE)?; }
+    else { w.schema_field_begin(id, name, T::WIRE, header)?; }
     if unpacked {
         w.unpacked();
     }
@@ -4166,8 +4266,12 @@ pub fn dp_write_field<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &T
 }
 
 pub fn dp_write_opt<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &Option<T::V>, unpacked: bool) -> DpResult<()> {
+    dp_write_schema_opt::<T>(w, id, name, v, unpacked, (0, 0, 0))
+}
+
+pub fn dp_write_schema_opt<T: DpTag>(w: &mut dyn DpWriter, id: i32, name: &str, v: &Option<T::V>, unpacked: bool, header: (u8, u8, u8)) -> DpResult<()> {
     match v {
-        Some(value) => dp_write_field::<T>(w, id, name, value, DpSkip::Never, unpacked),
+        Some(value) => dp_write_schema_field::<T>(w, id, name, value, DpSkip::Never, unpacked, header),
         None => Ok(()),
     }
 }
@@ -4223,23 +4327,37 @@ pub fn dp_absent<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V) {
 
 pub fn dp_pack_record<R: DpRecord>(record: &R, format: &str) -> DpResult<Vec<u8>> {
     let mut out = DpOutput::new();
-    {
-        let mut writer = dp_create_writer(format, &mut out)?;
-        record.dp_write(&mut *writer)?;
+    match format {
+        "xpb" => record.dp_write(&mut DpXpbWriter::new(&mut out))?,
+        "xtbinary" => record.dp_write(&mut XtBinaryWriter::new(&mut out))?,
+        "xtcompact" => record.dp_write(&mut XtCompactWriter::new(&mut out))?,
+        _ => record.dp_write(&mut *dp_create_writer(format, &mut out)?)?,
     }
     Ok(out.into_bytes())
 }
 
 pub fn dp_unpack_record<R: DpRecord>(data: Vec<u8>, format: &str, name: &str) -> DpResult<R> {
-    let mut input = DpInput::new(data);
+    read_record_slice(&data, format, name)
+}
+
+pub fn dp_unpack_slice<R: DpRecord>(data: &[u8], format: &str, name: &str) -> DpResult<R> {
+    if format == "dppack" { return dp_direct_unpack(data, name); }
+    read_record_slice(data, format, name)
+}
+
+fn read_record_slice<R: DpRecord>(data: &[u8], format: &str, name: &str) -> DpResult<R> {
+    let mut input = DpInputBuffer::new(data);
     let mut record = R::default();
-    {
-        let mut reader = dp_create_reader(format, &mut input)?;
-        record.dp_read(&mut *reader)?;
-        // the reader says where its format ends (a text format's closing line break is not a trailing byte)
-        if !reader.at_end() {
-            return dp_fail(format!("trailing bytes after record {}", name));
-        }
+    let mut read = |reader: &mut dyn DpReader| -> DpResult<()> {
+        record.dp_read(reader)?;
+        if !reader.at_end() { return dp_fail(format!("trailing bytes after record {}", name)); }
+        Ok(())
+    };
+    match format {
+        "xpb" => read(&mut DpXpbReader::new(&mut input))?,
+        "xtbinary" => read(&mut XtBinaryReader::new(&mut input))?,
+        "xtcompact" => read(&mut XtCompactReader::new(&mut input))?,
+        _ => read(&mut *reader_for_input(format, &mut input)?)?,
     }
     if !input.at_end() {
         return dp_fail(format!("trailing bytes after record {}", name));

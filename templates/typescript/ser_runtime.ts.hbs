@@ -224,6 +224,24 @@ export class DpOutput {
     this.byte(rest);
   }
 
+  protobufSigned(value: number): void {
+    if (value !== (value | 0)) {
+      this.varint64(BigInt(value));
+    } else if (value >= 0) {
+      this.varint(value);
+    } else {
+      // Negative int32 uses a sign-extended, ten-byte protobuf varint.
+      let bits = value >>> 0;
+      for (let i = 0; i < 4; i++) {
+        this.byte((bits & 127) | 128);
+        bits >>>= 7;
+      }
+      this.byte(bits | 240);
+      for (let i = 0; i < 4; i++) this.byte(255);
+      this.byte(1);
+    }
+  }
+
   varint64(value: bigint): void {
     let rest = BigInt.asUintN(64, value);
     while (rest >= 0x80n) {
@@ -237,6 +255,11 @@ export class DpOutput {
     if (!this.sink) return;
     if (this.len > 0) this.sink.write(this.buf.slice(0, this.len));
     this.len = 0;
+  }
+
+  resetForReuse(): boolean {
+    this.len = 0;
+    return this.buf.length <= 65536;
   }
 
   toBytes(): Uint8Array {
@@ -331,10 +354,23 @@ export class DpInput {
   }
 
   // the next two bytes are a, b: consumed and true; otherwise nothing consumed
+  takeScalarTag(tag: number, end: number): boolean {
+    if (this.pos >= this.end || this.base + this.pos >= end || this.buf[this.pos] !== tag) return false;
+    this.pos++;
+    return true;
+  }
+
   takeIf2(a: number, b: number): boolean {
     if (this.end - this.pos < 2 && !this.ensure(2)) return false;
     if (this.buf[this.pos] !== a || this.buf[this.pos + 1] !== b) return false;
     this.pos += 2;
+    return true;
+  }
+
+  takeThriftHeader(type: number, id: number): boolean {
+    const pos = this.pos;
+    if (this.end - pos < 3 || this.buf[pos] !== type || this.buf[pos + 1] !== (id >>> 8) || this.buf[pos + 2] !== (id & 255)) return false;
+    this.pos = pos + 3;
     return true;
   }
 
@@ -457,7 +493,7 @@ export interface DpWriter {
   readonly enumText?: ((text: string) => void) | undefined;
   structBegin(fields: DpFieldTable): void;
   structEnd(): void;
-  fieldBegin(id: number, name: string, type: number): void;
+  fieldBegin(id: number, name: string, type: number, binary?: number, compact?: number, shortTag?: number): void;
   fieldEnd(): void;
   bool(value: boolean): void;
   i8(value: number): void;
@@ -495,7 +531,7 @@ export interface DpReader {
   fieldBegin(): number;
   // a reader whose header the schema predicts (dppack): the next field is `id` of `type`, header consumed; a miss
   // consumes nothing. Absent on the other readers.
-  nextIs?(type: number, id: number): boolean;
+  nextIs?(type: number, id: number, binary?: number, compact?: number, shortTag?: number): boolean;
   fieldEnd(): void;
   expect(type: number): void;
   skip(): void;
@@ -896,9 +932,9 @@ export class XtBinaryWriter implements DpWriter {
     if (--this.depth === 0) this.out.flush();
   }
 
-  fieldBegin(id: number, _name: string, type: number): void {
+  fieldBegin(id: number, _name: string, type: number, binary = thriftType(type)): void {
     if (id > 32767) fail(`field id ${id} exceeds the thrift i16 range`);
-    this.out.byte(thriftType(type));
+    this.out.byte(binary);
     this.out.u16(id, false);
   }
 
@@ -996,6 +1032,13 @@ export class XtBinaryReader implements DpReader {
 
   structEnd(): void {
     this.depth -= 1;
+  }
+
+  nextIs(type: number, id: number, binary = thriftType(type)): boolean {
+    const typeCode = binary;
+    if (!this.input.takeThriftHeader(typeCode, id)) return false;
+    this.lastType = typeCode;
+    return true;
   }
 
   fieldBegin(): number {
@@ -1257,13 +1300,13 @@ export class XtCompactWriter implements DpWriter {
     this.lastId = id;
   }
 
-  fieldBegin(id: number, _name: string, type: number): void {
+  fieldBegin(id: number, _name: string, type: number, _binary = 0, compact = compactType(type)): void {
     if (id > 32767) fail(`field id ${id} exceeds the thrift i16 range`);
     if (type === DpType.Bool) {
       this.pendingBoolId = id;
       return;
     }
-    this.header(id, compactType(type));
+    this.header(id, compact);
   }
 
   fieldEnd(): void {}
@@ -1379,6 +1422,18 @@ export class XtCompactReader implements DpReader {
   structEnd(): void {
     this.lastId = this.lastIds.pop()!;
     this.depth -= 1;
+  }
+
+  nextIs(type: number, id: number, _binary = 0, compact = compactType(type)): boolean {
+    const head = this.input.peekAt(0);
+    const delta = head >> 4;
+    const actual = head & 15;
+    if (delta <= 0 || id !== this.lastId + delta || (actual === CT_FALSE ? CT_TRUE : actual) !== compact) return false;
+    this.input.advance(1);
+    this.lastId = id;
+    this.lastType = actual;
+    this.pendingBool = actual === CT_TRUE ? 1 : actual === CT_FALSE ? 0 : -1;
+    return true;
   }
 
   fieldBegin(): number {
@@ -1519,7 +1574,7 @@ export class XtCompactReader implements DpReader {
   }
 
   string(): string {
-    return utf8Decode(this.binary());
+    return this.input.text(this.length());
   }
 
   binary(): Uint8Array {
@@ -2842,6 +2897,7 @@ export class DpXpbWriter implements DpWriter {
   private readonly frames: PbWriteFrame[] = [];
   private cur: DpOutput;
   private pendingId = 0;
+  private pendingTag = 0;
 
   constructor(private readonly sink: DpOutput) {
     this.cur = sink;
@@ -2860,7 +2916,8 @@ export class DpXpbWriter implements DpWriter {
   private begin(wire: number): void {
     const frame = this.top();
     if (!frame || frame.kind === PB_STRUCT) {
-      this.tag(this.pendingId, wire);
+      if (this.pendingTag) this.cur.byte(this.pendingTag);
+      else this.tag(this.pendingId, wire);
     } else if (frame.kind === PB_LIST) {
       if (!frame.packed) this.tag(frame.id, wire);
     } else if (frame.stage === 0) {
@@ -2908,9 +2965,10 @@ export class DpXpbWriter implements DpWriter {
     this.end();
   }
 
-  fieldBegin(id: number, _name: string, _type: number): void {
+  fieldBegin(id: number, _name: string, _type: number, _binary = 0, _compact = 0, shortTag = 0): void {
     if (id > PB_MAX_FIELD_ID) fail(`field id ${id} exceeds the protobuf range`);
     this.pendingId = id;
+    this.pendingTag = shortTag;
   }
 
   fieldEnd(): void {}
@@ -2921,23 +2979,11 @@ export class DpXpbWriter implements DpWriter {
     this.end();
   }
 
+  get fieldOutput(): DpOutput { return this.cur; }
+
   private signed(value: number): void {
     this.begin(PB_VARINT);
-    if (value !== (value | 0)) {
-      this.cur.varint64(BigInt(value));
-    } else if (value >= 0) {
-      this.cur.varint(value);
-    } else {
-      // Negative int32 uses a sign-extended, ten-byte protobuf varint.
-      let bits = value >>> 0;
-      for (let i = 0; i < 4; i++) {
-        this.cur.byte((bits & 127) | 128);
-        bits >>>= 7;
-      }
-      this.cur.byte(bits | 240);
-      for (let i = 0; i < 4; i++) this.cur.byte(255);
-      this.cur.byte(1);
-    }
+    this.cur.protobufSigned(value);
     this.end();
   }
 
@@ -3214,6 +3260,24 @@ export class DpXpbReader implements DpReader {
     }
   }
 
+  get fieldInput(): DpInput { return this.cur; }
+  get messageEnd(): number {
+    const end = this.top()!.end;
+    return end < 0 ? Infinity : end;
+  }
+
+  nextIs(type: number, id: number, _binary = 0, _compact = 0, shortTag = id < 16 && type < DpType.Struct ? id * 8 + pbWire(type) : 0): boolean {
+    if (!shortTag) return false;
+    // The byte after an embedded message belongs to its parent, even if it matches this field.
+    const end = this.top()!.end;
+    if (end >= 0 && this.cur.offset() >= end) return false;
+    if (this.cur.peekAt(0) !== shortTag) return false;
+    this.cur.advance(1);
+    this.lastWire = shortTag & 7;
+    this.lastId = id;
+    return true;
+  }
+
   fieldBegin(): number {
     const frame = this.top()!;
     if (frame.end < 0 ? this.cur.atEnd() : this.cur.offset() >= frame.end) {
@@ -3297,7 +3361,7 @@ export class DpXpbReader implements DpReader {
   }
 
   string(): string {
-    return this.scalar('', () => utf8Decode(this.cur.take(this.length())));
+    return this.scalar('', () => this.cur.text(this.length()));
   }
 
   binary(): Uint8Array {
@@ -3307,7 +3371,7 @@ export class DpXpbReader implements DpReader {
 
   // Generated list codecs can consume a field as they decode it. They do not
   // need the element count required by the general listBegin API.
-  readList<T>(element: DpValueCodec<T>): T[] {
+  readList<T>(element: DpValueCodec<T>, out: T[] = []): T[] {
     const parent = this.top();
     if (parent && parent.kind !== PB_STRUCT) fail('xpb cannot carry a collection directly inside a collection');
     const wire = pbWire(element.wire);
@@ -3324,7 +3388,6 @@ export class DpXpbReader implements DpReader {
     }
     // This loop owns the tags. enter() must only read element payloads.
     this.frames.push({ kind: PB_LIST, id: this.lastId, end, packed: true, index: 0, stage: 0, outer: undefined, key: undefined, value: undefined });
-    const out: T[] = [];
     while (!packed || this.cur.offset() < end) {
       checkCount(out.length + 1);
       out.push(element.take(this));
@@ -3550,6 +3613,10 @@ export function dpReadMergedPart<T>(r: DpReader, codec: DpValueCodec<T>, previou
 }
 
 export function dpReadListPart<T>(r: DpReader, codec: DpValueCodec<T[]>, previous: T[] | undefined | null): T[] {
+  if (previous != null && r instanceof DpXpbReader && codec.merge) {
+    r.expect(codec.wire);
+    return codec.merge(r, previous);
+  }
   const part = dpRead(r, codec);
   if (!r.absentIsZero || previous == null) return part;
   checkCount(previous.length + part.length);
@@ -3574,6 +3641,16 @@ export function dpListOf<T>(element: DpValueCodec<T>): DpValueCodec<T[]> {
       for (let i = 0; i < count; i += 1) out[i] = element.take(r);
       r.listEnd();
       return out;
+    },
+    merge(r, previous) {
+      if (!(r instanceof DpXpbReader)) return this.take(r);
+      const length = previous.length;
+      try {
+        return r.readList(element, previous);
+      } catch (error) {
+        previous.length = length;
+        throw error;
+      }
     },
     isZero: (v) => v.length === 0,
     zero: () => [],
@@ -3642,8 +3719,8 @@ export function dpMapOf<K, V>(key: DpValueCodec<K>, value: DpValueCodec<V>): DpV
   };
 }
 
-function dpPut<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T, unpacked: boolean): void {
-  w.fieldBegin(id, name, codec.wire);
+function dpPut<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T, unpacked: boolean, binary?: number, compact?: number, shortTag?: number): void {
+  w.fieldBegin(id, name, codec.wire, binary, compact, shortTag);
   if (unpacked) w.unpacked?.();
   codec.put(w, value);
   w.fieldEnd();
@@ -3656,26 +3733,26 @@ function dpNoPresence<T>(codec: DpValueCodec<T>): boolean {
 }
 
 // required: an unset member is an error
-export function dpWriteRequired<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T | undefined | null, field: string, unpacked = false): void {
+export function dpWriteRequired<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T | undefined | null, field: string, unpacked = false, binary?: number, compact?: number, shortTag?: number): void {
   if (value === undefined || value === null) throw new {{errorType}}(`required field ${field} is unset`);
   // a format that drops empty collections (dppack) leaves one off, whatever the cardinality
   if (dpNoPresence(codec) && w.dropsEmpty && codec.isZero(value)) return;
-  dpPut(w, id, name, codec, value, unpacked);
+  dpPut(w, id, name, codec, value, unpacked, binary, compact, shortTag);
 }
 
 // optional: unset is not written, nor an empty collection
-export function dpWriteOptional<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T | undefined | null, unpacked = false): void {
+export function dpWriteOptional<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T | undefined | null, unpacked = false, binary?: number, compact?: number, shortTag?: number): void {
   if (value === undefined || value === null || (codec.collection && codec.isZero(value))) return;
-  dpPut(w, id, name, codec, value, unpacked);
+  dpPut(w, id, name, codec, value, unpacked, binary, compact, shortTag);
 }
 
 // implicit (no presence): a format that drops zero values leaves the zero off unless a default is declared
-export function dpWriteImplicit<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T | undefined | null, hasDefault: boolean, unpacked = false): void {
+export function dpWriteImplicit<T>(w: DpWriter, id: number, name: string, codec: DpValueCodec<T>, value: T | undefined | null, hasDefault: boolean, unpacked = false, binary?: number, compact?: number, shortTag?: number): void {
   if (value === undefined || value === null) return;
   if (!hasDefault && !codec.record && w.dropsZero && codec.isZero(value)) return;
   // a string with a declared default is written while empty: absent means the default there
   if ((codec.collection || !hasDefault) && dpNoPresence(codec) && w.dropsEmpty && codec.isZero(value)) return;
-  dpPut(w, id, name, codec, value, unpacked);
+  dpPut(w, id, name, codec, value, unpacked, binary, compact, shortTag);
 }
 
 export function dpRead<T>(r: DpReader, codec: DpValueCodec<T>): T {
@@ -3704,6 +3781,18 @@ export function dpPack<R>(codec: { write(record: R, w: DpWriter): void }, record
   const out = new DpOutput();
   codec.write(record, createWriter(format, out));
   return out.toBytes();
+}
+
+// Only generated synchronous pack calls borrow scratch. A nested pack gets its own output.
+let recordScratch: DpOutput | undefined;
+export function dpPackRecord<R>(codec: { write(record: R, w: DpWriter): void }, record: R, format: DpFormatName): Uint8Array {
+  if (format !== 'xpb' && format !== 'xtbinary' && format !== 'xtcompact') return dpPack(codec, record, format);
+  const out = recordScratch ?? new DpOutput();
+  recordScratch = undefined;
+  codec.write(record, createWriter(format, out));
+  const result = out.toBytes();
+  if (out.resetForReuse()) recordScratch = out;
+  return result;
 }
 
 export function dpUnpack<R>(codec: { read(record: R, r: DpReader): R }, make: () => R, data: Uint8Array, format: DpFormatName, name: string): R {

@@ -66,10 +66,9 @@ func pbScalar(b []byte, v reflect.Value, tag string, d int) []byte {
 	fmtFail("unsupported protobuf value")
 	return nil
 }
-func (w *compatWriter) pbChild(id int, child compatRecord) {
+func (w *compatWriter) pbChild(child compatRecord) {
 	w.depth++
 	fmtDepth(w.depth)
-	w.b = pbTag(w.b, id, 2)
 	slot := len(w.b)
 	w.b = append(w.b, 0)
 	child.dpWriteBinary(w)

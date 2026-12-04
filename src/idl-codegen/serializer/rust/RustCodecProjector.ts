@@ -1,3 +1,4 @@
+import { headerArguments } from '../CompatibilityHeader';
 import type {
   CanonicalEnum,
   CanonicalObjectSchema,
@@ -692,7 +693,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
 
       // write
       if (option) {
-        writeBody.push(`dp_write_opt::<${tag}>(w, ${field.id}, ${name}, &${member}, ${unpacked})?;`);
+        writeBody.push(`dp_write_schema_opt::<${tag}>(w, ${field.id}, ${name}, &${member}, ${unpacked}, (${headerArguments(field)}))?;`);
       } else {
         // a collection carries no presence: an optional empty one is not written; an implicit field without a
         // declared default is left off a format that drops zero values while it holds zero
@@ -703,7 +704,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
           : field.cardinality === 'implicit' && !field.declaredDefault && field.node.kind !== 'record'
             ? 'ZeroOnDrop'
             : 'Never';
-        const write = `dp_write_field::<${tag}>(w, ${field.id}, ${name}, &${member}, DpSkip::${skip}, ${unpacked})?;`;
+        const write = `dp_write_schema_field::<${tag}>(w, ${field.id}, ${name}, &${member}, DpSkip::${skip}, ${unpacked}, (${headerArguments(field)}))?;`;
         // codec to codec (dppack) an implicit scalar or enum that holds its default is left off: the reading codec
         // fills its own default in
         writeBody.push(differs ? `if base.map_or(true, |base| ${differs}) { ${write} }` : write);
@@ -772,7 +773,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       const canMerge = `(seen${field.id} || merging) && r.absent_is_zero()${option ? ` && ${member}.is_some()` : ''}`;
       let merge: string | undefined;
       if (isRecord) merge = `r.expect(DpType::Struct)?; (${target}).dp_read_part(r, true)?`;
-      else if (field.node.kind === 'list') merge = `dp_extend_list(${target}, ${take})?`;
+      else if (field.node.kind === 'list') merge = `<${tag}>::append_part(r, ${target})?`;
       else if (collection) merge = `(${target}).extend(${take}); dp_check_collection_size((${target}).len())?`;
       const read = merge ? `if ${canMerge} { ${merge} } else { ${assign} }` : assign;
       readCases.push(`${field.id} => { ${read};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`);
@@ -780,7 +781,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       // consumes nothing and the loop below reads the rest.
       const direct = `<${tag} as DpTag>::take(r)?`;
       orderedReads.push(
-        `if r.next_is(<${tag} as DpTag>::WIRE, ${field.id}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`,
+        `if r.next_schema_field(<${tag} as DpTag>::WIRE, ${field.id}, ${headerArguments(field)}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`,
       );
       if (tracked || collection || isRecord) seenDecls.push(`let mut seen${field.id} = false;`);
 
@@ -807,7 +808,8 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('    #[inline]');
     codecLines.push(`    pub fn dp_pack(&self, format: &str) -> DpResult<Vec<u8>> { if format == "dppack" { dp_direct_pack(self) } else { dp_pack_record(self, format) } }`);
     codecLines.push('    #[inline]');
-    codecLines.push(`    pub fn dp_unpack(data: Vec<u8>, format: &str) -> DpResult<Self> { if format == "dppack" { dp_direct_unpack(&data, ${rustString(plan.name)}) } else { dp_unpack_record(data, format, ${rustString(plan.name)}) } }`);
+    codecLines.push(`    pub fn dp_unpack(data: Vec<u8>, format: &str) -> DpResult<Self> { Self::dp_unpack_slice(&data, format) }`);
+    codecLines.push(`    pub fn dp_unpack_slice(data: &[u8], format: &str) -> DpResult<Self> { dp_unpack_slice(data, format, ${rustString(plan.name)}) }`);
     if (omittable.length > 0) {
       // the record's default value, built once: what a field is compared to before it is sent codec to codec
       codecLines.push('    #[inline]');

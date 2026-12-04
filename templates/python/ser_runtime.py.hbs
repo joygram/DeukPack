@@ -325,6 +325,13 @@ class DpInput:
         self._pos = pos + 1
         return self._buf[pos]
 
+    def take_scalar_tag(self, tag, end):
+        pos = self._pos
+        if pos >= len(self._buf) or (end >= 0 and self._base + pos >= end) or self._buf[pos] != tag:
+            return False
+        self._pos = pos + 1
+        return True
+
     def take_if2(self, a, b):
         # the next two bytes are a, b: consumed and True; otherwise nothing consumed
         pos = self._pos
@@ -775,9 +782,12 @@ class XtBinaryWriter:
             self._out.flush()
 
     def field_begin(self, field_id, name, wire_type):
+        self.schema_field_begin(field_id, name, wire_type, _thrift_type(wire_type), 0, 0)
+
+    def schema_field_begin(self, field_id, name, wire_type, binary, compact, short_tag):
         if field_id > 32767:
             _fail("field id " + str(field_id) + " exceeds the thrift i16 range")
-        self._out.byte(_thrift_type(wire_type))
+        self._out.byte(binary)
         self._out.u16(field_id, False)
 
     def field_end(self):
@@ -847,7 +857,7 @@ class XtBinaryWriter:
 
 class XtBinaryReader:
     absent_is_zero = False
-    predicts = False
+    predicts = True
 
     def __init__(self, source):
         self._in = source
@@ -863,6 +873,17 @@ class XtBinaryReader:
 
     def struct_end(self):
         self._depth -= 1
+
+    def next_is(self, wire_type, field_id):
+        return self.next_schema_field(wire_type, field_id, _thrift_type(wire_type), 0, 0)
+
+    def next_schema_field(self, wire_type, field_id, code, compact, short_tag):
+        source = self._in
+        if source.peek_at(0) != code or source.peek_at(1) != field_id >> 8 or source.peek_at(2) != field_id & 255:
+            return False
+        source.advance(3)
+        self._last_type = code
+        return True
 
     def field_begin(self):
         wire_type = self._in.byte()
@@ -1098,12 +1119,15 @@ class XtCompactWriter:
         self._last_id = field_id
 
     def field_begin(self, field_id, name, wire_type):
+        self.schema_field_begin(field_id, name, wire_type, 0, _compact_type(wire_type), 0)
+
+    def schema_field_begin(self, field_id, name, wire_type, binary, compact, short_tag):
         if field_id > 32767:
             _fail("field id " + str(field_id) + " exceeds the thrift i16 range")
         if wire_type == DpType.Bool:
             self._pending_bool_id = field_id
             return
-        self._header(field_id, _compact_type(wire_type))
+        self._header(field_id, compact)
 
     def field_end(self):
         pass
@@ -1182,7 +1206,7 @@ class XtCompactWriter:
 
 class XtCompactReader:
     absent_is_zero = False
-    predicts = False
+    predicts = True
 
     def __init__(self, source):
         self._in = source
@@ -1204,6 +1228,21 @@ class XtCompactReader:
     def struct_end(self):
         self._last_id = self._last_ids.pop()
         self._depth -= 1
+
+    def next_is(self, wire_type, field_id):
+        return self.next_schema_field(wire_type, field_id, 0, _compact_type(wire_type), 0)
+
+    def next_schema_field(self, wire_type, field_id, code, compact, short_tag):
+        head = self._in.peek_at(0)
+        delta = head >> 4
+        actual = head & 15
+        if delta <= 0 or field_id != self._last_id + delta or _bool_as_true(actual) != compact:
+            return False
+        self._in.advance(1)
+        self._last_id = field_id
+        self._last_type = actual
+        self._pending_bool = 1 if actual == _CT_TRUE else 0 if actual == _CT_FALSE else -1
+        return True
 
     def field_begin(self):
         head = self._in.byte()
@@ -2209,6 +2248,7 @@ class DpXpbWriter:
         self._cur = out
         self._frames = []
         self._pending_id = 0
+        self._pending_tag = 0
 
     def _top(self):
         return self._frames[-1] if self._frames else None
@@ -2221,7 +2261,10 @@ class DpXpbWriter:
         # entry's key / value tag
         frame = self._top()
         if frame is None or frame.kind == _PB_STRUCT:
-            self._tag(self._pending_id, wire)
+            if self._pending_tag:
+                self._cur.byte(self._pending_tag)
+            else:
+                self._tag(self._pending_id, wire)
         elif frame.kind == _PB_LIST:
             if not frame.packed:
                 self._tag(frame.id, wire)
@@ -2264,9 +2307,13 @@ class DpXpbWriter:
         self._end()
 
     def field_begin(self, field_id, name, wire_type):
+        self.schema_field_begin(field_id, name, wire_type, 0, 0, 0)
+
+    def schema_field_begin(self, field_id, name, wire_type, binary, compact, short_tag):
         if field_id > _PB_MAX_FIELD_ID:
             _fail("field id " + str(field_id) + " exceeds the protobuf range")
         self._pending_id = field_id
+        self._pending_tag = short_tag
 
     def field_end(self):
         pass
@@ -2321,6 +2368,12 @@ class DpXpbWriter:
         self.binary(_utf8_encode(value))
 
     def binary(self, value):
+        if self._frames and self._frames[-1].kind == _PB_STRUCT:
+            out = self._cur
+            out.varint((self._pending_id << 3) | _PB_LEN)
+            out.varint(len(value))
+            out.raw(value)
+            return
         self._begin(_PB_LEN)
         self._cur.varint(len(value))
         self._cur.raw(value)
@@ -2381,7 +2434,7 @@ class _PbReadFrame:
 
 class DpXpbReader:
     absent_is_zero = True
-    predicts = False
+    predicts = True
 
     def __init__(self, source):
         self._cur = source
@@ -2528,6 +2581,22 @@ class DpXpbReader:
                 _fail("message frame misaligned")
             self._leave()
 
+    def next_is(self, wire_type, field_id):
+        return self.next_schema_field(wire_type, field_id, 0, 0, field_id * 8 + _pb_wire(wire_type) if field_id < 16 and wire_type < DpType.Struct else 0)
+
+    def next_schema_field(self, wire_type, field_id, code, compact, short_tag):
+        if not short_tag:
+            return False
+        end = self._top().end
+        if end >= 0 and self._cur.offset() >= end:
+            return False
+        if self._cur.peek_at(0) != short_tag:
+            return False
+        self._cur.advance(1)
+        self._last_wire = short_tag & 7
+        self._last_id = field_id
+        return True
+
     def field_begin(self):
         frame = self._top()
         if frame.end < 0:
@@ -2619,7 +2688,7 @@ class DpXpbReader:
         self._leave()
         return value
 
-    def read_list(self, element):
+    def read_list(self, element, out=None):
         parent = self._top()
         if parent is not None and parent.kind != _PB_STRUCT:
             _pb_nested_collection()
@@ -2637,7 +2706,8 @@ class DpXpbReader:
             _fail("repeated field wire type mismatch")
         # The loop consumes repeated tags; element.take only consumes the payload.
         self._frames.append(_PbReadFrame(_PB_LIST, self._last_id, end, True))
-        out = []
+        if out is None:
+            out = []
         take = element.take
         while not packed or self._cur.offset() < end:
             _check_count(len(out) + 1)
@@ -2976,6 +3046,14 @@ def _dp_take_set(element, r, into):
 
 
 def dp_read_collection_part(r, codec, previous):
+    if type(r) is DpXpbReader and type(previous) is list and codec.parts and codec.parts[0] == "list":
+        r.expect(codec.wire)
+        length = len(previous)
+        try:
+            return r.read_list(codec.parts[1], previous)
+        except Exception:
+            del previous[length:]
+            raise
     part = dp_read(r, codec)
     if previous is None or previous is DP_UNSET or not r.absent_is_zero:
         return part
@@ -3079,22 +3157,29 @@ def dp_bound_shape(model, member, codec):
     return _dp_shaped(model.model_fields[member].annotation, codec)
 
 
-def _dp_put(w, field_id, name, codec, value, unpacked):
-    w.field_begin(field_id, name, codec.wire)
+def _dp_put(w, field_id, name, codec, value, unpacked, begin_field=None, binary=0, compact=0, short_tag=0):
+    if begin_field is None:
+        w.field_begin(field_id, name, codec.wire)
+    else:
+        begin_field(field_id, name, codec.wire, binary, compact, short_tag)
     if unpacked:
         w.unpacked()
     codec.put(w, value)
     w.field_end()
 
 
-def dp_write_required(w, field_id, name, codec, value, field, unpacked=False):
+def dp_write_required(w, field_id, name, codec, value, field, unpacked=False, begin_field=None, binary=0, compact=0, short_tag=0):
     # required: an unset member is an error
     if value is None:
         raise {{errorType}}("required field " + field + " is unset")
     # a format that drops empty collections (dppack) leaves one off, whatever the cardinality
-    if _dp_no_presence(codec) and len(value) == 0 and getattr(w, 'drops_empty', False):
+    if _dp_no_presence(codec) and len(value) == 0 and dp_drops_empty(w):
         return
-    _dp_put(w, field_id, name, codec, value, unpacked)
+    _dp_put(w, field_id, name, codec, value, unpacked, begin_field, binary, compact, short_tag)
+
+
+def dp_drops_empty(w):
+    return getattr(w, "drops_empty", False)
 
 
 def _dp_no_presence(codec):
@@ -3103,23 +3188,23 @@ def _dp_no_presence(codec):
     return codec.collection or codec.wire == DpType.String or codec.wire == DpType.Binary
 
 
-def dp_write_optional(w, field_id, name, codec, value, unpacked=False):
+def dp_write_optional(w, field_id, name, codec, value, unpacked=False, begin_field=None, binary=0, compact=0, short_tag=0):
     # optional: unset is not written, nor an empty collection
     if value is None or (codec.collection and len(value) == 0):
         return
-    _dp_put(w, field_id, name, codec, value, unpacked)
+    _dp_put(w, field_id, name, codec, value, unpacked, begin_field, binary, compact, short_tag)
 
 
-def dp_write_implicit(w, field_id, name, codec, value, has_default, unpacked=False):
+def dp_write_implicit(w, field_id, name, codec, value, has_default, unpacked=False, begin_field=None, binary=0, compact=0, short_tag=0):
     # implicit (no presence): a format that drops zero values leaves the zero off unless a default is declared
     if value is None:
         return
     if not has_default and not codec.record and codec.is_zero is not None and w.drops_zero and codec.is_zero(value):
         return
     # a string with a declared default is written while empty: absent means the default there
-    if (codec.collection or not has_default) and _dp_no_presence(codec) and len(value) == 0 and getattr(w, 'drops_empty', False):
+    if (codec.collection or not has_default) and _dp_no_presence(codec) and len(value) == 0 and dp_drops_empty(w):
         return
-    _dp_put(w, field_id, name, codec, value, unpacked)
+    _dp_put(w, field_id, name, codec, value, unpacked, begin_field, binary, compact, short_tag)
 
 
 def dp_read(r, codec):
@@ -3168,3 +3253,15 @@ def dp_unpack(codec, make, data, format_name, name):
     if not reader.at_end():
         raise {{errorType}}("trailing bytes after record " + name)
     return record
+
+
+def dp_bind_field_predictor(reader):
+    if type(reader) in (XtBinaryReader, XtCompactReader, DpXpbReader):
+        return reader.next_schema_field
+    return lambda wire, field_id, *_: reader.next_is(wire, field_id)
+
+
+def dp_bind_field_writer(writer):
+    if type(writer) in (XtBinaryWriter, XtCompactWriter, DpXpbWriter):
+        return writer.schema_field_begin
+    return lambda field_id, name, wire, *_: writer.field_begin(field_id, name, wire)

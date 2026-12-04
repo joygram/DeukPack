@@ -90,7 +90,9 @@ std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::st
         return scratch.ToBytes();
     }
     {{runtimeNamespace}}::DpOutput out;
-    DpWrite(record, *{{runtimeNamespace}}::DpCreateWriter(format, out));
+    {{runtimeNamespace}}::DpWriteOnce(format, out, &record, [](const void* p, {{runtimeNamespace}}::DpWriter& w) {
+        DpWrite(*static_cast<const {{record.qualifiedType}}*>(p), w);
+    });
     return out.Release();
 }
 
@@ -104,9 +106,10 @@ void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>&
         }
         return;
     }
-    const auto reader = {{runtimeNamespace}}::DpCreateReader(format, input);
-    DpRead(record, *reader);
-    if (!reader->AtEnd()) {
+    const bool atEnd = {{runtimeNamespace}}::DpReadOnce(format, input, &record, [](void* p, {{runtimeNamespace}}::DpReader& r) {
+        DpRead(*static_cast<{{record.qualifiedType}}*>(p), r);
+    });
+    if (!atEnd) {
         throw {{runtimeNamespace}}::{{errorType}}("trailing bytes after record {{record.recordName}}");
     }
 }

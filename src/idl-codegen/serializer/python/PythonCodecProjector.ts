@@ -1,3 +1,4 @@
+import { headerArguments, protobufScalarTag, protobufShortTag } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import { projectPythonEnum, projectPythonRecord } from '../../backend/python/PythonProjector';
 import type { PythonTypeContext } from '../../backend/python/PythonContext';
@@ -27,6 +28,8 @@ export interface PythonCodecRecordPlan {
   readonly orderedReads: string;
   // the dppack dedicated path: the fields on the dppack writer's buffer / reader's input directly
   readonly directWrite: string;
+  readonly protobufWrite: string;
+  readonly protobufRead: string;
   readonly directPredicted: string;
 }
 
@@ -112,6 +115,14 @@ const DPPACK_FIXED: Readonly<Partial<Record<SerOp, { code: string; width: number
   u64: { code: 'Q', width: 8, value: intValue('_as_u64', '0', '18446744073709551615') },
   f32: { code: 'f', width: 4, value: (v) => `_fround(${v})` },
   f64: { code: 'd', width: 8, value: (v) => `float(${v})` },
+};
+
+const PROTOBUF_READ: Readonly<Record<SerOp, string>> = {
+  bool: 'source.varint64() != 0', i8: '_as_i8(_signed(source.varint64() & 0xffffffff, 32))',
+  i16: '_as_i16(_signed(source.varint64() & 0xffffffff, 32))', i32: '_signed(source.varint64() & 0xffffffff, 32)',
+  u8: '_as_u8(source.varint64() & 0xffffffff)', u16: '_as_u16(source.varint64() & 0xffffffff)', u32: 'source.varint64() & 0xffffffff',
+  i64: '_signed(source.varint64(), 64)', u64: 'source.varint64()', f32: 'source.f32(True)', f64: 'source.f64(True)',
+  string: '_utf8_decode(source.take(r._length()))', binary: 'source.take(r._length())',
 };
 
 const OP_CODEC: Readonly<Record<SerOp, string>> = {
@@ -241,6 +252,8 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
     const seenDeclarations: string[] = [];
     const codecConsts: string[] = [];
     const directWrite: string[] = [];
+    const protobufWrite: string[] = [];
+    const protobufRead: string[] = [];
     const directPredicted: string[] = [];
     const heldRecords = new Set<string>();
     const heldChoices = new Set<string>();
@@ -324,8 +337,30 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         differs = (value) => (float ? `not dp_same_float(${value}, ${base})` : `${value} != ${base}`);
       }
 
-      const unpacked = field.unpacked ? ', True' : '';
-      if (field.cardinality === 'required') {
+      const unpacked = `, ${field.unpacked ? 'True' : 'False'}, begin_field, ${headerArguments(field)}`;
+      if (field.node.kind === 'scalar') {
+        const value = `v${field.id}`;
+        writeBody.push(`${value} = ${member}`);
+        const tests: string[] = [];
+        if (field.cardinality === 'required') {
+          writeBody.push(`if ${value} is None:`, `${INDENT}raise ${PY_ERROR_TYPE}('required field ${plan.name}.${field.schemaName} is unset')`);
+        } else {
+          tests.push(`${value} is not None`);
+        }
+        if (differs) tests.push(`(not w.omits_defaults or ${differs(value)})`);
+        if (field.cardinality === 'implicit' && !field.declaredDefault) tests.push(`(not w.drops_zero or not ${codec}.is_zero(${value}))`);
+        if (['string', 'binary'].includes(field.node.op) && (field.cardinality === 'required' || (field.cardinality === 'implicit' && !field.declaredDefault))) {
+          tests.push(`(len(${value}) != 0 or not dp_drops_empty(w))`);
+        }
+        const body = [
+          `begin_field(${field.id}, '${field.schemaName}', ${codec}.wire, ${headerArguments(field)})`,
+          ...(field.unpacked ? ['w.unpacked()'] : []),
+          `w.${field.node.op}(${value})`,
+          'w.field_end()',
+        ];
+        if (tests.length) writeBody.push(`if ${tests.join(' and ')}:`, ...indented(body));
+        else writeBody.push(...body);
+      } else if (field.cardinality === 'required') {
         writeBody.push(`dp_write_required(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}, '${plan.name}.${field.schemaName}'${unpacked})`);
       } else if (field.cardinality === 'optional') {
         writeBody.push(`dp_write_optional(w, ${field.id}, '${field.schemaName}', ${codec}, ${member}${unpacked})`);
@@ -338,6 +373,41 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         } else {
           writeBody.push(call);
         }
+      }
+
+      if (field.node.kind === 'scalar' && field.id > 0 && field.id <= 0x1fffffff) {
+        const op = field.node.op;
+        const bytes: number[] = [];
+        let tag = protobufScalarTag(field);
+        while (tag >= 128) {
+          bytes.push((tag % 128) | 128);
+          tag = Math.floor(tag / 128);
+        }
+        bytes.push(tag);
+        const literal = bytes.map(b => '\\x' + b.toString(16).padStart(2, '0')).join('');
+        const payload: string[] = [`buf += b'${literal}'`];
+        if (op === 'string' || op === 'binary') {
+          payload.push(op === 'string' ? 'data = _utf8_encode(v)' : 'data = v', 'out.varint(len(data))', 'buf += data');
+        } else if (op === 'bool') {
+          payload.push('buf.append(1 if v else 0)');
+        } else if (op === 'f32' || op === 'f64') {
+          payload.push(`out.${op}(v, True)`);
+        } else {
+          payload.push(`out.varint64(_as_${op}(v))`);
+        }
+        protobufWrite.push(`v = ${member}`);
+        if (field.cardinality === 'required') {
+          protobufWrite.push('if v is None:', `${INDENT}raise ${PY_ERROR_TYPE}('required field ${plan.name}.${field.schemaName} is unset')`, ...payload);
+        } else {
+          const nonzero = field.cardinality === 'implicit' && !field.declaredDefault ? ` and not ${codec}.is_zero(v)` : '';
+          protobufWrite.push(`if v is not None${nonzero}:`, ...indented(payload));
+        }
+      } else {
+        // Keep collection framing and message boundaries on the same writer used by scalar fields.
+        const args = `${field.id}, '${field.schemaName}', ${codec}, ${member}`;
+        const extra = field.cardinality === 'required' ? `, '${plan.name}.${field.schemaName}'`
+          : field.cardinality === 'implicit' ? `, ${field.declaredDefault ? 'True' : 'False'}` : '';
+        protobufWrite.push(`dp_write_${field.cardinality}(w, ${args}${extra}${unpacked})`);
       }
 
       const left = `left${field.id}`;
@@ -363,7 +433,11 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       const isRecord = field.node.kind === 'record' && !choiceNames.has(typeContext.recordType!);
       const previous = `held.get('${context.memberName}') if (${seen} or merging) else None`;
       const take = isRecord ? `dp_read_record_part(r, ${codec}, ${previous})` : isCollection ? `dp_read_collection_part(r, ${codec}, ${previous})` : `dp_read(r, ${codec})`;
-      readCases.push(`${INDENT}${slot} = ${take}`);
+      if (field.node.kind === 'scalar') {
+        readCases.push(`${INDENT}r.expect(${codec}.wire)`, `${INDENT}${slot} = r.${field.node.op}()`);
+      } else {
+        readCases.push(`${INDENT}${slot} = ${take}`);
+      }
       readCases.push(`${INDENT}${mark}`);
       if (tracked || isCollection || isRecord) {
         readCases.push(`${INDENT}${seen} = True`);
@@ -371,7 +445,13 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       }
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
-      orderedReads.push(`if next_is(${codec}.wire, ${field.id}):`, `${INDENT}${slot} = ${codec}.take(r)`, `${INDENT}${mark}`);
+      if (field.node.kind === 'scalar' && protobufShortTag(field)) {
+        protobufRead.push(`if source.take_scalar_tag(${protobufShortTag(field)}, message_end):`,
+          `${INDENT}${slot} = ${PROTOBUF_READ[field.node.op]}`, `${INDENT}${mark}`);
+        if (tracked) protobufRead.push(`${INDENT}${seen} = True`);
+      }
+      const orderedValue = field.node.kind === 'scalar' ? `r.${field.node.op}()` : `${codec}.take(r)`;
+      orderedReads.push(`if next_is(${codec}.wire, ${field.id}, ${headerArguments(field)}):`, `${INDENT}${slot} = ${orderedValue}`, `${INDENT}${mark}`);
       if (tracked) orderedReads.push(`${INDENT}${seen} = True`);
 
       // ── dppack dedicated path: the field on the writer's own buffer and the reader's own input ──
@@ -515,6 +595,8 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         seenDeclarations: indentBlock(seenDeclarations, 8),
         orderedReads: indentBlock(orderedReads, 12),
         directWrite: indentBlock(directWrite, 12),
+        protobufWrite: indentBlock(protobufWrite, 12),
+        protobufRead: indentBlock(protobufRead, 12),
         directPredicted: indentBlock(directPredicted, 12),
       }),
       heldRecords,

@@ -1,3 +1,4 @@
+import { headerArguments, protobufShortTag } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import { projectCsharpRecord } from '../../backend/csharp/CsharpProjector';
 import type { CsharpTypeContext } from '../../backend/csharp/CsharpContext';
@@ -27,6 +28,7 @@ export interface CsharpCodecRecordPlan {
   readonly readDeclarations: string;
   readonly readCases: string;
   readonly orderedReads: string;
+  readonly protobufReads: string;
   readonly requiredChecks: string;
   // the dppack dedicated path: the bodies of DpWrite and DpRead (CsharpDppackDirect)
   readonly directWrite: string;
@@ -155,6 +157,7 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
     const readDeclarations: string[] = [];
     const readCases: string[] = [];
     const orderedReads: string[] = [];
+    const protobufReads: string[] = [];
     const requiredChecks: string[] = [];
     const codecFields: string[] = [];
     const directFields: CsharpDirectField[] = [];
@@ -186,8 +189,29 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
                 : `${v} != ${base}`;
       if (omittable && !field.declaredDefault) baseFills.push(`made.${context.memberName} = ${codec}.Zero();`);
 
-      const unpacked = field.unpacked ? ', true' : '';
-      if (required) {
+      const unpacked = `, ${field.unpacked}, ${headerArguments(field)}`;
+      if (field.node.kind === 'scalar') {
+        const value = `v${field.id}`;
+        const tests: string[] = [];
+        const reference = !isValueType(field.node);
+        if (context.isOptional || (!required && reference)) {
+          tests.push(`${member} is { } ${value}`);
+        } else {
+          writeBody.push(`var ${value} = ${member};`);
+          if (reference) writeBody.push(`if (${value} is null) throw new ${CS_ERROR_TYPE}("required field ${plan.name}.${field.schemaName} is unset");`);
+        }
+        if (differs) tests.push(`(!w.OmitsDefaults || ${differs(value)})`);
+        if (omittable && !field.declaredDefault) tests.push(`(!w.DropsZero || !${codec}.IsZero(${value}))`);
+        if (reference && (required || (omittable && !field.declaredDefault))) tests.push(`(!w.DropsEmpty || ${value}.Length != 0)`);
+        const body = [
+          `w.SchemaFieldBegin(${field.id}, "${field.schemaName}", DpType.${field.node.wire}, ${headerArguments(field)});`,
+          ...(field.unpacked ? ['w.Unpacked();'] : []),
+          `w.${OP_CODEC[field.node.op]}(${value});`,
+          'w.FieldEnd();',
+        ];
+        if (tests.length) writeBody.push(`if (${tests.join(' && ')})`, '{', ...body.map(line => '    ' + line), '}');
+        else writeBody.push(...body);
+      } else if (required) {
         writeBody.push(`DpField.Required(w, ${field.id}, "${field.schemaName}", ${codec}, ${member}, "${plan.name}.${field.schemaName}"${unpacked});`);
       } else if (field.cardinality === 'optional' || context.isOptional) {
         writeBody.push(`DpField.Optional(w, ${field.id}, "${field.schemaName}", ${codec}, ${member}${unpacked});`);
@@ -247,13 +271,25 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       const read = partMethod
         ? `DpField.${partMethod}(r, ${codec}, ${current}, seen${field.id} || merging${field.node.kind === 'record' ? `, ${reusable}` : ''})`
         : `DpField.Read(r, ${codec}, ${current}, ${reusable})`;
+      const assign = field.node.kind === 'scalar'
+        ? `${member} = DpField.Read${OP_CODEC[field.node.op]}(r);`
+        : `${member} = ${read};`;
       readCases.push(
-        `case ${field.id}: ${member} = ${read};${(tracked || partMethod) ? ` seen${field.id} = true;` : ''} break;`,
+        `case ${field.id}: ${assign}${(tracked || partMethod) ? ` seen${field.id} = true;` : ''} break;`,
       );
       // In write order: a reader that predicts the next header (dppack) reads the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
+      const orderedValue = field.node.kind === 'scalar'
+        ? `r.${OP_CODEC[field.node.op]}()`
+        : `${codec}.Read(r, ${current}, ${reusable})`;
+      if (field.node.kind === 'scalar' && field.id > 0 && field.id < 16) {
+        const op = field.node.op;
+        protobufReads.push(
+          `if (pb.TakeScalarTag(${protobufShortTag(field)}, messageEnd)) { ${member} = pb.${OP_CODEC[op]}();${tracked ? ` seen${field.id} = true;` : ''} }`,
+        );
+      }
       orderedReads.push(
-        `if (dp.NextIs(${codec}.Wire, ${field.id})) { ${member} = ${codec}.Read(r, ${current}, ${reusable});${tracked ? ` seen${field.id} = true;` : ''} }`,
+        `if (dp.NextSchemaField(${codec}.Wire, ${field.id}, ${headerArguments(field)})) { ${member} = ${orderedValue};${tracked ? ` seen${field.id} = true;` : ''} }`,
       );
 
       if (required) {
@@ -295,6 +331,7 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       writeBody: indentBlock(writeBody, 8),
       readDeclarations: indentBlock(readDeclarations, 8),
       readCases: indentBlock(readCases, 16),
+      protobufReads: indentBlock(protobufReads, 12),
       orderedReads: indentBlock(orderedReads, 12),
       requiredChecks: indentBlock(requiredChecks, 8),
       ...emitCsharpDppackDirect(plan, directFields),
