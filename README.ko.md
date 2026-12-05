@@ -234,7 +234,9 @@ Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 
 
 ### Go 프로토콜별 성능
 
-[언어별 호환 코덱과 공식 구현의 동일 포맷 성능 비교](docs/public/BENCHMARK_COMPAT.md) · [Go 외 6개 언어의 dppack·호환 코덱·공식 구현 실측](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [dppack 100점 기준 호환 코덱 실측](docs/public/BENCHMARK_DP_SCORES.md) · [7개 언어 호환 코덱 개선 전후 처리량과 힙 할당](docs/public/BENCHMARK_SCHEMA_FIELDS.md)
+[언어별 호환 코덱과 공식 구현의 동일 포맷 성능 비교](docs/public/BENCHMARK_COMPAT.md) · [Go 외 6개 언어의 dppack·호환 코덱·공식 구현 실측](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [dppack 100점 기준 호환 코덱 실측](docs/public/BENCHMARK_DP_SCORES.md) · [7개 언어 호환 코덱 개선 전후 처리량과 힙 할당](docs/public/BENCHMARK_SCHEMA_FIELDS.md) · [7개 언어 호환 코덱의 공식 구현·dppack 대비 최신 실측](docs/public/BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
+
+7개 언어 측정에서 xtbinary와 xtcompact는 각각 27개 언어·모델 조합 모두 인코딩과 디코딩 처리량이 비교 구현 이상이었다. xpb는 21개 조합 중 인코딩 5개, 디코딩 9개가 비교 구현보다 느렸다. Go는 직전 측정값을 사용했다.
 
 `npm run bench:go:compare`로 Go 코덱과 공식 구현을 비교할 수 있어요. [Go 성능표와 원시 측정값](docs/public/languages/go.md#go-benchmarks)에 3.2.0 호환 코덱 결과를 수록했습니다.
 

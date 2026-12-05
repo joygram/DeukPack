@@ -317,7 +317,7 @@ func (r *thriftIn) sequenceHeader() (byte, int) {
 		elem = r.input.byte()
 		n = r.length(1000000)
 	}
-	if n > len(r.input.b) {
+	if n > len(r.input.remaining()) {
 		fmtFail("truncated collection")
 	}
 	return elem, n
@@ -389,7 +389,7 @@ func (r *thriftIn) mapHeader() (byte, byte, int) {
 		k, elem = r.input.byte(), r.input.byte()
 		n = r.length(1000000)
 	}
-	if n > len(r.input.b)/2 {
+	if n > len(r.input.remaining())/2 {
 		fmtFail("truncated map")
 	}
 	return k, elem, n

@@ -1,5 +1,7 @@
 # 호환 코덱과 외부 프로토콜 구현의 성능 비교
 
+[7개 언어 호환 코덱 재측정 — 공식 라이브러리 및 dppack 대비 인코딩·디코딩](BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
+
 [스키마 기반 필드 입출력 변경 전후 및 언어별 외부 구현 대비 성능](BENCHMARK_SCHEMA_FIELDS.md)
 
 [호환 코덱 필드 입출력 개선 및 외부 구현 비교](BENCHMARK_COMPAT_ISSUE_3.md)

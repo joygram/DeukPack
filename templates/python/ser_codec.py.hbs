@@ -1,11 +1,11 @@
 # DeukPack codecs of one IDL file: one helper call per field. Generated: edit the schema, not this file.
 from .{{runtimeModule}} import (
-    DpFieldTable, {{errorType}},
+    DpOutput, DpInput, _check_length, _check_depth, DpFieldTable, {{errorType}},
     dp_bool, dp_i8, dp_u8, dp_i16, dp_u16, dp_i32, dp_u32, dp_i64, dp_u64, dp_f32, dp_f64, dp_string, dp_binary,
     dp_enum, dp_record, dp_choice, dp_list_of, dp_set_of, dp_map_of,
     dp_bind_field_writer, dp_bind_field_predictor, dp_drops_empty, dp_write_required, dp_write_optional, dp_write_implicit, dp_read, dp_read_record_part, dp_read_collection_part, dp_missing, dp_missing_self, dp_absent,
     dp_pack, dp_unpack, dp_blank, dp_bound, dp_bound_enum, dp_bound_shape, dp_same_float, DP_UNSET,
-    DpPackWriter, DpPackReader, DpXpbWriter, DpXpbReader, _signed, _utf8_decode,
+    DpPackWriter, DpPackReader, XtBinaryReader, XtBinaryWriter, DpXpbWriter, DpXpbReader, _signed, _utf8_decode,
     _as_i8, _as_u8, _as_i16, _as_u16, _as_i32, _as_u32, _as_i64, _as_u64, _fround, _utf8_encode, _utf8_decode, _fail,
 )
 import struct
@@ -91,8 +91,21 @@ class {{recordName}}Codec:
 {{{zeroBody}}}
         return record
 
+{{#if protobufDirectWrite}}
+    @staticmethod
+    def _write_xpb_record(record, out, depth):
+        _check_depth(depth)
+        buf = out._buf
+{{{protobufDirectWrite}}}
+
+{{/if}}
     @staticmethod
     def write(record: {{recordName}}, w) -> None:
+{{#if protobufDirectWrite}}
+        if type(w) is DpXpbWriter:
+            w.write_generated_record(record, {{recordName}}Codec._write_xpb_record)
+            return
+{{/if}}
         w.struct_begin(_{{recordName}}_FIELDS)
         if w.__class__ is DpPackWriter:
             # dppack dedicated path: the same bytes on the writer's own buffer, a fixed-width field in one
@@ -103,11 +116,21 @@ class {{recordName}}Codec:
             w.struct_end()
             return
 {{#if proto}}
+{{#unless protobufDirectWrite}}
         if w.__class__ is DpXpbWriter:
             out = w._cur
             buf = out._buf
             begin_field = w.schema_field_begin
 {{{protobufWrite}}}
+            w.struct_end()
+            return
+{{/unless}}
+{{/if}}
+{{#if binaryWrites}}
+        if type(w) is XtBinaryWriter:
+            buf = w._out._buf
+            begin_field = w.schema_field_begin
+{{{binaryWrites}}}
             w.struct_end()
             return
 {{/if}}
@@ -116,10 +139,35 @@ class {{recordName}}Codec:
         w.struct_end()
 
     @staticmethod
-    def read(record: {{recordName}}, r, merging=False) -> {{recordName}}:
+    def read(record: {{recordName}}, r, merging=False{{#if scalarProtobufInput}}, _xpb_input=None{{/if}}) -> {{recordName}}:
+{{#if predictProtobufFrame}}
+{{#if scalarProtobufInput}}
+        if _xpb_input is not None:
+            frame_end = len(_xpb_input._buf)
+        else:
+            frame_end = r.scalar_message_end() if type(r) is DpXpbReader else None
+{{else}}
+        frame_end = r.scalar_message_end() if type(r) is DpXpbReader else None
+{{/if}}
+        if frame_end is None:
+            r.struct_begin(_{{recordName}}_FIELDS)
+{{else}}
         r.struct_begin(_{{recordName}}_FIELDS)
+{{/if}}
+{{#if ../bound}}
+        if record is None:
+            record = dp_blank({{recordName}})
         held = record.__dict__
         marked = record.__pydantic_fields_set__
+{{else}}
+        if record is None:
+{{{initializeLocals}}}
+            marked = set()
+        else:
+            held = record.__dict__
+{{{loadLocals}}}
+            marked = record.__pydantic_fields_set__
+{{/if}}
 {{{seenDeclarations}}}
         if r.__class__ is DpPackReader:
             # dppack dedicated path: the headers in write order straight off the input the reader holds; a miss
@@ -130,15 +178,46 @@ class {{recordName}}Codec:
 {{{directPredicted}}}
             source._pos = pos
 {{#if protobufRead}}
-        elif r.__class__ is DpXpbReader:
-            source = r._cur
-            message_end = r._top().end
+        elif {{#if scalarProtobufInput}}_xpb_input is not None or {{/if}}(r.__class__ is DpXpbReader and r._cur._source is None):
+            source = {{#if scalarProtobufInput}}_xpb_input if _xpb_input is not None else {{/if}}r._cur
+            message_end = {{#if predictProtobufFrame}}frame_end if frame_end is not None else {{/if}}r._top().end
+            data = source._buf
+            pos = source._pos
+            end = len(data) if message_end < 0 else min(len(data), message_end - source._base)
 {{{protobufRead}}}
+            source._pos = pos
+{{/if}}
+{{#if binaryReads}}
+        elif type(r) is XtBinaryReader and r._in._source is None:
+            source = r._in
+            data = source._buf
+            pos = source._pos
+{{{binaryReads}}}
+            source._pos = pos
 {{/if}}
         elif r.predicts:
             next_is = dp_bind_field_predictor(r)
 {{{orderedReads}}}
             pass
+{{#if predictProtobufFrame}}
+        if frame_end is None or source._pos != frame_end:
+            if frame_end is not None:
+{{#if scalarProtobufInput}}
+                if _xpb_input is not None:
+                    r = DpXpbReader(_xpb_input)
+{{/if}}
+                r.resume_scalar_message(frame_end)
+            while True:
+                field_id = r.field_begin()
+                if field_id == 0:
+                    break
+                match field_id:
+{{{nestedReadCases}}}
+                    case _:
+                        r.skip()
+                r.field_end()
+            r.struct_end()
+{{else}}
         while True:
             field_id = r.field_begin()
             if field_id == 0:
@@ -149,17 +228,50 @@ class {{recordName}}Codec:
                     r.skip()
             r.field_end()
         r.struct_end()
+{{/if}}
+{{#if ../bound}}
         if merging:
             return record
 {{{requiredChecks}}}
+{{else}}
+{{#if deferredDefaults}}
+        if record is None:
+{{{deferredDefaults}}}
+{{/if}}
+{{#if requiredChecksIndented}}
+        if not merging:
+{{{requiredChecksIndented}}}
+{{/if}}
+        if record is None:
+            record = {{recordName}}.__new__({{recordName}})
+            object.__setattr__(record, "__dict__", {{{recordDict}}})
+            object.__setattr__(record, "__pydantic_fields_set__", marked)
+            object.__setattr__(record, "__pydantic_extra__", None)
+            object.__setattr__(record, "__pydantic_private__", None)
+{{#if updateExisting}}
+        else:
+{{{updateExisting}}}
+{{/if}}
+{{/if}}
         return record
 
     @staticmethod
     def pack(record: {{recordName}}, format_name: str) -> bytes:
+{{#if protobufDirectWrite}}
+        if format_name == "xpb":
+            out = DpOutput()
+            {{recordName}}Codec._write_xpb_record(record, out, 1)
+            return out.to_bytes()
+{{/if}}
         return dp_pack({{recordName}}Codec, record, format_name)
 
     @staticmethod
     def unpack(data: bytes, format_name: str) -> {{recordName}}:
+{{#if scalarProtobufInput}}
+        if format_name == "xpb" and type(data) is bytes:
+            # Only the format defaults are needed until a tag needs general dispatch.
+            return {{recordName}}Codec.read(None, DpXpbReader, _xpb_input=DpInput(data))
+{{/if}}
         return dp_unpack({{recordName}}Codec, {{recordName}}, data, format_name, '{{canonicalName}}')
 
 {{/each}}

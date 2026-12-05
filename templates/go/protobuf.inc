@@ -249,7 +249,7 @@ func pbReadRecord(data []byte, v reflect.Value, d int, merge bool) {
 	}
 	r := compatReader{proto: true, depth: d}
 	r.input.b = data
-	for len(r.input.b) != 0 {
+	for len(r.input.remaining()) != 0 {
 		id, typ := pbKey(&r.input)
 		r.typ = typ
 		if !r.readField(v, s, id) {
@@ -279,7 +279,7 @@ func pbReadField(r *formatInput, f compatFieldSpec, x reflect.Value, t byte, d i
 		}
 		if t == 2 && ew != 2 {
 			p := formatInput{b: r.block()}
-			for len(p.b) > 0 {
+			for len(p.remaining()) > 0 {
 				add(&p, ew)
 			}
 		} else {
@@ -292,7 +292,7 @@ func pbReadField(r *formatInput, f compatFieldSpec, x reflect.Value, t byte, d i
 		p := formatInput{b: r.block()}
 		k := reflect.New(x.Type().Key()).Elem()
 		val := reflect.New(x.Type().Elem()).Elem()
-		for len(p.b) > 0 {
+		for len(p.remaining()) > 0 {
 			n, wt := pbKey(&p)
 			switch n {
 			case 1:
@@ -314,4 +314,44 @@ func pbReadField(r *formatInput, f compatFieldSpec, x reflect.Value, t byte, d i
 	default:
 		pbReadScalar(r, t, x, f.tag, d+1)
 	}
+}
+
+// A varint ends at a byte with its high bit clear. Bound the sizing pass;
+// the decoder still validates every varint and grows the slice as needed.
+func pbVarintCapacity(data []byte) int {
+	data = data[:min(len(data), 256)]
+	n := 0
+	for len(data) >= 8 {
+		n += bits.OnesCount64(^binary.LittleEndian.Uint64(data) & 0x8080808080808080)
+		data = data[8:]
+	}
+	for _, b := range data {
+		n += int(1 - b>>7)
+	}
+	return n
+}
+
+// int32 protobuf fields may carry a sign-extended ten-byte varint. Once the
+// first four bytes continue, only four bits from byte five enter the value.
+func (r *formatInput) pbLow32() uint32 {
+	data := r.remaining()
+	if len(data) != 0 && data[0] < 128 {
+		r.pos++
+		return uint32(data[0])
+	}
+	if len(data) >= 10 && binary.LittleEndian.Uint32(data)&0x80808080 == 0x80808080 {
+		ends := ^binary.LittleEndian.Uint64(data[2:]) & 0x8080808080808080
+		if ends == 0 {
+			fmtFail("invalid varint")
+		}
+		size := 3 + bits.TrailingZeros64(ends)/8
+		if size == 10 && data[9] > 1 {
+			fmtFail("invalid varint")
+		}
+		value := uint32(data[0]&127) | uint32(data[1]&127)<<7 | uint32(data[2]&127)<<14 |
+			uint32(data[3]&127)<<21 | uint32(data[4])<<28
+		r.pos += size
+		return value
+	}
+	return uint32(r.uvar())
 }

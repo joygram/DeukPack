@@ -1,6 +1,6 @@
 {
   "name": "deukpack",
-  "version": "3.2.3",
+  "version": "3.2.4",
   "description": "Generate typed models and codecs from one schema for TypeScript, JavaScript, Python, C#, C++, Rust and Go. Supports dppack, protobuf-compatible and Thrift-compatible binary, JSON and CSV.",
   "main": "dist/index.js",
   "exports": {

@@ -240,7 +240,7 @@ fn back_${k}(c: &Ctx, v: &Bound<'_, PyAny>) -> PyResult<${path(record)}> {
 
   const plain = records.map((record, k) => ({ record, k })).filter(({ record }) => !choices.has(record.name));
   const unpackArms = plain
-    .map(({ record, k }) => `${k} => rec_${k}(py, c, &${path(record)}::dp_unpack(data, format).map_err(fail)?)?,`)
+    .map(({ record, k }) => `${k} => rec_${k}(py, c, &${path(record)}::dp_unpack_slice(data, format).map_err(fail)?)?,`)
     .join('\n        ');
   const packArms = plain.map(({ record, k }) => `${k} => back_${k}(c, v)?.dp_pack(format).map_err(fail)?,`).join('\n        ');
 
@@ -255,7 +255,7 @@ pub const CHOICE: &[bool] = &[${records.map((r) => String(choices.has(r.name))).
 pub const ENUMS: &[&str] = &[${schema.enums.map((e) => `"${e.name}"`).join(', ')}];
 pub const FIELDS: &[&[&str]] = &[${records.map((r) => `&[${r.fields.map((f) => `"${f.schemaName}"`).join(', ')}]`).join(', ')}];
 
-pub fn unpack_record<'py>(py: Python<'py>, c: &Ctx, k: usize, data: Vec<u8>, format: &str) -> PyResult<Bound<'py, PyAny>> {
+pub fn unpack_record<'py>(py: Python<'py>, c: &Ctx, k: usize, data: &[u8], format: &str) -> PyResult<Bound<'py, PyAny>> {
     Ok(match k {
         ${unpackArms}
         _ => return Err(err("not a packable record")),

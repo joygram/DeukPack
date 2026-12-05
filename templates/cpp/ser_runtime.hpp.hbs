@@ -331,6 +331,15 @@ inline std::uint8_t* PutVarint32(std::uint8_t* at, std::uint32_t value) {
 }
 
 inline std::uint8_t* PutVarint64(std::uint8_t* at, std::uint64_t value) {
+    if ((value >> 31) == (UINT64_MAX >> 31)) {
+        for (unsigned i = 0; i < 5; ++i) {
+            *at++ = static_cast<std::uint8_t>(value | 0x80u);
+            value >>= 7;
+        }
+        constexpr std::uint8_t extension[] = {255, 255, 255, 255, 1};
+        std::memcpy(at, extension, sizeof(extension));
+        return at + sizeof(extension);
+    }
     while (value >= 0x80u) {
         *at++ = static_cast<std::uint8_t>(value | 0x80u);
         value >>= 7;
@@ -442,6 +451,19 @@ public:
     std::span<const std::uint8_t> Data() const { return std::span<const std::uint8_t>(base_, Size()); }
 
     std::vector<std::uint8_t> ToBytes() const { return std::vector<std::uint8_t>(base_, cur_); }
+
+    void CloseProtobufSlot(std::size_t slot, std::size_t reserved) {
+        const std::size_t size = Size() - slot - reserved;
+        if (size > std::numeric_limits<std::uint32_t>::max()) detail::Fail("xpb payload exceeds the 32-bit length range");
+        const std::size_t needed = detail::VarintSize32(static_cast<std::uint32_t>(size));
+        if (needed != reserved) {
+            if (needed > reserved) Reserve(needed - reserved);
+            std::uint8_t* at = At(slot);
+            std::memmove(at + needed, at + reserved, size);
+            Commit(at + needed + size);
+        }
+        detail::PutVarint32(At(slot), static_cast<std::uint32_t>(size));
+    }
 
     // Empties the output and keeps its buffer for the next record.
     void Rewind() { cur_ = base_; }
@@ -621,6 +643,34 @@ public:
         return Varint64Long();
     }
 
+    std::uint32_t ProtobufLow32() {
+        if (cur_ != end_ && *cur_ < 128) return *cur_++;
+        if (static_cast<std::size_t>(end_ - cur_) < detail::kVarint64Max)
+            return static_cast<std::uint32_t>(Varint64Long());
+        // A sign-extended int32 has four continuation bytes followed by
+        // the upper nibble and a fixed five-byte suffix.
+        if ((cur_[0] & cur_[1] & cur_[2] & cur_[3]) >= 128 && cur_[4] >= 248) {
+            constexpr std::uint8_t extension[] = {255, 255, 255, 255, 1};
+            if (std::memcmp(cur_ + 5, extension, sizeof(extension)) == 0) {
+                const auto* at = cur_;
+                cur_ += 10;
+                return (at[0] & 127u) | ((at[1] & 127u) << 7) | ((at[2] & 127u) << 14)
+                    | ((at[3] & 127u) << 21) | (static_cast<std::uint32_t>(at[4]) << 28);
+            }
+        }
+        auto at = cur_;
+        std::uint32_t result = 0;
+        for (unsigned shift = 0; shift < 35; shift += 7) {
+            const auto byte = *at++;
+            result |= static_cast<std::uint32_t>(byte & 127) << shift;
+            if (byte < 128) { cur_ = at; return result; }
+        }
+        for (unsigned i = 5; i < 10; ++i) {
+            if (*at++ < 128) { cur_ = at; return result; }
+        }
+        detail::Fail("varint exceeds 10 bytes");
+    }
+
 private:
     std::uint32_t VarintLong() {
         std::uint64_t result = 0;
@@ -721,6 +771,33 @@ inline std::ifstream DpOpenFileSource(const std::filesystem::path& path) {
 }
 
 // ── codec operation set ─────────────────────────────────────────────────
+
+// Scalar payload operations after a generated protobuf field tag has matched.
+class DpXpbScalarInput {
+public:
+    explicit DpXpbScalarInput(DpInput& input) : in_(input) {}
+    bool Bool() { return in_.Varint64() != 0; }
+    std::int8_t I8() { return static_cast<std::int8_t>(in_.ProtobufLow32()); }
+    std::uint8_t U8() { return static_cast<std::uint8_t>(in_.ProtobufLow32()); }
+    std::int16_t I16() { return static_cast<std::int16_t>(in_.ProtobufLow32()); }
+    std::uint16_t U16() { return static_cast<std::uint16_t>(in_.ProtobufLow32()); }
+    std::int32_t I32() { return static_cast<std::int32_t>(in_.ProtobufLow32()); }
+    std::uint32_t U32() { return in_.ProtobufLow32(); }
+    std::int64_t I64() { return static_cast<std::int64_t>(in_.Varint64()); }
+    std::uint64_t U64() { return in_.Varint64(); }
+    float F32() { return in_.F32(true); }
+    double F64() { return in_.F64(true); }
+    std::span<const std::uint8_t> BinaryView() {
+        const auto n = detail::CheckLength(in_.Varint());
+        return {in_.Borrow(n), n};
+    }
+    std::string_view StringView() {
+        const auto bytes = BinaryView();
+        return detail::Utf8Text(bytes.data(), bytes.size());
+    }
+private:
+    DpInput& in_;
+};
 
 class DpWriter {
 public:

@@ -201,6 +201,10 @@ impl DpOutput {
         DpOutput { buf: Vec::new() }
     }
 
+    pub fn reserve(&mut self, additional: usize) {
+        self.buf.reserve(additional);
+    }
+
     pub fn byte(&mut self, value: u8) {
         self.buf.push(value);
     }
@@ -222,11 +226,55 @@ impl DpOutput {
     }
 
     pub fn varint64(&mut self, mut value: u64) {
+        if value >= i32::MIN as i64 as u64 {
+            let bits = value as u32;
+            self.buf.extend_from_slice(&[
+                bits as u8 | 128, (bits >> 7) as u8 | 128, (bits >> 14) as u8 | 128,
+                (bits >> 21) as u8 | 128, (bits >> 28) as u8 | 240, 255, 255, 255, 255, 1,
+            ]);
+            return;
+        }
         while value >= 0x80 {
             self.buf.push((value as u8) | 0x80);
             value >>= 7;
         }
         self.buf.push(value as u8);
+    }
+
+    fn close_protobuf_slot(&mut self, slot: usize, reserved: usize) -> DpResult<()> {
+        let size = self.size() - slot - reserved;
+        if size > u32::MAX as usize {
+            return dp_fail("xpb payload exceeds the 32-bit length range");
+        }
+        let mut prefix = [0u8; 5];
+        let mut value = size as u32;
+        let mut n = 0;
+        while value >= 128 {
+            prefix[n] = (value as u8) | 0x80;
+            value >>= 7;
+            n += 1;
+        }
+        prefix[n] = value as u8;
+        n += 1;
+        let buf = &mut self.buf;
+        if n == reserved {
+            buf[slot..slot + n].copy_from_slice(&prefix[..n]);
+        } else {
+            buf.splice(slot..slot + reserved, prefix[..n].iter().copied());
+        }
+        Ok(())
+    }
+
+    pub fn protobuf_record<R: DpRecord>(&mut self, record: &R, depth: usize) -> DpResult<()> {
+        let slot = self.size();
+        self.byte(0);
+        record.dp_write_xpb(self, depth)?;
+        self.close_protobuf_slot(slot, 1)
+    }
+    pub fn protobuf_bytes(&mut self, data: &[u8]) -> DpResult<()> {
+        if data.len() > u32::MAX as usize { return dp_fail("xpb payload exceeds the 32-bit length range"); }
+        self.counted(data);
+        Ok(())
     }
 
     pub fn counted(&mut self, data: &[u8]) {
@@ -359,6 +407,17 @@ impl<B: std::ops::Deref<Target = [u8]>> DpInputBuffer<B> {
         Ok(self.data[range.0..range.1].to_vec())
     }
 
+    pub fn protobuf_string(&mut self) -> DpResult<String> {
+        let length = self.varint()? as usize;
+        let range = self.borrow_range(length)?;
+        utf8_text(self.slice(range))
+    }
+
+    pub fn protobuf_binary(&mut self) -> DpResult<Vec<u8>> {
+        let length = self.varint()? as usize;
+        self.take(length)
+    }
+
     pub fn narrow(&mut self, first: usize, last: usize) -> DpWindow {
         let saved = DpWindow { pos: self.pos, end: self.end };
         self.pos = first;
@@ -420,18 +479,17 @@ impl<B: std::ops::Deref<Target = [u8]>> DpInputBuffer<B> {
     }
 
     pub fn varint64(&mut self) -> DpResult<u64> {
-        let mut result: u64 = 0;
-        let mut shift = 0;
-        while shift < 70 {
-            let b = self.byte()?;
-            if shift < 64 {
-                result |= ((b & 0x7f) as u64) << shift;
-            }
-            if b & 0x80 == 0 {
+        let bytes = &self.data[self.pos..self.end];
+        let mut result = 0u64;
+        for (index, &byte) in bytes.iter().take(10).enumerate() {
+            result |= u64::from(byte & 127) << (index * 7);
+            if byte < 128 {
+                self.pos += index + 1;
                 return Ok(result);
             }
-            shift += 7;
         }
+        self.pos += bytes.len().min(10);
+        if bytes.len() < 10 { self.need(1)?; }
         dp_fail("varint exceeds 10 bytes")
     }
 }
@@ -2962,9 +3020,28 @@ struct PbWriteFrame {
     slot: usize,
 }
 
+// A single record uses only the inline root. Nesting allocates overflow storage on demand.
+struct PbFrames<T> {
+    root: Option<T>,
+    nested: Vec<T>,
+}
+
+impl<T> PbFrames<T> {
+    fn new() -> Self { Self { root: None, nested: Vec::new() } }
+    fn len(&self) -> usize { usize::from(self.root.is_some()) + self.nested.len() }
+    fn is_empty(&self) -> bool { self.root.is_none() }
+    fn last(&self) -> Option<&T> { self.nested.last().or(self.root.as_ref()) }
+    fn last_mut(&mut self) -> Option<&mut T> { self.nested.last_mut().or(self.root.as_mut()) }
+    fn push(&mut self, value: T) {
+        if self.root.is_none() { self.root = Some(value); } else { self.nested.push(value); }
+    }
+    fn pop(&mut self) -> Option<T> { self.nested.pop().or_else(|| self.root.take()) }
+}
+
 pub struct DpXpbWriter<'a> {
+    parent_depth: usize,
     out: &'a mut DpOutput,
-    frames: Vec<PbWriteFrame>,
+    frames: PbFrames<PbWriteFrame>,
     pending_id: u32,
     pending_tag: u8,
     unpacked_next: bool,
@@ -2972,7 +3049,7 @@ pub struct DpXpbWriter<'a> {
 
 impl<'a> DpXpbWriter<'a> {
     pub fn new(out: &'a mut DpOutput) -> Self {
-        DpXpbWriter { out, frames: Vec::new(), pending_id: 0, pending_tag: 0, unpacked_next: false }
+        DpXpbWriter { parent_depth: 0, out, frames: PbFrames::new(), pending_id: 0, pending_tag: 0, unpacked_next: false }
     }
 
     fn pop(&mut self) -> DpResult<PbWriteFrame> {
@@ -2997,27 +3074,7 @@ impl<'a> DpXpbWriter<'a> {
     // Writes the length of the body that follows the slot; the body moves when its length needs a different
     // number of bytes than were set aside.
     fn close_slot(&mut self, slot: usize, reserved: usize) -> DpResult<()> {
-        let size = self.out.size() - slot - reserved;
-        if size > u32::MAX as usize {
-            return dp_fail("xpb payload exceeds the 32-bit length range");
-        }
-        let mut prefix = [0u8; 5];
-        let mut value = size as u32;
-        let mut n = 0;
-        while value >= 128 {
-            prefix[n] = (value as u8) | 0x80;
-            value >>= 7;
-            n += 1;
-        }
-        prefix[n] = value as u8;
-        n += 1;
-        let buf = &mut self.out.buf;
-        if n == reserved {
-            buf[slot..slot + n].copy_from_slice(&prefix[..n]);
-        } else {
-            buf.splice(slot..slot + reserved, prefix[..n].iter().copied());
-        }
-        Ok(())
+        self.out.close_protobuf_slot(slot, reserved)
     }
 
     fn begin(&mut self, wire: u32) {
@@ -3080,10 +3137,7 @@ impl<'a> DpXpbWriter<'a> {
 
     fn payload(&mut self, data: &[u8]) -> DpResult<()> {
         self.begin(PB_LEN);
-        if data.len() > u32::MAX as usize {
-            return dp_fail("xpb payload exceeds the 32-bit length range");
-        }
-        self.out.counted(data);
+        self.out.protobuf_bytes(data)?;
         self.end()
     }
 }
@@ -3103,7 +3157,7 @@ impl<'a> DpWriter for DpXpbWriter<'a> {
             let slot = self.open_slot(1);
             self.frames.push(PbWriteFrame { kind: PB_STRUCT, packed: false, stage: 0, reserved: 1, id: 0, slot });
         }
-        check_depth(self.frames.len())
+        check_depth(self.parent_depth + self.frames.len())
     }
     fn struct_end(&mut self) -> DpResult<()> {
         let frame = self.pop()?;
@@ -3236,7 +3290,7 @@ fn pb_new_frame(kind: u8, id: u32) -> PbReadFrame {
 
 pub struct DpXpbReader<'a, B = Vec<u8>> {
     input: &'a mut DpInputBuffer<B>,
-    frames: Vec<PbReadFrame>,
+    frames: PbFrames<PbReadFrame>,
     last_wire: u32,
     last_id: u32,
     missing: bool,
@@ -3244,7 +3298,7 @@ pub struct DpXpbReader<'a, B = Vec<u8>> {
 
 impl<'a, B: std::ops::Deref<Target = [u8]>> DpXpbReader<'a, B> {
     pub fn new(input: &'a mut DpInputBuffer<B>) -> Self {
-        DpXpbReader { input, frames: Vec::new(), last_wire: 0, last_id: 0, missing: false }
+        DpXpbReader { input, frames: PbFrames::new(), last_wire: 0, last_id: 0, missing: false }
     }
 
     fn pop(&mut self) -> DpResult<PbReadFrame> {
@@ -3589,17 +3643,10 @@ impl<'a, B: std::ops::Deref<Target = [u8]>> DpReader for DpXpbReader<'a, B> {
         self.scalar(0.0f64, |input| input.f64(true))
     }
     fn string(&mut self) -> DpResult<String> {
-        self.scalar(String::new(), |input| {
-            let length = check_length(input.varint()? as u64)?;
-            let range = input.borrow_range(length)?;
-            utf8_text(input.slice(range))
-        })
+        self.scalar(String::new(), |input| input.protobuf_string())
     }
     fn binary(&mut self) -> DpResult<Vec<u8>> {
-        self.scalar(Vec::new(), |input| {
-            let length = check_length(input.varint()? as u64)?;
-            input.take(length)
-        })
+        self.scalar(Vec::new(), |input| input.protobuf_binary())
     }
     fn list_begin(&mut self, element: DpType) -> DpResult<usize> {
         self.parent_is_struct()?;
@@ -3720,6 +3767,14 @@ pub trait DpRecord: ::std::default::Default {
     const DP_DIRECT_SIZE: Option<usize>;
     fn dp_write(&self, w: &mut dyn DpWriter) -> DpResult<()>;
     fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()>;
+    fn dp_read_ordered_xpb(&mut self, _data: &[u8]) -> DpResult<bool> { Ok(false) }
+    fn dp_write_xpb(&self, out: &mut DpOutput, depth: usize) -> DpResult<()> {
+        let mut writer = DpXpbWriter::new(out);
+        writer.parent_depth = depth.saturating_sub(1);
+        self.dp_write_binary(&mut writer)
+    }
+    fn dp_write_binary<W: DpWriter>(&self, w: &mut W) -> DpResult<()> { self.dp_write(w) }
+    fn dp_read_binary<R: DpReader>(&mut self, r: &mut R, merging: bool) -> DpResult<()> { self.dp_read_part(r, merging) }
     fn dp_read_part(&mut self, r: &mut dyn DpReader, _merging: bool) -> DpResult<()> { self.dp_read(r) }
     // the dppack dedicated path: the struct body (fields, STOP) on the bytes directly; `depth` 1 at the top
     fn dp_direct_write(&self, o: &mut Vec<u8>, depth: usize) -> DpResult<()>;
@@ -4328,9 +4383,9 @@ pub fn dp_absent<T: DpTag>(r: &dyn DpReader, seen: bool, v: &mut T::V) {
 pub fn dp_pack_record<R: DpRecord>(record: &R, format: &str) -> DpResult<Vec<u8>> {
     let mut out = DpOutput::new();
     match format {
-        "xpb" => record.dp_write(&mut DpXpbWriter::new(&mut out))?,
-        "xtbinary" => record.dp_write(&mut XtBinaryWriter::new(&mut out))?,
-        "xtcompact" => record.dp_write(&mut XtCompactWriter::new(&mut out))?,
+        "xpb" => record.dp_write_xpb(&mut out, 1)?,
+        "xtbinary" => record.dp_write_binary(&mut XtBinaryWriter::new(&mut out))?,
+        "xtcompact" => record.dp_write_binary(&mut XtCompactWriter::new(&mut out))?,
         _ => record.dp_write(&mut *dp_create_writer(format, &mut out)?)?,
     }
     Ok(out.into_bytes())
@@ -4348,16 +4403,16 @@ pub fn dp_unpack_slice<R: DpRecord>(data: &[u8], format: &str, name: &str) -> Dp
 fn read_record_slice<R: DpRecord>(data: &[u8], format: &str, name: &str) -> DpResult<R> {
     let mut input = DpInputBuffer::new(data);
     let mut record = R::default();
-    let mut read = |reader: &mut dyn DpReader| -> DpResult<()> {
-        record.dp_read(reader)?;
-        if !reader.at_end() { return dp_fail(format!("trailing bytes after record {}", name)); }
-        Ok(())
-    };
+    if format == "xpb" && record.dp_read_ordered_xpb(data)? { return Ok(record); }
     match format {
-        "xpb" => read(&mut DpXpbReader::new(&mut input))?,
-        "xtbinary" => read(&mut XtBinaryReader::new(&mut input))?,
-        "xtcompact" => read(&mut XtCompactReader::new(&mut input))?,
-        _ => read(&mut *reader_for_input(format, &mut input)?)?,
+        "xpb" => record.dp_read_binary(&mut DpXpbReader::new(&mut input), false)?,
+        "xtbinary" => record.dp_read_binary(&mut XtBinaryReader::new(&mut input), false)?,
+        "xtcompact" => record.dp_read_binary(&mut XtCompactReader::new(&mut input), false)?,
+        _ => {
+            let mut reader = reader_for_input(format, &mut input)?;
+            record.dp_read(&mut *reader)?;
+            if !reader.at_end() { return dp_fail(format!("trailing bytes after record {}", name)); }
+        }
     }
     if !input.at_end() {
         return dp_fail(format!("trailing bytes after record {}", name));

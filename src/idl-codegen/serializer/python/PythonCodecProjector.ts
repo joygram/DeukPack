@@ -1,4 +1,4 @@
-import { headerArguments, protobufScalarTag, protobufShortTag } from '../CompatibilityHeader';
+import { directProtobufRecords, headerArguments, protobufScalarTag, thriftBinaryType } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import { projectPythonEnum, projectPythonRecord } from '../../backend/python/PythonProjector';
 import type { PythonTypeContext } from '../../backend/python/PythonContext';
@@ -19,17 +19,29 @@ export interface PythonCodecRecordPlan {
   // one line per field: the value codec that field reads and writes through
   readonly codecConsts: string;
   readonly zeroBody: string;
+  readonly deferredDefaults: string;
+  readonly initializeLocals: string;
+  readonly loadLocals: string;
+  readonly updateExisting: string;
+  readonly recordDict: string;
   readonly equalsBody: string;
   readonly fields: readonly { readonly id: number; readonly schemaName: string }[];
   readonly writeBody: string;
   readonly readCases: string;
+  readonly nestedReadCases: string;
   readonly requiredChecks: string;
+  readonly requiredChecksIndented: string;
   readonly seenDeclarations: string;
   readonly orderedReads: string;
+  readonly binaryReads: string;
+  readonly binaryWrites: string;
   // the dppack dedicated path: the fields on the dppack writer's buffer / reader's input directly
   readonly directWrite: string;
   readonly protobufWrite: string;
+  readonly protobufDirectWrite: string;
+  readonly scalarProtobufInput: boolean;
   readonly protobufRead: string;
+  readonly predictProtobufFrame: boolean;
   readonly directPredicted: string;
 }
 
@@ -117,12 +129,77 @@ const DPPACK_FIXED: Readonly<Partial<Record<SerOp, { code: string; width: number
   f64: { code: 'd', width: 8, value: (v) => `float(${v})` },
 };
 
-const PROTOBUF_READ: Readonly<Record<SerOp, string>> = {
-  bool: 'source.varint64() != 0', i8: '_as_i8(_signed(source.varint64() & 0xffffffff, 32))',
-  i16: '_as_i16(_signed(source.varint64() & 0xffffffff, 32))', i32: '_signed(source.varint64() & 0xffffffff, 32)',
-  u8: '_as_u8(source.varint64() & 0xffffffff)', u16: '_as_u16(source.varint64() & 0xffffffff)', u32: 'source.varint64() & 0xffffffff',
-  i64: '_signed(source.varint64(), 64)', u64: 'source.varint64()', f32: 'source.f32(True)', f64: 'source.f64(True)',
-  string: '_utf8_decode(source.take(r._length()))', binary: 'source.take(r._length())',
+// XtBinary collection headers and element representations are fixed by the IDL.
+function thriftBinaryPayload(node: SerNode, value: string, codec: string, depth = 0): string[] {
+  if (node.kind === 'record' || node.kind === 'enum') return [`${codec}.put(w, ${value})`];
+  if (node.kind === 'scalar') {
+    const op = node.op;
+    if (op === 'string' || op === 'binary') {
+      const raw = op === 'string' ? `encoded${depth}` : value;
+      return [...(op === 'string' ? [`${raw} = _utf8_encode(${value})`] : []),
+        `buf += struct.pack('>I', len(${raw}) & 0xffffffff)`, `buf += ${raw}`];
+    }
+    const fixed = DPPACK_FIXED[op]!;
+    const normalized = op === 'f32' || op === 'f64' ? `float(${value})` : fixed.value(value);
+    return [`buf += struct.pack('>${op === 'f32' ? 'd' : fixed.code}', ${normalized})`];
+  }
+  if (node.kind === 'map') {
+    const key = `key${depth}`, item = `item${depth}`;
+    return [`buf += struct.pack('>BBI', ${thriftBinaryType(node.key.wire)}, ${thriftBinaryType(node.value.wire)}, len(${value}) & 0xffffffff)`,
+      `for ${key}, ${item} in ${value}.items():`,
+      ...indented(thriftBinaryPayload(node.key, key, `${codec}.parts[1]`, depth + 1)),
+      ...indented(thriftBinaryPayload(node.value, item, `${codec}.parts[2]`, depth + 1))];
+  }
+  const item = `item${depth}`;
+  const body = [`buf += struct.pack('>BI', ${thriftBinaryType(node.element.wire)}, len(${value}) & 0xffffffff)`];
+  if (node.element.kind === 'scalar' && node.element.op === 'bool') {
+    return [...body, `buf.extend(1 if ${item} else 0 for ${item} in ${value})`];
+  }
+  return [...body, `for ${item} in ${value}:`,
+    ...indented(thriftBinaryPayload(node.element, item, `${codec}.parts[1]`, depth + 1))];
+}
+
+function protobufTagLiteral(tag: number): string {
+  const bytes: number[] = [];
+  while (tag >= 128) {
+    bytes.push((tag % 128) | 128);
+    tag = Math.floor(tag / 128);
+  }
+  bytes.push(tag);
+  return bytes.map(b => '\\x' + b.toString(16).padStart(2, '0')).join('');
+}
+
+// The buffered path keeps one cursor for adjacent schema fields. The general reader
+// remains responsible for streaming, unknown tags, and noncanonical field order.
+function protobufTagMatch(tag: number): string {
+  if (tag < 128) return `pos < end and data[pos] == ${tag}`;
+  return `data.startswith(b'${protobufTagLiteral(tag)}', pos, end)`;
+}
+
+function protobufScalarPayload(op: SerOp, slot: string, decodeEnum?: string): string[] {
+  if (op === 'string' || op === 'binary') {
+    return ['if pos < end and data[pos] < 128:', '    size = data[pos]', '    pos += 1',
+      'else:', '    source._pos = pos', '    size = _check_length(source.varint())', '    pos = source._pos',
+      'if size > end - pos:', '    _fail("field overruns its message frame")',
+      `${slot} = ${op === 'string' ? '_utf8_decode(data[pos:pos + size])' : 'data[pos:pos + size]'}`, 'pos += size'];
+  }
+  if (op === 'f32' || op === 'f64') {
+    const width = op === 'f32' ? 4 : 8;
+    return [`if end - pos < ${width}:`, '    _fail("field overruns its message frame")',
+      `${slot} = struct.unpack_from('<${op === 'f32' ? 'f' : 'd'}', data, pos)[0]`, `pos += ${width}`];
+  }
+  const value = PROTOBUF_VARINT_VALUE[op];
+  return ['if pos < end and data[pos] < 128:', '    raw = data[pos]', '    pos += 1',
+    'else:', '    source._pos = pos', '    raw = source.varint64()', '    pos = source._pos',
+    '    if pos > end:', '        _fail("field overruns its message frame")',
+    `${slot} = ${decodeEnum ? `${decodeEnum}(${value})` : value}`];
+}
+
+const PROTOBUF_VARINT_VALUE = {
+  bool: 'raw != 0', i8: '_as_i8(_signed(raw & 0xffffffff, 32))',
+  i16: '_as_i16(_signed(raw & 0xffffffff, 32))', i32: '_signed(raw & 0xffffffff, 32)',
+  u8: '_as_u8(raw & 0xffffffff)', u16: '_as_u16(raw & 0xffffffff)', u32: 'raw & 0xffffffff',
+  i64: '_signed(raw, 64)', u64: 'raw',
 };
 
 const OP_CODEC: Readonly<Record<SerOp, string>> = {
@@ -205,6 +282,7 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
   const enumObjectModule = new Map(enums.map((item) => [item.enumName, item.sourceModule] as const));
 
   const plans = planSchema(schema);
+  const directRecords = directProtobufRecords(plans.filter((_, i) => !choiceNames.has(projectedRecords[i]!.recordName)));
   const choicePlans = new Map<string, PythonCodecChoicePlan[]>();
   schema.records.forEach((source, recordIndex) => {
     const projected = projectedRecords[recordIndex]!;
@@ -244,10 +322,18 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
     const name = projected.recordName;
     const module = source.sourceModule;
     const zeroBody: string[] = [];
+    const deferredDefaults: string[] = [];
+    const locals: string[] = [];
+    const initialValues: string[] = [];
+    const loadLocals: string[] = [];
+    const updateExisting: string[] = [];
+    const entries: string[] = [];
     const equalsBody: string[] = [];
     const writeBody: string[] = [];
     const readCases: string[] = [];
     const orderedReads: string[] = [];
+    const binaryReads: string[] = [];
+    const binaryWrites: string[] = [];
     const requiredChecks: string[] = [];
     const seenDeclarations: string[] = [];
     const codecConsts: string[] = [];
@@ -375,25 +461,51 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         }
       }
 
-      if (field.node.kind === 'scalar' && field.id > 0 && field.id <= 0x1fffffff) {
-        const op = field.node.op;
-        const bytes: number[] = [];
-        let tag = protobufScalarTag(field);
-        while (tag >= 128) {
-          bytes.push((tag % 128) | 128);
-          tag = Math.floor(tag / 128);
+      if (field.id > 0 && field.id <= 32767) {
+        const code = thriftBinaryType(field.node.wire);
+        const head = [code, field.id >> 8, field.id & 255].map(b => '\\x' + b.toString(16).padStart(2, '0')).join('');
+        const op = field.node.kind === 'scalar' ? field.node.op : undefined;
+        const fixed = op && DPPACK_FIXED[op];
+        const payload: string[] = [];
+        if (op && fixed) {
+          const format = op === 'f32' ? 'd' : fixed.code;
+          const pack = `_${name}_tbput${index}`;
+          codecConsts.push(`${pack} = struct.Struct('>3s${format}').pack`);
+          payload.push(`buf += ${pack}(b'${head}', ${op === 'f32' ? 'v' : fixed.value('v')})`);
+        } else {
+          payload.push(`buf += b'${head}'`, ...thriftBinaryPayload(field.node, 'v', codec));
         }
-        bytes.push(tag);
-        const literal = bytes.map(b => '\\x' + b.toString(16).padStart(2, '0')).join('');
+        binaryWrites.push(`v = ${member}`);
+        if (field.cardinality === 'required') {
+          binaryWrites.push('if v is None:', `${INDENT}raise ${PY_ERROR_TYPE}('required field ${plan.name}.${field.schemaName} is unset')`, ...payload);
+        } else {
+          const collection = ['list', 'set', 'map'].includes(field.node.kind);
+          const present = field.cardinality === 'optional' && collection ? 'v is not None and len(v) != 0' : 'v is not None';
+          binaryWrites.push(`if ${present}:`, ...indented(payload));
+        }
+      } else {
+        const args = `w, ${field.id}, '${field.schemaName}', ${codec}, ${member}`;
+        if (field.cardinality === 'required') binaryWrites.push(`dp_write_required(${args}, '${plan.name}.${field.schemaName}'${unpacked})`);
+        else if (field.cardinality === 'optional') binaryWrites.push(`dp_write_optional(${args}${unpacked})`);
+        else binaryWrites.push(`dp_write_implicit(${args}, ${field.declaredDefault ? 'True' : 'False'}${unpacked})`);
+      }
+
+      if ((field.node.kind === 'scalar' || field.node.kind === 'enum') && protobufScalarTag(field)) {
+        const op = field.node.kind === 'enum' ? 'i32' : field.node.op;
+        const literal = protobufTagLiteral(protobufScalarTag(field));
         const payload: string[] = [`buf += b'${literal}'`];
-        if (op === 'string' || op === 'binary') {
-          payload.push(op === 'string' ? 'data = _utf8_encode(v)' : 'data = v', 'out.varint(len(data))', 'buf += data');
+        if (field.node.kind === 'enum') {
+          const wire = bind ? `${context.enumType}_to_wire(v)` : `int(${context.enumType}_from_wire(int(v)))`;
+          payload.push(`out.varint64(_as_i32(${wire}))`);
+        } else if (op === 'string' || op === 'binary') {
+          payload.push(op === 'string' ? 'data = _utf8_encode(v)' : 'data = v', 'size = len(data)',
+            'if size < 128:', '    buf.append(size)', 'else:', '    out.varint(size)', 'buf += data');
         } else if (op === 'bool') {
           payload.push('buf.append(1 if v else 0)');
         } else if (op === 'f32' || op === 'f64') {
           payload.push(`out.${op}(v, True)`);
         } else {
-          payload.push(`out.varint64(_as_${op}(v))`);
+          payload.push(`out.varint64(${DPPACK_FIXED[op]!.value('v')})`);
         }
         protobufWrite.push(`v = ${member}`);
         if (field.cardinality === 'required') {
@@ -402,6 +514,19 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
           const nonzero = field.cardinality === 'implicit' && !field.declaredDefault ? ` and not ${codec}.is_zero(v)` : '';
           protobufWrite.push(`if v is not None${nonzero}:`, ...indented(payload));
         }
+      } else if (directRecords.has(plan.name)) {
+        const repeated = field.node.kind === 'list';
+        const child = repeated ? context.element!.recordType! : context.recordType!;
+        const home = recordHome.get(child)!;
+        const childCodec = home === module ? `${child}Codec` : `_${home}_codec.${child}Codec`;
+        const tag = protobufTagLiteral(field.id * 8 + 2);
+        const payload = [`buf += b'${tag}'`, 'slot = out.open_pb_length()',
+          `${childCodec}._write_xpb_record(${repeated ? 'item' : 'v'}, out, depth + ${repeated ? 2 : 1})`, 'out.close_pb_length(slot)'];
+        const put = repeated ? ['for item in v:', ...indented(payload)] : payload;
+        protobufWrite.push(`v = ${member}`);
+        if (field.cardinality === 'required') protobufWrite.push('if v is None:',
+          `${INDENT}raise ${PY_ERROR_TYPE}('required field ${plan.name}.${field.schemaName} is unset')`, ...put);
+        else protobufWrite.push('if v is not None:', ...indented(put));
       } else {
         // Keep collection framing and message boundaries on the same writer used by scalar fields.
         const args = `${field.id}, '${field.schemaName}', ${codec}, ${member}`;
@@ -427,11 +552,26 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       const seen = `seen${field.id}`;
       // The codec already checked the wire value's type and range: it goes into the model without pydantic
       // assignment validation, marked set as an assignment would mark it.
-      const slot = `held['${context.memberName}']`;
+      const key = `'${context.memberName}'`;
+      const heldSlot = `held[${key}]`;
+      const slot = bind ? heldSlot : `field_${index}`;
+      if (!bind) {
+        locals.push(slot);
+        initialValues.push(context.hasDefault || context.isList || context.isSet || context.isMap
+          ? 'DP_UNSET' : `${name}.model_fields[${key}].default`);
+        loadLocals.push(`${slot} = held.get(${key}, DP_UNSET)`);
+        updateExisting.push(`if ${slot} is not held.get(${key}, DP_UNSET):`, `${INDENT}${heldSlot} = ${slot}`);
+        entries.push(`${key}: ${slot}`);
+      }
+      if (!bind && (context.hasDefault || context.isList || context.isSet || context.isMap)) {
+        const factory = `_${name}_default${field.id}`;
+        codecConsts.push(`${factory} = ${name}.model_fields['${context.memberName}'].default_factory`);
+        deferredDefaults.push(`if ${slot} is DP_UNSET:`, `${INDENT}${slot} = ${factory}()`);
+      }
       const mark = `marked.add('${context.memberName}')`;
       readCases.push(`case ${field.id}:`);
       const isRecord = field.node.kind === 'record' && !choiceNames.has(typeContext.recordType!);
-      const previous = `held.get('${context.memberName}') if (${seen} or merging) else None`;
+      const previous = `${bind ? `held.get(${key})` : slot} if (${seen} or merging) else None`;
       const take = isRecord ? `dp_read_record_part(r, ${codec}, ${previous})` : isCollection ? `dp_read_collection_part(r, ${codec}, ${previous})` : `dp_read(r, ${codec})`;
       if (field.node.kind === 'scalar') {
         readCases.push(`${INDENT}r.expect(${codec}.wire)`, `${INDENT}${slot} = r.${field.node.op}()`);
@@ -445,14 +585,50 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       }
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
-      if (field.node.kind === 'scalar' && protobufShortTag(field)) {
-        protobufRead.push(`if source.take_scalar_tag(${protobufShortTag(field)}, message_end):`,
-          `${INDENT}${slot} = ${PROTOBUF_READ[field.node.op]}`, `${INDENT}${mark}`);
+      const pbTag = protobufScalarTag(field);
+      if (pbTag && (field.node.kind === 'scalar' || field.node.kind === 'enum')) {
+        const op = field.node.kind === 'enum' ? 'i32' : field.node.op;
+        const enumDecoder = field.node.kind === 'enum' ? `${context.enumType}_from_wire` : undefined;
+        const width = Math.ceil((32 - Math.clz32(pbTag)) / 7);
+        protobufRead.push(`if ${protobufTagMatch(pbTag)}:`, `${INDENT}pos += ${width}`,
+          ...indented(protobufScalarPayload(op, slot, enumDecoder)), `${INDENT}${mark}`);
         if (tracked) protobufRead.push(`${INDENT}${seen} = True`);
+      }
+      if (field.id > 0 && field.id <= 0x1fffffff &&
+          (isRecord || (field.node.kind === 'list' && field.node.element.kind === 'record'))) {
+        const tag = field.id * 8 + 2;
+        const width = Math.ceil((32 - Math.clz32(tag)) / 7);
+        protobufRead.push(`if ${protobufTagMatch(tag)}:`,
+          ...(plan.proto ? [`${INDENT}if frame_end is not None:`, `${INDENT.repeat(2)}r.resume_scalar_message(frame_end)`, `${INDENT.repeat(2)}frame_end = None`] : []),
+          `${INDENT}source._pos = pos + ${width}`,
+          `${INDENT}r._last_id = ${field.id}`, `${INDENT}r._last_wire = 2`,
+          `${INDENT}${slot} = ${take}`, `${INDENT}pos = source._pos`, `${INDENT}${mark}`, `${INDENT}${seen} = True`);
       }
       const orderedValue = field.node.kind === 'scalar' ? `r.${field.node.op}()` : `${codec}.take(r)`;
       orderedReads.push(`if next_is(${codec}.wire, ${field.id}, ${headerArguments(field)}):`, `${INDENT}${slot} = ${orderedValue}`, `${INDENT}${mark}`);
-      if (tracked) orderedReads.push(`${INDENT}${seen} = True`);
+      if (tracked || isCollection || isRecord) orderedReads.push(`${INDENT}${seen} = True`);
+
+      if (field.id > 0 && field.id <= 32767) {
+        const code = thriftBinaryType(field.node.wire);
+        const header = [code, field.id >> 8, field.id & 255].map(b => '\\x' + b.toString(16).padStart(2, '0')).join('');
+        const op = field.node.kind === 'scalar' ? field.node.op : undefined;
+        const fixed = op && DPPACK_FIXED[op];
+        if (fixed) {
+          // Thrift represents both floating-point model types as a wire double.
+          const width = op === 'f32' ? 8 : fixed.width;
+          const format = op === 'f32' ? 'd' : op === 'bool' ? '?' : fixed.code;
+          const unpack = `_${name}_thrift${index}`;
+          codecConsts.push(`${unpack} = struct.Struct('>${format}').unpack_from`);
+          const value = `${unpack}(data, pos + 3)[0]`;
+          binaryReads.push(`if data.startswith(b'${header}', pos) and pos + ${3 + width} <= len(data):`,
+            `${INDENT}${slot} = ${op === 'f32' ? `_fround(${value})` : value}`, `${INDENT}pos += ${3 + width}`);
+        } else {
+          binaryReads.push(`if data.startswith(b'${header}', pos):`, `${INDENT}source._pos = pos + 3`,
+            `${INDENT}r._last_type = ${code}`, `${INDENT}${slot} = ${orderedValue}`, `${INDENT}pos = source._pos`);
+        }
+        binaryReads.push(`${INDENT}${mark}`);
+        if (tracked || isCollection || isRecord) binaryReads.push(`${INDENT}${seen} = True`);
+      }
 
       // ── dppack dedicated path: the field on the writer's own buffer and the reader's own input ──
       {
@@ -548,7 +724,7 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
 
       const where = `'${plan.name}.${field.schemaName}'`;
       // what the member holds now
-      const current = member;
+      const current = bind ? member : slot;
       if (tracked && !isCollection) {
         const required = field.cardinality === 'required';
         // A required record that requires itself directly has no finite zero value.
@@ -556,17 +732,17 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         if (required && selfRequired) {
           requiredChecks.push(`dp_missing_self(${seen}, ${where})`);
         } else if (required) {
-          zeroBody.push(`${slot} = ${codec}.zero()`, mark);
-          requiredChecks.push(`${slot} = dp_missing(r, ${seen}, ${codec}, ${current}, ${where})`, mark);
+          zeroBody.push(`${heldSlot} = ${codec}.zero()`, mark);
+          requiredChecks.push(`if not ${seen}:`, `${INDENT}${slot} = dp_missing(r, False, ${codec}, ${current}, ${where})`, `${INDENT}${mark}`);
         } else if (field.node.kind !== 'record' && !field.declaredDefault) {
           // A record field without presence keeps what it holds when absent; a declared default stays.
-          requiredChecks.push(`${slot} = dp_absent(r, ${seen}, ${codec}, ${current})`, mark);
+          requiredChecks.push(`if not ${seen}:`, `${INDENT}${slot} = dp_absent(r, False, ${codec}, ${current})`, `${INDENT}${mark}`);
         }
       } else if (tracked && isCollection) {
         // On a wire that drops zero values an absent collection is the empty one, not a declared default.
-        requiredChecks.push(`${slot} = dp_absent(r, ${seen}, ${codec}, ${current})`, mark);
+        requiredChecks.push(`if not ${seen}:`, `${INDENT}${slot} = dp_absent(r, False, ${codec}, ${current})`, `${INDENT}${mark}`);
         // a bound model may declare a required collection without a default: its zero is the empty one
-        if (bind && field.cardinality === 'required') zeroBody.push(`${slot} = ${codec}.zero()`, mark);
+        if (bind && field.cardinality === 'required') zeroBody.push(`${heldSlot} = ${codec}.zero()`, mark);
       }
       if (bind && field.cardinality === 'optional') {
         // a bound model may declare an optional member without a default: absent is None there
@@ -576,6 +752,7 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
       }
     });
 
+    if (locals.length) codecConsts.push(`_${name}_initial = (${initialValues.join(', ')},)`);
     return [{
       plan: Object.freeze({
         recordName: name,
@@ -587,15 +764,27 @@ export function projectPythonCodec(schema: CanonicalObjectSchema, bind?: PythonB
         proto: plan.proto,
         codecConsts: codecConsts.join('\n'),
         zeroBody: indentBlock(zeroBody, 8),
+        initializeLocals: locals.length ? `            ${locals.join(', ')}, = _${name}_initial` : '',
+        updateExisting: indentBlock(updateExisting, 12),
+        loadLocals: indentBlock(loadLocals, 12),
+        recordDict: `{${entries.join(', ')}}`,
+        deferredDefaults: indentBlock(deferredDefaults, 12),
         equalsBody: indentBlock(equalsBody, 4),
         fields: plan.fields.map((field) => ({ id: field.id, schemaName: field.schemaName })),
         writeBody: indentBlock(writeBody, 8),
         readCases: indentBlock(readCases, 16),
+        nestedReadCases: indentBlock(readCases, 20),
+        requiredChecksIndented: indentBlock(requiredChecks, 12),
         requiredChecks: indentBlock(requiredChecks, 8),
         seenDeclarations: indentBlock(seenDeclarations, 8),
+        binaryWrites: indentBlock(binaryWrites, 12),
+        binaryReads: indentBlock(binaryReads, 12),
         orderedReads: indentBlock(orderedReads, 12),
         directWrite: indentBlock(directWrite, 12),
         protobufWrite: indentBlock(protobufWrite, 12),
+        scalarProtobufInput: !bind && plan.proto && plan.fields.length > 0 && plan.fields.every(f => protobufScalarTag(f) !== 0),
+        protobufDirectWrite: directRecords.has(plan.name) ? indentBlock(protobufWrite, 8) : '',
+        predictProtobufFrame: plan.proto && protobufRead.length > 0,
         protobufRead: indentBlock(protobufRead, 12),
         directPredicted: indentBlock(directPredicted, 12),
       }),

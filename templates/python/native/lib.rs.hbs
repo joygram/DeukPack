@@ -86,7 +86,7 @@ fn pack<'py>(py: Python<'py>, record: &Bound<'py, PyAny>, format: &str) -> PyRes
 fn unpack<'py>(py: Python<'py>, model: &Bound<'py, PyType>, data: &[u8], format: &str) -> PyResult<Bound<'py, PyAny>> {
     let c = ctx(py)?;
     let k: usize = c.by_class.bind(py).get_item(model)?.ok_or_else(|| err("not a bound record"))?.extract()?;
-    bridge::unpack_record(py, c, k, data.to_vec(), format)
+    bridge::unpack_record(py, c, k, data, format)
 }
 
 #[pymodule]

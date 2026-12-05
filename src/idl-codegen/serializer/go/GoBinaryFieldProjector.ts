@@ -40,7 +40,7 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
         const wire = goProtobufWire(tag);
         const method = `dpReadProtobufField${index}`;
         protobufMethods.push(`func (v *${name}) ${method}(r *compatReader) { ${pbRead} }`);
-        orderedProtobufReads.push(`if len(r.input.b)>0 && r.input.b[0]==${field.id * 8 + wire} { r.input.b=r.input.b[1:]; r.typ=${wire}; v.${method}(r) }`);
+        orderedProtobufReads.push(`if len(r.input.remaining())>0 && r.input.b[r.input.pos]==${field.id * 8 + wire} { r.input.pos++; r.typ=${wire}; v.${method}(r) }`);
         protobufReads.push(`case ${id}: v.${method}(r)`);
       } else {
         protobufReads.push(`case ${id}: ${pbRead}`);
@@ -70,19 +70,19 @@ export function goBinaryFields(schema: CanonicalObjectSchema, project: (type: Ca
       'fmtDepth(r.depth)',
       `if !merge { var zero ${name}; *v = zero; if !r.proto { v.dpDefaults() }`,
       ...(keepDefaults ? ['if r.proto { v.dpDefaults()', ...clearDefaults, '}'] : []), '}',
-      'if r.proto {', ...orderedProtobufReads, 'for len(r.input.b)>0 { id,typ:=pbKey(&r.input); r.typ=typ; switch id {',
+      'if r.proto {', ...orderedProtobufReads, 'for len(r.input.remaining())>0 { id,typ:=pbKey(&r.input); r.typ=typ; switch id {',
       ...protobufReads, 'default: pbSkip(&r.input,id,typ,r.depth) } }', ...children, 'return }',
       ...(required.length ? [`orderedUntil := ${record.fields.length}`] : []),
       'last := 0', ...orderedReads,
-      'if len(r.input.b)>0 && r.input.b[0]==0 { r.input.b=r.input.b[1:]; return }',
+      'if len(r.input.remaining())>0 && r.input.b[r.input.pos]==0 { r.input.pos++; return }',
       ...(required.length ? ['thriftFallback:', `var seen [${record.fields.length}]bool`] : []),
       'for { id, more := r.nextField(&last); if !more { break }; switch id {',
       ...reads, 'default: r.skipField(id)', '} }',
       ...(required.length ? ['if !r.proto {', ...required, '}'] : []),
       '}',
       ...thriftMethods, ...protobufMethods,
-      `func (v *${name}) dpDecodeWhole(r *compatReader) { var next ${name}; next.dpDecodeFields(r,false)`,
-      'if len(r.input.b)!=0 { fmtFail("trailing bytes") }; *v=next', '}',
+      `func (v *${name}) dpDecodeWhole(r compatReader) { var next ${name}; next.dpDecodeFields(&r,false)`,
+      'if len(r.input.remaining())!=0 { fmtFail("trailing bytes") }; *v=next', '}',
     ].join('\n');
   }).join('\n');
 }

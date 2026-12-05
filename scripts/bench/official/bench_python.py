@@ -40,6 +40,8 @@ _SCALAR = (int, float, str, bytes, bool, type(None))
 
 def field_names(kind):
     """The field names of a record class (a native object, or a protobuf message), None for any other type."""
+    if hasattr(kind, 'model_fields'):
+        return list(kind.model_fields)
     if hasattr(kind, 'DESCRIPTOR'):
         return [field.name for field in kind.DESCRIPTOR.fields]
     if hasattr(kind, 'unpack'):
@@ -199,6 +201,7 @@ def main():
         rows.append((record, name, len(data), rate(pack), unpack_rate, allocated(pack), allocated(unpack), held))
         sys.stderr.write('[official] %s %s\n' % (record, name))
 
+    same_wire = []
     for leaf in RECORDS:
         codec = getattr(ours, leaf + 'Codec')
         with open(os.path.join(os.path.dirname(stage_src), 'oracle', 'sercat.%s.filled.seed' % leaf), 'rb') as handle:
@@ -239,6 +242,20 @@ def main():
             measure(leaf, 'protobuf', message.SerializeToString, lambda data: lambda: cls.FromString(data))
             measure(leaf, PROTO_READ, message.SerializeToString, lambda data: lambda: touch_proto(cls.FromString(data)))
 
+            for encoder, wire in (('xpb', codec.pack(record, 'xpb')), ('upb', message.SerializeToString())):
+                generated = codec.unpack(wire, 'xpb')
+                native = dp_native.unpack(model, wire, 'xpb')
+                if generated != record or native != generated or cls.FromString(wire) != message:
+                    raise ValueError(f'{leaf}: {encoder} cross-decoding mismatch')
+                same_wire.append((leaf, encoder, len(wire), rate(lambda: codec.unpack(wire, 'xpb')),
+                                  rate(lambda: dp_native.unpack(model, wire, 'xpb')), rate(lambda: cls.FromString(wire))))
+
+                if encoder == 'upb':
+                    same_wire.append((leaf, 'upb + read all fields', len(wire),
+                                      rate(lambda: touch(codec.unpack(wire, 'xpb'))),
+                                      rate(lambda: touch(dp_native.unpack(model, wire, 'xpb'))),
+                                      rate(lambda: touch(cls.FromString(wire)))))
+
     def short(value):
         return '%.2fM' % (value / 1e6) if value >= 1e6 else '%dK' % round(value / 1e3)
 
@@ -267,6 +284,12 @@ def main():
                 other = next((row for row in rows if row[0] == leaf and row[1] == name), None)
                 cells.append('' if other is None else 'x%.2f / x%.2f' % (mine[3] / other[3], mine[4] / other[4]))
             print('| %s | %s |' % (name, ' | '.join(cells)))
+
+    print('\nSame protobuf bytes, decode ops/s. Native marks every model field as set.')
+    print('| record | encoder | bytes | generated Pydantic | native Pydantic | upb message |')
+    print('|---|---|---:|---:|---:|---:|')
+    for leaf, encoder, size, generated, native, upb in same_wire:
+        print(f'| {leaf} | {encoder} | {size} | {generated:,.0f} | {native:,.0f} | {upb:,.0f} |')
 
 
 main()

@@ -156,7 +156,7 @@ func UnpackFormat(data []byte, target any, format string) (err error) {
 			reader := compatReader{proto: format == "xpb"}
 			reader.input.b = data
 			reader.compact = format == "xtcompact"
-			typed.dpDecodeWhole(&reader)
+			typed.dpDecodeWhole(reader)
 			return nil
 		}
 	}
@@ -175,7 +175,7 @@ func UnpackFormat(data []byte, target any, format string) (err error) {
 	default:
 		r := thriftIn{input: formatInput{b: data}, compact: name == "xtcompact"}
 		r.record(v, 0)
-		if len(r.input.b) != 0 {
+		if len(r.input.remaining()) != 0 {
 			fmtFail("trailing bytes")
 		}
 	}
@@ -183,33 +183,38 @@ func UnpackFormat(data []byte, target any, format string) (err error) {
 	return nil
 }
 
-type formatInput struct{ b []byte }
+type formatInput struct {
+	b   []byte
+	pos int
+}
+
+func (r *formatInput) remaining() []byte { return r.b[r.pos:] }
 
 func (r *formatInput) take(n int) []byte {
-	if n < 0 || n > len(r.b) {
+	if n < 0 || n > len(r.remaining()) {
 		fmtFail("truncated input")
 	}
-	v := r.b[:n]
-	r.b = r.b[n:]
+	v := r.remaining()[:n]
+	r.pos += n
 	return v
 }
 func (r *formatInput) byte() byte { return r.take(1)[0] }
 func (r *formatInput) uvar() uint64 {
-	if len(r.b) > 0 && r.b[0] < 128 {
-		v := r.b[0]
-		r.b = r.b[1:]
+	if len(r.remaining()) > 0 && r.b[r.pos] < 128 {
+		v := r.b[r.pos]
+		r.pos++
 		return uint64(v)
 	}
-	v, n := binary.Uvarint(r.b)
+	v, n := binary.Uvarint(r.remaining())
 	if n <= 0 {
 		fmtFail("invalid varint")
 	}
-	r.b = r.b[n:]
+	r.pos += n
 	return v
 }
 func (r *formatInput) block() []byte {
 	n := r.uvar()
-	if n > uint64(len(r.b)) {
+	if n > uint64(len(r.remaining())) {
 		fmtFail("invalid length")
 	}
 	return r.take(int(n))

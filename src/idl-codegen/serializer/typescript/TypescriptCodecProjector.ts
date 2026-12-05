@@ -1,5 +1,5 @@
-import { headerArguments } from '../CompatibilityHeader';
-import { writeScriptScalar, writeProtobufField, readProtobufScalar } from '../ScriptScalarField';
+import { directProtobufRecords, headerArguments } from '../CompatibilityHeader';
+import { orderedProtobufChild, readArrayInt32, writeScriptScalar, writeProtobufField, readProtobufScalar } from '../ScriptScalarField';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import {
   projectTypescriptEnum,
@@ -27,6 +27,9 @@ export interface TypescriptCodecRecordPlan {
   readonly writeBody: string;
   readonly protobufWrite: string;
   readonly protobufRead: string;
+  readonly protobufNestedRead: string;
+  readonly protobufArrayRead: string;
+  readonly protobufWholeRead: string;
   readonly readCases: string;
   readonly orderedReads: string;
   readonly requiredChecks: string;
@@ -164,6 +167,7 @@ export function projectTypescriptCodec(schema: CanonicalObjectSchema): Typescrip
   ]);
 
   const plans = planSchema(schema);
+  const directRecords = directProtobufRecords(plans);
   const perRecord = schema.records.map((source, recordIndex) => {
     const projected = projectedRecords[recordIndex]!;
     const plan = plans[recordIndex]!;
@@ -173,6 +177,9 @@ export function projectTypescriptCodec(schema: CanonicalObjectSchema): Typescrip
     const writeBody: string[] = [];
     const protobufWrite: string[] = [];
     const protobufRead: string[] = [];
+    const nestedReads: string[] = [];
+    const integerReads: string[][] = [];
+    const protobufWholeRead: string[] = [];
     const readCases: string[] = [];
     const orderedReads: string[] = [];
     const requiredChecks: string[] = [];
@@ -243,8 +250,25 @@ export function projectTypescriptCodec(schema: CanonicalObjectSchema): Typescrip
       readCases.push(`case ${field.id}: ${read}${trackRead ? ` seen${field.id} = true;` : ''} break;`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
-      const orderedValue = field.node.kind === 'scalar' ? `r.${field.node.op}()` : `${codec}.take(r)`;
-      protobufRead.push(...readProtobufScalar(field, member, trackRead));
+      const elementRecord = field.node.kind === 'list' && field.node.element.kind === 'record' ? typeContext.element?.recordType : undefined;
+      const orderedValue = field.node.kind === 'scalar' ? `r.${field.node.op}()`
+        : elementRecord ? `(r instanceof XtBinaryReader && r.constructor === XtBinaryReader ? r.readRecordList(${elementRecord}Codec, ${elementRecord}) : ${codec}.take(r))`
+        : `${codec}.take(r)`;
+      protobufRead.push(...readProtobufScalar(field, member, trackRead, typeContext.enumType));
+      if (directRecords.has(plan.name)) {
+        const child = field.node.kind === 'record' ? typeContext.recordType : elementRecord;
+        if (child) nestedReads.push(...orderedProtobufChild(field, member, child));
+        else nestedReads.push(...readProtobufScalar(field, member, false, typeContext.enumType, true)
+          .map(line => line.replace('break ordered;', 'return undefined;')));
+      }
+      integerReads.push(readArrayInt32(field, member, true));
+      protobufWholeRead.push(...readProtobufScalar(field, member, false, typeContext.enumType, true));
+      if (field.node.kind === 'record' || (field.node.kind === 'list' && field.node.element.kind === 'record')) {
+        const pbTag = field.id * 8 + 2;
+        if (field.id > 0 && field.id <= 0x1fffffff) {
+          protobufRead.push(`if (r.takeLengthField(${field.id}, ${pbTag}, messageEnd)) { ${member} = ${take}; seen${field.id} = true; }`);
+        }
+      }
       orderedReads.push(`if (r.nextIs(${codec}.wire, ${field.id}, ${headerArguments(field)})) { ${member} = ${orderedValue};${trackRead ? ` seen${field.id} = true;` : ''} }`);
       if (trackRead) seenDeclarations.push(`let seen${field.id} = false;`);
 
@@ -258,15 +282,15 @@ export function projectTypescriptCodec(schema: CanonicalObjectSchema): Typescrip
           requiredChecks.push(`dpMissingSelf(seen${field.id}, ${where});`);
         } else if (required) {
           zeroBody.push(`${member} = ${codec}.zero();`);
-          requiredChecks.push(`${member} = dpMissing(r, seen${field.id}, ${codec}, ${member}, ${where});`);
+          requiredChecks.push(`if (!seen${field.id}) ${member} = dpMissing(r, false, ${codec}, ${member}, ${where});`);
         } else if (field.node.kind !== 'record' && !field.declaredDefault) {
           // A record field without presence keeps what it holds when absent; a declared default stays (xpb
           // carries no defaults, the definition does); a scalar or enum without one is zero.
-          requiredChecks.push(`${member} = dpAbsent(r, seen${field.id}, ${codec}, ${member});`);
+          requiredChecks.push(`if (!seen${field.id}) ${member} = dpAbsent(r, false, ${codec}, ${member});`);
         }
       } else if (tracked && isCollection) {
         // On a wire that drops zero values an absent collection is the empty one, not a declared default.
-        requiredChecks.push(`${member} = dpAbsent(r, seen${field.id}, ${codec}, ${member});`);
+        requiredChecks.push(`if (!seen${field.id}) ${member} = dpAbsent(r, false, ${codec}, ${member});`);
       }
     });
 
@@ -302,6 +326,9 @@ export function projectTypescriptCodec(schema: CanonicalObjectSchema): Typescrip
         writeBody: indentBlock(writeBody, 4),
         protobufWrite: indentBlock(protobufWrite, 6),
         protobufRead: indentBlock(protobufRead, 6),
+        protobufNestedRead: indentBlock(nestedReads, 4),
+        protobufArrayRead: plan.proto && integerReads.length && integerReads.every(lines => lines.length) ? indentBlock(integerReads.flat(), 6) : '',
+        protobufWholeRead: plan.proto && protobufWholeRead.length === 2 * plan.fields.length ? indentBlock(protobufWholeRead, 6) : '',
         readCases: indentBlock(readCases, 8),
         orderedReads: indentBlock(orderedReads, 6),
         requiredChecks: indentBlock(requiredChecks, 4),

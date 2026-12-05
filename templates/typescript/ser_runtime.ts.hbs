@@ -231,24 +231,35 @@ export class DpOutput {
       this.varint(value);
     } else {
       // Negative int32 uses a sign-extended, ten-byte protobuf varint.
+      this.room(10);
       let bits = value >>> 0;
+      const offset = this.len;
       for (let i = 0; i < 4; i++) {
-        this.byte((bits & 127) | 128);
+        this.buf[offset + i] = (bits & 127) | 128;
         bits >>>= 7;
       }
-      this.byte(bits | 240);
-      for (let i = 0; i < 4; i++) this.byte(255);
-      this.byte(1);
+      this.buf[offset + 4] = bits | 240;
+      this.view.setUint32(offset + 5, 0xffffffff, true);
+      this.buf[offset + 9] = 1;
+      this.len += 10;
     }
   }
 
   varint64(value: bigint): void {
-    let rest = BigInt.asUintN(64, value);
-    while (rest >= 0x80n) {
-      this.byte(Number(rest & 0x7fn) | 0x80);
-      rest >>= 7n;
+    value = BigInt.asUintN(64, value);
+    if (value <= 0xffffffffn) {
+      this.varint(Number(value));
+      return;
     }
-    this.byte(Number(rest));
+    let low = Number(BigInt.asUintN(32, value));
+    let high = Number(value >> 32n);
+    this.room(10);
+    while (high !== 0 || low >= 128) {
+      this.buf[this.len++] = (low & 127) | 128;
+      low = ((low >>> 7) | (high << 25)) >>> 0;
+      high >>>= 7;
+    }
+    this.buf[this.len++] = low;
   }
 
   flush(): void {
@@ -271,7 +282,7 @@ const REFILL_CHUNK = 65536;
 
 export class DpInput {
   private buf: Uint8Array;
-  private view: DataView;
+  private view?: DataView;
   private pos = 0;
   private base = 0;
   private end: number;
@@ -287,7 +298,11 @@ export class DpInput {
       this.end = 0;
       this.source = data;
     }
-    this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
+    this.view = undefined;
+  }
+
+  private fixedView(): DataView {
+    return this.view ??= new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
   }
 
   ensure(count: number): boolean {
@@ -300,7 +315,7 @@ export class DpInput {
       next.set(this.buf.subarray(this.pos, this.end));
       next.set(chunk, kept);
       this.buf = next;
-      this.view = new DataView(next.buffer);
+      this.view = undefined;
       this.base += this.pos;
       this.pos = 0;
       this.end = kept + chunk.length;
@@ -322,7 +337,7 @@ export class DpInput {
   }
 
   byte(): number {
-    this.need(1);
+    if (this.pos >= this.end) this.need(1);
     return this.buf[this.pos++]!;
   }
 
@@ -357,6 +372,18 @@ export class DpInput {
   takeScalarTag(tag: number, end: number): boolean {
     if (this.pos >= this.end || this.base + this.pos >= end || this.buf[this.pos] !== tag) return false;
     this.pos++;
+    return true;
+  }
+
+  takeLongScalarTag(tag: number, end: number): boolean {
+    let at = this.pos;
+    const limit = Math.min(this.end, end - this.base);
+    while (tag >= 128) {
+      if (at >= limit || this.buf[at++] !== ((tag & 127) | 128)) return false;
+      tag >>>= 7;
+    }
+    if (at >= limit || this.buf[at] !== tag) return false;
+    this.pos = at + 1;
     return true;
   }
 
@@ -411,41 +438,45 @@ export class DpInput {
   }
 
   u16(little: boolean): number {
-    this.need(2);
-    const value = this.view.getUint16(this.pos, little);
+    if (this.end - this.pos < 2) this.need(2);
+    const at = this.pos;
     this.pos += 2;
-    return value;
+    return little ? this.buf[at]! | (this.buf[at + 1]! << 8) : (this.buf[at]! << 8) | this.buf[at + 1]!;
   }
 
   u32(little: boolean): number {
-    this.need(4);
-    const value = this.view.getUint32(this.pos, little);
+    if (this.end - this.pos < 4) this.need(4);
+    const at = this.pos;
+    const buf = this.buf;
     this.pos += 4;
-    return value;
+    return little
+      ? (buf[at]! | (buf[at + 1]! << 8) | (buf[at + 2]! << 16) | (buf[at + 3]! << 24)) >>> 0
+      : ((buf[at]! << 24) | (buf[at + 1]! << 16) | (buf[at + 2]! << 8) | buf[at + 3]!) >>> 0;
   }
 
   u64(little: boolean): bigint {
     this.need(8);
-    const value = this.view.getBigUint64(this.pos, little);
+    const value = this.fixedView().getBigUint64(this.pos, little);
     this.pos += 8;
     return value;
   }
 
   f32(little: boolean): number {
     this.need(4);
-    const value = this.view.getFloat32(this.pos, little);
+    const value = this.fixedView().getFloat32(this.pos, little);
     this.pos += 4;
     return value;
   }
 
   f64(little: boolean): number {
     this.need(8);
-    const value = this.view.getFloat64(this.pos, little);
+    const value = this.fixedView().getFloat64(this.pos, little);
     this.pos += 8;
     return value;
   }
 
   varint(): number {
+    if (this.pos < this.end && this.buf[this.pos]! < 128) return this.buf[this.pos++]!;
     let result = 0;
     for (let shift = 0; shift < 35; shift += 7) {
       const b = this.byte();
@@ -460,6 +491,40 @@ export class DpInput {
 
   // Protobuf accepts sign-extended int32 values encoded in up to ten bytes.
   protobufLow32(): number {
+    const at = this.pos;
+    const buf = this.buf;
+    if (at < this.end && buf[at]! < 128) {
+      this.pos = at + 1;
+      return buf[at]!;
+    }
+    const available = this.end - at;
+    if (available >= 5) {
+      let bits = buf[at]! & 127;
+      const b1 = buf[at + 1]!;
+      bits |= (b1 & 127) << 7;
+      if (b1 < 128) { this.pos = at + 2; return bits >>> 0; }
+      const b2 = buf[at + 2]!;
+      bits |= (b2 & 127) << 14;
+      if (b2 < 128) { this.pos = at + 3; return bits >>> 0; }
+      const b3 = buf[at + 3]!;
+      bits |= (b3 & 127) << 21;
+      if (b3 < 128) { this.pos = at + 4; return bits >>> 0; }
+      const b4 = buf[at + 4]!;
+      bits |= (b4 & 127) << 28;
+      if (b4 < 128) { this.pos = at + 5; return bits >>> 0; }
+      if (available >= 10) {
+        for (let i = 5; i < 10; i++) {
+          if (buf[at + i]! < 128) { this.pos = at + i + 1; return bits >>> 0; }
+        }
+        this.pos = at + 10;
+        return fail('varint exceeds 10 bytes');
+      }
+      this.pos = at + 5;
+      for (let i = 5; i < 10; i++) {
+        if (this.byte() < 128) return bits >>> 0;
+      }
+      return fail('varint exceeds 10 bytes');
+    }
     let result = 0;
     for (let i = 0; i < 10; i++) {
       const b = this.byte();
@@ -470,13 +535,24 @@ export class DpInput {
   }
 
   varint64(): bigint {
-    let result = 0n;
-    for (let shift = 0n; shift < 70n; shift += 7n) {
+    let low = 0;
+    for (let shift = 0; shift < 28; shift += 7) {
       const b = this.byte();
-      result |= BigInt(b & 0x7f) << shift;
-      if ((b & 0x80) === 0) return BigInt.asUintN(64, result);
+      low |= (b & 127) << shift;
+      if (b < 128) return BigInt(low);
     }
-    return fail('varint exceeds 10 bytes');
+    const middle = this.byte();
+    low = (low | ((middle & 15) << 28)) >>> 0;
+    let high = (middle & 127) >>> 4;
+    if (middle >= 128) {
+      for (let shift = 3; shift <= 31; shift += 7) {
+        const b = this.byte();
+        high |= (b & 127) << shift;
+        if (b < 128) return (BigInt(high >>> 0) << 32n) | BigInt(low);
+      }
+      return fail('varint exceeds 10 bytes');
+    }
+    return (BigInt(high) << 32n) | BigInt(low);
   }
 }
 
@@ -1021,6 +1097,14 @@ export class XtBinaryReader implements DpReader {
   private lastType = 0;
 
   constructor(private readonly input: DpInput) {}
+
+  readRecordList<T>(codec: { read(record: T, reader: DpReader): T }, model: new () => T): T[] {
+    const count = this.listBegin(DpType.Struct);
+    const values = new Array(Math.min(count, 4096));
+    for (let i = 0; i < count; i++) values[i] = codec.read(new model(), this);
+    this.listEnd();
+    return values;
+  }
 
   atEnd(): boolean {
     return this.input.atEnd();
@@ -3260,6 +3344,13 @@ export class DpXpbReader implements DpReader {
     }
   }
 
+  takeLengthField(id: number, tag: number, end: number): boolean {
+    if (!(tag < 128 ? this.cur.takeScalarTag(tag, end) : this.cur.takeLongScalarTag(tag, end))) return false;
+    this.lastId = id;
+    this.lastWire = PB_LEN;
+    return true;
+  }
+
   get fieldInput(): DpInput { return this.cur; }
   get messageEnd(): number {
     const end = this.top()!.end;
@@ -3785,11 +3876,12 @@ export function dpPack<R>(codec: { write(record: R, w: DpWriter): void }, record
 
 // Only generated synchronous pack calls borrow scratch. A nested pack gets its own output.
 let recordScratch: DpOutput | undefined;
-export function dpPackRecord<R>(codec: { write(record: R, w: DpWriter): void }, record: R, format: DpFormatName): Uint8Array {
+export function dpPackRecord<R>(codec: { write(record: R, w: DpWriter): void }, record: R, format: DpFormatName, scalarXpb?: (record: R, out: DpOutput) => void): Uint8Array {
   if (format !== 'xpb' && format !== 'xtbinary' && format !== 'xtcompact') return dpPack(codec, record, format);
   const out = recordScratch ?? new DpOutput();
   recordScratch = undefined;
-  codec.write(record, createWriter(format, out));
+  if (format === 'xpb' && scalarXpb) scalarXpb(record, out);
+  else codec.write(record, createWriter(format, out));
   const result = out.toBytes();
   if (out.resetForReuse()) recordScratch = out;
   return result;

@@ -80,6 +80,13 @@ void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPackReader
 {{{record.requiredChecks}}}
 }
 
+{{#if record.protobufScalarWrite}}
+void DpWriteXpb(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpOutput& out, std::size_t depth) {
+    {{runtimeNamespace}}::detail::CheckDepth(depth);
+{{{record.protobufScalarWrite}}}
+}
+{{/if}}
+
 std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::string_view format) {
     if (format == "dppack") {
         // the thread's pack scratch: the record is written there and handed out as one exact-size allocation
@@ -90,6 +97,12 @@ std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::st
         return scratch.ToBytes();
     }
     {{runtimeNamespace}}::DpOutput out;
+{{#if record.protobufScalarWrite}}
+    if (format == "xpb") {
+        DpWriteXpb(record, out, 1);
+        return out.Release();
+    }
+{{/if}}
     {{runtimeNamespace}}::DpWriteOnce(format, out, &record, [](const void* p, {{runtimeNamespace}}::DpWriter& w) {
         DpWrite(*static_cast<const {{record.qualifiedType}}*>(p), w);
     });
@@ -106,6 +119,16 @@ void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>&
         }
         return;
     }
+{{#if record.protobufScalarRead}}
+    if (format == "xpb") {
+        {{runtimeNamespace}}::DpInput ordered(data.data(), data.size());
+        {{runtimeNamespace}}::DpXpbScalarInput scalar(ordered);
+        do {
+{{{record.protobufScalarRead}}}
+            if (ordered.AtEnd()) return;
+        } while (false);
+    }
+{{/if}}
     const bool atEnd = {{runtimeNamespace}}::DpReadOnce(format, input, &record, [](void* p, {{runtimeNamespace}}::DpReader& r) {
         DpRead(*static_cast<{{record.qualifiedType}}*>(p), r);
     });

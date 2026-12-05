@@ -386,6 +386,24 @@ func TestGeneratedWireCompatibility(t *testing.T) {
 		if err := dp.UnpackFormat(append(wire, 0x10, 0x80), &got, "xpb"); err == nil || got != before {
 			t.Fatalf("truncated varint: %v, %v", got, err)
 		}
+		// Continue past the low 32 bits. The next tag must stay unread, and
+		// an overflowing tenth byte must reject the whole record atomically.
+		for width := 5; width <= 10; width++ {
+			field := append([]byte{0x08}, bytes.Repeat([]byte{0xff}, width-1)...)
+			field = append(field, 1, 0x10, 7)
+			var ref pb.Point
+			if err := proto.Unmarshal(field, &ref); err != nil {
+				t.Fatal(err)
+			}
+			if err := dp.UnpackFormat(field, &got, "xpb"); err != nil || got.X != ref.X || got.Y != ref.Y {
+				t.Fatalf("%d-byte int32: %v, %v", width, got, err)
+			}
+		}
+		before = got
+		overflow := append([]byte{0x08}, bytes.Repeat([]byte{0xff}, 9)...)
+		if err := dp.UnpackFormat(append(overflow, 2), &got, "xpb"); err == nil || got != before {
+			t.Fatalf("overflowing int32: %v, %v", got, err)
+		}
 	})
 
 	for _, shape := range []string{"Point", "Event", "Batch"} {
@@ -432,6 +450,39 @@ func TestGeneratedWireCompatibility(t *testing.T) {
 					t.Fatalf("Go -> Thrift: %v", err)
 				}
 			})
+		}
+	}
+}
+
+func BenchmarkSameWireDecode(b *testing.B) {
+	for _, shape := range []string{"Point", "Event", "Batch"} {
+		all := codecs(shape)
+		for _, encoder := range all {
+			if encoder.name != "protobuf" && encoder.name != "xpb" {
+				continue
+			}
+			wire, err := encoder.pack()
+			if err != nil {
+				b.Fatal(err)
+			}
+			for _, decoder := range all {
+				if decoder.name != "protobuf" && decoder.name != "xpb" {
+					continue
+				}
+				b.Run(shape+"/"+encoder.name+"/"+decoder.name, func(b *testing.B) {
+					v, err := decoder.unpack(wire)
+					if err != nil || !decoder.equal(v) {
+						b.Fatalf("decode mismatch: %v", err)
+					}
+					b.ReportAllocs()
+					b.ResetTimer()
+					for i := 0; i < b.N; i++ {
+						if _, err := decoder.unpack(wire); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
 		}
 	}
 }

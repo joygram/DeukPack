@@ -84,7 +84,7 @@ func compatSchemaFor(typ reflect.Type) (*compatRecordSpec, error) {
 type compatRecord interface {
 	dpWriteBinary(*compatWriter)
 	dpDecodeFields(*compatReader, bool)
-	dpDecodeWhole(*compatReader)
+	dpDecodeWhole(compatReader)
 	dpFormats() (bool, bool, bool)
 	dpSizeHint(int) int
 }
@@ -193,7 +193,7 @@ func compatReadSequence[T any](r *compatReader, f compatFieldSpec, target *[]T) 
 			input = &formatInput{b: r.input.block()}
 			typ = pbWire(wire(et))
 		}
-		for !packed || len(input.b) > 0 {
+		for !packed || len(input.remaining()) > 0 {
 			fmtLimit(len(*target) + 1)
 			var zero T
 			*target = append(*target, zero)
@@ -257,7 +257,7 @@ func compatWriteSequence[T any](w *compatWriter, f compatFieldSpec, values []T) 
 // Consume a schema-expected header only on a complete match. All other
 // encodings, including explicit compact field IDs, use the regular decoder.
 func (r *compatReader) matchThriftField(id int, typ, compactType byte, last *int) bool {
-	b := r.input.b
+	b := r.input.remaining()
 	if r.compact {
 		delta := id - *last
 		if len(b) == 0 || delta < 1 || delta > 15 || int(b[0]>>4) != delta {
@@ -266,11 +266,11 @@ func (r *compatReader) matchThriftField(id int, typ, compactType byte, last *int
 		code := b[0] & 15
 		if code != compactType && !(typ == 2 && code == 2) { return false }
 		r.flag = code
-		r.input.b = b[1:]
+		r.input.pos++
 	} else {
 		if len(b) < 3 || b[0] != typ || int(int16(binary.BigEndian.Uint16(b[1:3]))) != id { return false }
 		r.flag = 0
-		r.input.b = b[3:]
+		r.input.pos += 3
 	}
 	*last = id
 	r.typ = typ
@@ -278,7 +278,7 @@ func (r *compatReader) matchThriftField(id int, typ, compactType byte, last *int
 }
 func (r *compatReader) nextField(last *int) (uint64, bool) {
 	if r.proto {
-		if len(r.input.b) == 0 {
+		if len(r.input.remaining()) == 0 {
 			return 0, false
 		}
 		id, typ := pbKey(&r.input)

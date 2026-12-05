@@ -60,7 +60,7 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
     const parts = [`fmtDepth(r.depth+1); if ${wt} != ${wire(t)} {fmtFail("protobuf wire type mismatch")}`];
     if (t.kind === 'record') {
       parts.push(
-        `mergeChild := ${dest} != nil; if !mergeChild { ${dest}=new(${gt.slice(1)}) }; payload:=${input}.block(); saved:=r.input; r.input=formatInput{b:payload}; r.depth++; ${dest}.dpDecodeFields(r,mergeChild); r.depth--; r.input=saved`,
+        `mergeChild := ${dest} != nil; if !mergeChild { ${dest}=new(${gt.slice(1)}) }; child:=compatReader{proto:true,depth:r.depth+1}; child.input.b=${input}.block(); ${dest}.dpDecodeFields(&child,mergeChild)`,
       );
     } else if (tag === 'N' || tag === 'O') {
       parts.push(`raw:=${input}.block(); fmtBytes(len(raw))`);
@@ -70,6 +70,7 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
           : `${dest}=append([]byte{},raw...)`,
       );
     } else {
+      const readInteger = gt === 'int64' || gt === 'uint64' ? 'uvar' : 'pbLow32';
       const expr =
         tag === 'C'
           ? `${input}.uvar()!=0`
@@ -77,7 +78,7 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
             ? `math.Float32frombits(binary.LittleEndian.Uint32(${input}.take(4)))`
             : tag === 'M'
               ? `math.Float64frombits(binary.LittleEndian.Uint64(${input}.take(8)))`
-              : `${gt}(${input}.uvar())`;
+              : `${gt}(${input}.${readInteger}())`;
       parts.push(`${dest}=${expr}`);
       if (t.kind === 'enum') parts.push(`if !(${dest}).dpValidEnum() {fmtFail("unknown enum value")}`);
     }
@@ -93,15 +94,16 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
     const write = packed
       ? `if len(${member})>0 { ${appendTag(number, 2)}; slot:=len(w.b); w.b=append(w.b,0); ${packLoop}; w.b=pbEndBlock(w.b,slot) }`
       : packLoop;
-    const add = (input: string, wt: string) =>
-      `fmtLimit(len(${member})+1); var item ${project(e)[0]}; ${get(e, 'item', input, wt)}; ${member}=append(${member},item)`;
+    const add = (input: string, wt: string, target = member) =>
+      `fmtLimit(len(${target})+1); var item ${project(e)[0]}; ${get(e, 'item', input, wt)}; ${target}=append(${target},item)`;
     const width = wire(e) === 1 ? 8 : wire(e) === 5 ? 4 : 1;
     // Bound speculative capacity for long varints and malformed packed fields.
-    const reserve = `hint:=min(len(p.b)/${width},256); if len(${member})==0 && hint>cap(${member}) { grown:=make(${project(t)[0]},len(${member}),len(${member})+hint); copy(grown,${member}); ${member}=grown }`;
+    const hint = width === 1 ? "pbVarintCapacity(p.remaining())" : `min(len(p.remaining())/${width},256)`;
+    const reserve = `items:=${member}; hint:=${hint}; if len(items)==0 && hint>cap(items) { items=make(${project(t)[0]},0,hint) }`;
     const read =
       wire(e) === 2
         ? add('r.input', 'r.typ')
-        : `if r.typ==2 { p:=formatInput{b:r.input.block()}; ${reserve}; for len(p.b)>0 { ${add('p', String(wire(e)))} } } else { ${add('r.input', 'r.typ')} }`;
+        : `if r.typ==2 { p:=formatInput{b:r.input.block()}; ${reserve}; for len(p.remaining())>0 { ${add('p', String(wire(e)), 'items')} }; ${member}=items } else { ${add('r.input', 'r.typ')} }`;
     return [`fmtLimit(len(${member})); ${write}`, read];
   }
   if (t.kind === 'map') {
@@ -114,7 +116,7 @@ export function goProtobufField(f: Field, project: Project): [string, string] {
         : '';
     return [
       write,
-      `if r.typ!=2 {fmtFail("protobuf map wire type mismatch")}; p:=formatInput{b:r.input.block()}; var k ${project(t.key)[0]}; var val ${project(t.value)[0]}; for len(p.b)>0 { n,wt:=pbKey(&p); switch n {case 1: ${get(t.key, 'k', 'p', 'wt')}; case 2: ${get(t.value, 'val', 'p', 'wt')}; default: pbSkip(&p,n,wt,r.depth+1)} }; ${missing} if ${member}==nil { ${member}=make(${project(t)[0]}) }; ${member}[k]=val; fmtLimit(len(${member}))`,
+      `if r.typ!=2 {fmtFail("protobuf map wire type mismatch")}; p:=formatInput{b:r.input.block()}; var k ${project(t.key)[0]}; var val ${project(t.value)[0]}; for len(p.remaining())>0 { n,wt:=pbKey(&p); switch n {case 1: ${get(t.key, 'k', 'p', 'wt')}; case 2: ${get(t.value, 'val', 'p', 'wt')}; default: pbSkip(&p,n,wt,r.depth+1)} }; ${missing} if ${member}==nil { ${member}=make(${project(t)[0]}) }; ${member}[k]=val; fmtLimit(len(${member}))`,
     ];
   }
   const optional = f.cardinality === 'optional' && t.kind !== 'record';

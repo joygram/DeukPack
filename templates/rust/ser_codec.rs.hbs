@@ -4,4 +4,19 @@
 
 use crate::{{runtimeModule}}::*;
 
+// Expand the same generated field body for extension readers/writers and for the
+// concrete binary formats, so the compiler can inline the latter's wire operations.
+macro_rules! dp_record_writer {
+    ($this:ident, $w:ident, $body:block) => {
+        fn dp_write(&$this, $w: &mut dyn DpWriter) -> DpResult<()> $body
+        fn dp_write_binary<W: DpWriter>(&$this, $w: &mut W) -> DpResult<()> $body
+    }
+}
+macro_rules! dp_record_reader {
+    ($this:ident, $r:ident, $merge:ident, $body:block) => {
+        fn dp_read_part(&mut $this, $r: &mut dyn DpReader, $merge: bool) -> DpResult<()> $body
+        fn dp_read_binary<R: DpReader>(&mut $this, $r: &mut R, $merge: bool) -> DpResult<()> $body
+    }
+}
+
 {{{codec}}}

@@ -1,4 +1,4 @@
-import { headerArguments } from '../CompatibilityHeader';
+import { directProtobufRecords, headerArguments, protobufScalarTag } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import { projectCppEnum, projectCppRecord } from '../../backend/cpp/CppProjector';
 import type { CppAllocatorMode, CppTypeContext } from '../../backend/cpp/CppContext';
@@ -31,6 +31,8 @@ export interface CppCodecRecordPlan {
   readonly fieldCount: number;
   readonly fields: readonly { readonly id: number; readonly schemaName: string }[];
   readonly writeBody: string;
+  readonly protobufScalarWrite: string;
+  readonly protobufScalarRead: string;
   readonly seenDeclarations: string;
   readonly readCases: string;
   readonly orderedReads: string;
@@ -170,6 +172,7 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
   }
 
   const plans = planSchema(schema);
+  const directRecords = directProtobufRecords(plans);
   // Each record's codec is its own pair of files, and a codec source includes only the codecs of the records
   // its fields reach, so one record builds without the rest of the schema.
   const indexByName = new Map(plans.map((plan, index) => [plan.name, index] as const));
@@ -199,6 +202,8 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
     const zeroBody: string[] = [];
     const diffBody: string[] = [];
     const writeBody: string[] = [];
+    const protobufScalarWrite: string[] = [];
+    const protobufScalarRead: string[] = [];
     const seenDeclarations: string[] = [];
     const readCases: string[] = [];
     const orderedReads: string[] = [];
@@ -228,6 +233,43 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
         writeBody.push(`if (!omits || ${apart}) ${put}`);
       } else {
         writeBody.push(put);
+      }
+
+      const pbTag = protobufScalarTag(field);
+      if (pbTag && (field.node.kind === 'enum' || field.node.kind === 'scalar')) {
+        protobufScalarRead.push(`if (ordered.AtEnd() || ordered.Varint() != ${pbTag}u) break;`,
+          `${NS}::DpTakeField<${tag}>(scalar, record, ${member});`);
+        const value = context.isOptional ? `(*${member})` : member;
+        const guard = context.isOptional ? `${member}.has_value()`
+          : omittable && !field.declaredDefault ? `!${NS}::detail::IsZero(${member})` : '';
+        const payload = [pbTag < 128 ? `out.Byte(${pbTag});` : `out.Varint(${pbTag}u);`];
+        const op = field.node.kind === 'enum' ? 'i32' : field.node.op;
+        if (op === 'string' || op === 'binary') {
+          payload.push(`if (${value}.size() > std::numeric_limits<std::uint32_t>::max()) ${NS}::detail::Fail("xpb payload exceeds the 32-bit length range");`,
+            `out.Counted(${value}.data(), ${value}.size());`);
+        } else if (op === 'f32' || op === 'f64') {
+          payload.push(`out.${op.toUpperCase()}(${value}, true);`);
+        } else if (op === 'bool') {
+          payload.push(`out.Byte(${value} ? 1 : 0);`);
+        } else {
+          const integer = field.node.kind === 'enum' ? `static_cast<std::int32_t>(${value})` : value;
+          payload.push(`out.Varint64(static_cast<std::uint64_t>(${integer}));`);
+        }
+        if (guard) protobufScalarWrite.push(`if (${guard}) {`, ...indent(payload), '}');
+        else protobufScalarWrite.push(...payload);
+      }
+
+      if (directRecords.has(plan.name) && !pbTag) {
+        const repeated = field.node.kind === 'list';
+        const child = repeated ? 'item' : context.isOptional ? `(*${member})` : member;
+        const lengthTag = field.id * 8 + 2;
+        const body = [lengthTag < 128 ? `out.Byte(${lengthTag});` : `out.Varint(${lengthTag}u);`,
+          'const auto slot = out.Size();', 'out.Byte(0);',
+          `DpWriteXpb(${child}, out, depth + ${repeated ? 2 : 1});`, 'out.CloseProtobufSlot(slot, 1);'];
+        const container = context.isOptional ? `(*${member})` : member;
+        const nested = repeated ? [`${NS}::detail::CheckDepth(depth + 1);`, `for (const auto& item : ${container}) {`, ...indent(body), '}'] : body;
+        const block = context.isOptional ? `if (${member}.has_value()) {` : '{';
+        protobufScalarWrite.push(block, ...indent(nested), '}');
       }
 
       const left = `a.${context.memberName}`;
@@ -310,6 +352,8 @@ export function projectCppCodec(schema: CanonicalObjectSchema, allocator: CppAll
       fieldCount: plan.fields.length,
       fields: plan.fields.map((field) => ({ id: field.id, schemaName: field.schemaName })),
       writeBody: indentBlock(writeBody, 4),
+      protobufScalarRead: plan.proto && plan.fields.every(f => protobufScalarTag(f)) ? indentBlock(protobufScalarRead, 12) : '',
+      protobufScalarWrite: directRecords.has(plan.name) ? indentBlock(protobufScalarWrite, 8) : '',
       seenDeclarations: indentBlock(seenDeclarations, 4),
       readCases: indentBlock(readCases, 12),
       orderedReads: indentBlock(orderedReads, 4),

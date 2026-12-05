@@ -500,14 +500,21 @@ public sealed class DpOutput
 
     public void Varint64(ulong value)
     {
-        ulong rest = value;
-        while (rest >= 0x80)
+        if (value < 128) { Byte((int)value); return; }
+        if (buf.Length - len < 10)
         {
-            Byte((int)(rest & 0x7f) | 0x80);
-            rest >>= 7;
+            int size = 1;
+            for (ulong remaining = value; remaining >= 128; remaining >>= 7) size++;
+            Room(size);
         }
-
-        Byte((int)rest);
+        int at = len;
+        while (value >= 128)
+        {
+            buf[at++] = (byte)((value & 127) | 128);
+            value >>= 7;
+        }
+        buf[at++] = (byte)value;
+        len = at;
     }
 
     public void Flush()
@@ -578,6 +585,81 @@ public sealed class DpOutput
         rented = false;
         if (buf.Length > 65536) buf = new byte[256];
     }
+}
+
+// Array-backed cursor for schema-ordered protobuf messages.
+internal struct DpXpbArrayInput
+{
+    private readonly byte[] data;
+    private int pos;
+    private int end;
+
+    internal DpXpbArrayInput(byte[] data) { this.data = data; pos = 0; end = data.Length; }
+    internal bool AtEnd() => pos == end;
+    internal bool TakeTag(byte tag)
+    {
+        if (pos >= end || data[pos] != tag) return false;
+        pos++;
+        return true;
+    }
+
+    internal bool TakeLongTag(uint tag)
+    {
+        int start = pos;
+        if (!AtEnd() && Varint() == tag) return true;
+        pos = start;
+        return false;
+    }
+
+    internal DpXpbArrayInput Child()
+    {
+        int count = Dp.CheckLength(Varint());
+        int start = Block(count);
+        var child = this;
+        child.pos = start;
+        child.end = pos;
+        return child;
+    }
+
+    private int Block(int count)
+    {
+        if (count > end - pos) throw Dp.Error("unexpected end of input");
+        int start = pos;
+        pos += count;
+        return start;
+    }
+
+    internal ulong Varint64()
+    {
+        ulong value = 0;
+        for (int shift = 0; shift < 70; shift += 7)
+        {
+            if (pos == end) throw Dp.Error("unexpected end of input");
+            byte b = data[pos++];
+            value |= (ulong)(b & 127) << shift;
+            if (b < 128) return value;
+        }
+        throw Dp.Error("varint exceeds 10 bytes");
+    }
+
+    internal uint Varint()
+    {
+        uint value = 0;
+        for (int shift = 0; shift <= 28; shift += 7)
+        {
+            if (pos == end) throw Dp.Error("unexpected end of input");
+            byte b = data[pos++];
+            if (shift == 28 && b > 15) throw Dp.Error("varint exceeds 32 bits");
+            value |= (uint)(b & 127) << shift;
+            if (b < 128) return value;
+        }
+        throw Dp.Error("varint exceeds 5 bytes");
+    }
+
+    internal string TakeUtf8(int count) => Dp.Utf8Decode(data, Block(count), count);
+    internal byte[] Take(int count) => data.AsSpan(Block(count), count).ToArray();
+    internal float F32() => BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(Block(4), 4)));
+    internal double F64() => BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(Block(8), 8)));
 }
 
 public sealed class DpInput
@@ -820,6 +902,18 @@ public sealed class DpInput
 
     public ulong Varint64()
     {
+        if (pos < end && buf[pos] < 128) return buf[pos++];
+        if (end - pos >= 10)
+        {
+            ulong value = 0;
+            for (int shift = 0; shift < 70; shift += 7)
+            {
+                byte b = buf[pos++];
+                value |= (ulong)(b & 127) << shift;
+                if (b < 128) return value;
+            }
+            throw Dp.Error("varint exceeds 10 bytes");
+        }
         ulong result = 0;
         for (int shift = 0; shift < 70; shift += 7)
         {
@@ -3206,6 +3300,27 @@ internal static class DpXpb
     }
 }
 
+// Flat records use the inline root; only nested messages need a list.
+internal struct DpXpbFrames<T> where T : class
+{
+    private T? root;
+    private List<T>? nested;
+    public int Count => root == null ? 0 : 1 + (nested?.Count ?? 0);
+    public T? Top => nested is { Count: > 0 } ? nested[nested.Count - 1] : root;
+    public void Add(T value)
+    {
+        if (root == null) root = value;
+        else (nested ??= new List<T>()).Add(value);
+    }
+    public T Pop()
+    {
+        T value = Top ?? throw new InvalidOperationException("empty protobuf frame stack");
+        if (nested is { Count: > 0 }) nested.RemoveAt(nested.Count - 1);
+        else root = null;
+        return value;
+    }
+}
+
 internal sealed class DpXpbWriteFrame
 {
     public int Kind;
@@ -3235,7 +3350,7 @@ public sealed class DpXpbWriter : IDpWriter
     public bool DropsZero => true;
 
     private readonly DpOutput sink;
-    private readonly List<DpXpbWriteFrame> frames = new(8);
+    private DpXpbFrames<DpXpbWriteFrame> frames;
     private DpOutput cur;
     private int pendingId;
     private int pendingTag;
@@ -3246,7 +3361,7 @@ public sealed class DpXpbWriter : IDpWriter
         cur = output;
     }
 
-    private DpXpbWriteFrame? Top() => frames.Count == 0 ? null : frames[frames.Count - 1];
+    private DpXpbWriteFrame? Top() => frames.Top;
 
     // A popped frame stays readable until the next one is opened, then it is reused. The spares are per
     // thread, so a writer made for one call reuses the frames an earlier writer on the thread left.
@@ -3258,8 +3373,7 @@ public sealed class DpXpbWriter : IDpWriter
 
     private DpXpbWriteFrame Pop()
     {
-        var frame = frames[frames.Count - 1];
-        frames.RemoveAt(frames.Count - 1);
+        var frame = frames.Pop();
         spareFrames.Push(frame);
         return frame;
     }
@@ -3529,7 +3643,7 @@ internal sealed class DpXpbReadFrame
 
 public sealed class DpXpbReader : IDpReader, IDpOrderedReader
 {
-    private readonly List<DpXpbReadFrame> frames = new(8);
+    private DpXpbFrames<DpXpbReadFrame> frames;
     private DpInput cur;
     private int lastWire;
     private uint lastId;
@@ -3544,7 +3658,7 @@ public sealed class DpXpbReader : IDpReader, IDpOrderedReader
 
     public bool AtEnd() => cur.AtEnd();
 
-    private DpXpbReadFrame? Top() => frames.Count == 0 ? null : frames[frames.Count - 1];
+    private DpXpbReadFrame? Top() => frames.Top;
 
     // A popped frame stays readable until the next one is opened, then it is reused. The spares are per
     // thread, so a reader made for one call reuses the frames an earlier reader on the thread left.
@@ -3556,8 +3670,7 @@ public sealed class DpXpbReader : IDpReader, IDpOrderedReader
 
     private DpXpbReadFrame Pop()
     {
-        var frame = frames[frames.Count - 1];
-        frames.RemoveAt(frames.Count - 1);
+        var frame = frames.Pop();
         spareFrames.Push(frame);
         return frame;
     }

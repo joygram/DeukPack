@@ -1763,16 +1763,7 @@ private:
     // Writes the length of the body that follows the slot. The body moves only when its length needs a
     // different number of bytes than were set aside.
     void CloseSlot(std::size_t slot, std::size_t reserved) {
-        const std::size_t size = out_.Size() - slot - reserved;
-        if (size > std::numeric_limits<std::uint32_t>::max()) detail::Fail("xpb payload exceeds the 32-bit length range");
-        const std::size_t needed = detail::VarintSize32(static_cast<std::uint32_t>(size));
-        if (needed != reserved) {
-            if (needed > reserved) out_.Reserve(needed - reserved);
-            std::uint8_t* at = out_.At(slot);
-            std::memmove(at + needed, at + reserved, size);
-            out_.Commit(at + needed + size);
-        }
-        detail::PutVarint32(out_.At(slot), static_cast<std::uint32_t>(size));
+        out_.CloseProtobufSlot(slot, reserved);
     }
 
     // Emits whatever must precede a value in the current position: a field tag, an element tag, or a map
@@ -2184,13 +2175,13 @@ private:
 
     std::int32_t Signed() {
         return Scalar(std::int32_t{0}, [this] {
-            return static_cast<std::int32_t>(static_cast<std::uint32_t>(in_.Varint64() & 0xffffffffull));
+            return static_cast<std::int32_t>(in_.ProtobufLow32());
         });
     }
 
     std::uint32_t Unsigned() {
         return Scalar(std::uint32_t{0}, [this] {
-            return static_cast<std::uint32_t>(in_.Varint64() & 0xffffffffull);
+            return in_.ProtobufLow32();
         });
     }
 

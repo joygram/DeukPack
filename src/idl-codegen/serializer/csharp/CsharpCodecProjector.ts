@@ -1,4 +1,4 @@
-import { headerArguments, protobufShortTag } from '../CompatibilityHeader';
+import { directProtobufRecords, headerArguments, protobufShortTag, protobufScalarTag } from '../CompatibilityHeader';
 import type { CanonicalObjectSchema } from '../../contracts/CanonicalObjectSchema';
 import { projectCsharpRecord } from '../../backend/csharp/CsharpProjector';
 import type { CsharpTypeContext } from '../../backend/csharp/CsharpContext';
@@ -29,6 +29,8 @@ export interface CsharpCodecRecordPlan {
   readonly readCases: string;
   readonly orderedReads: string;
   readonly protobufReads: string;
+  readonly protobufWholeRead: string;
+  readonly protobufWholeWrite: string;
   readonly requiredChecks: string;
   // the dppack dedicated path: the bodies of DpWrite and DpRead (CsharpDppackDirect)
   readonly directWrite: string;
@@ -44,6 +46,15 @@ export interface CsharpCodecContext {
   readonly formats: readonly string[];
   readonly records: readonly CsharpCodecRecordPlan[];
 }
+
+const PROTOBUF_INPUT: Readonly<Record<SerOp, string>> = {
+  bool: 'input.Varint64() != 0', i8: 'unchecked((sbyte)input.Varint64())', u8: 'unchecked((byte)input.Varint64())',
+  i16: 'unchecked((short)input.Varint64())', u16: 'unchecked((ushort)input.Varint64())',
+  i32: 'unchecked((int)input.Varint64())', u32: 'unchecked((uint)input.Varint64())',
+  i64: 'unchecked((long)input.Varint64())', u64: 'input.Varint64()',
+  f32: 'input.F32()', f64: 'input.F64()',
+  string: 'input.TakeUtf8(Dp.CheckLength(input.Varint()))', binary: 'input.Take(Dp.CheckLength(input.Varint()))',
+};
 
 const OP_CODEC: Readonly<Record<SerOp, string>> = {
   bool: 'Bool',
@@ -148,6 +159,7 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
   const namespaceName = projectCsharpRecord(firstRecord).namespaceName;
 
   const plans = planSchema(schema);
+  const directRecords = directProtobufRecords(plans);
   const records = schema.records.map((source, recordIndex) => {
     const projected = projectCsharpRecord(source);
     const plan = plans[recordIndex]!;
@@ -158,6 +170,8 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
     const readCases: string[] = [];
     const orderedReads: string[] = [];
     const protobufReads: string[] = [];
+    const protobufWholeRead: string[] = [];
+    const protobufWholeWrite: string[] = [];
     const requiredChecks: string[] = [];
     const codecFields: string[] = [];
     const directFields: CsharpDirectField[] = [];
@@ -188,6 +202,59 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
                 ? `!DpField.SameBytes(${v}, ${base})`
                 : `${v} != ${base}`;
       if (omittable && !field.declaredDefault) baseFills.push(`made.${context.memberName} = ${codec}.Zero();`);
+
+      const pbTag = protobufScalarTag(field);
+      if (pbTag && (field.node.kind === 'scalar' || field.node.kind === 'enum')) {
+        const value = `v${field.id}`;
+        const tests: string[] = [];
+        if (context.isOptional || (!required && !isValueType(field.node))) {
+          tests.push(`${member} is { } ${value}`);
+        } else {
+          protobufWholeWrite.push(`var ${value} = ${member};`);
+          if (!isValueType(field.node)) protobufWholeWrite.push(`if (${value} is null) throw new ${CS_ERROR_TYPE}("required field ${plan.name}.${field.schemaName} is unset");`);
+        }
+        if (omittable && !field.declaredDefault) tests.push(`!${codec}.IsZero(${value})`);
+        const payload = [pbTag < 128 ? `o.Byte(${pbTag});` : `o.Varint(${pbTag}u);`];
+        if (field.node.kind === 'enum') payload.push(`o.Varint64(unchecked((ulong)${typeContext.enumType}Conversion.ToWire(${value})));`);
+        else switch (field.node.op) {
+          case 'bool': payload.push(`o.Byte(${value} ? 1 : 0);`); break;
+          case 'f32': case 'f64': payload.push(`o.${OP_CODEC[field.node.op]}(${value}, true);`); break;
+          case 'string': payload.push(`int size${field.id} = Dp.Utf8Count(${value});`, `o.Varint((uint)size${field.id});`, `o.Utf8(${value}, size${field.id});`); break;
+          case 'binary': payload.push(`o.Varint((uint)${value}.Length);`, `o.Bytes(${value});`); break;
+          default: payload.push(`o.Varint64(unchecked((ulong)${value}));`);
+        }
+        if (tests.length) protobufWholeWrite.push(`if (${tests.join(' && ')})`, '{', ...payload.map(line => '    ' + line), '}');
+        else protobufWholeWrite.push(...payload);
+      }
+      if (directRecords.has(plan.name) && !pbTag) {
+        const repeated = field.node.kind === 'list';
+        const child = repeated ? typeContext.element?.recordType : typeContext.recordType;
+        const value = `v${field.id}`;
+        protobufWholeWrite.push(`var ${value} = ${member};`);
+        if (required) protobufWholeWrite.push(`if (${value} is null) throw new ${CS_ERROR_TYPE}("required field ${plan.name}.${field.schemaName} is unset");`);
+        const tag = field.id * 8 + 2;
+        const take = tag < 128 ? `input.TakeTag(${tag})` : `input.TakeLongTag(${tag}u)`;
+        const readChild = [`var childInput${field.id} = input.Child();`,
+          `var child${field.id} = ${child}Codec.ReadProtobuf(childInput${field.id}, depth + ${repeated ? 2 : 1});`,
+          `if (child${field.id} is null) return null;`];
+        if (repeated) {
+          protobufWholeRead.push(`if (${take})`, '{', `    ${member} = new();`, '    do', '    {',
+            `        Dp.CheckCount((long)${member}.Count + 1);`, ...readChild.map(line => '        ' + line),
+            `        ${member}.Add(child${field.id});`, `    } while (${take});`, '}');
+          if (!context.isOptional) protobufWholeRead.push(`else { ${member} = new(); }`);
+        } else {
+          protobufWholeRead.push(`if (${take})`, '{', ...readChild.map(line => '    ' + line),
+            `    ${member} = child${field.id};`, '}');
+          if (required) protobufWholeRead.push('else return null;');
+        }
+        const body = [tag < 128 ? `o.Byte(${tag});` : `o.Varint(${tag}u);`,
+          `int slot${field.id} = o.OpenPbLength();`,
+          `${child}Codec.WriteProtobuf(${repeated ? 'item' : value}, o, depth + ${repeated ? 2 : 1});`,
+          `o.ClosePbLength(slot${field.id});`];
+        const put = repeated ? [`foreach (var item in ${value})`, '{', ...body.map(line => '    ' + line), '}'] : body;
+        if (required) protobufWholeWrite.push(...put);
+        else protobufWholeWrite.push(`if (${value} is not null)`, '{', ...put.map(line => '    ' + line), '}');
+      }
 
       const unpacked = `, ${field.unpacked}, ${headerArguments(field)}`;
       if (field.node.kind === 'scalar') {
@@ -282,6 +349,15 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       const orderedValue = field.node.kind === 'scalar'
         ? `r.${OP_CODEC[field.node.op]}()`
         : `${codec}.Read(r, ${current}, ${reusable})`;
+      const pbValue = field.node.kind === 'scalar' ? PROTOBUF_INPUT[field.node.op]
+        : field.node.kind === 'enum' ? `${typeContext.enumType}Conversion.FromWire(unchecked((int)input.Varint64()))` : undefined;
+      if (pbValue && protobufScalarTag(field)) {
+        protobufWholeRead.push(
+          protobufScalarTag(field) < 128 ? `if (!input.TakeTag(${protobufScalarTag(field)})) return null;`
+            : `if (input.AtEnd() || input.Varint() != ${protobufScalarTag(field)}u) return null;`,
+          `${member} = ${pbValue};`,
+        );
+      }
       if (field.node.kind === 'scalar' && field.id > 0 && field.id < 16) {
         const op = field.node.op;
         protobufReads.push(
@@ -332,6 +408,8 @@ export function projectCsharpCodec(schema: CanonicalObjectSchema): CsharpCodecCo
       readDeclarations: indentBlock(readDeclarations, 8),
       readCases: indentBlock(readCases, 16),
       protobufReads: indentBlock(protobufReads, 12),
+      protobufWholeWrite: directRecords.has(plan.name) ? indentBlock(protobufWholeWrite, 8) : '',
+      protobufWholeRead: directRecords.has(plan.name) ? indentBlock(protobufWholeRead, 8) : '',
       orderedReads: indentBlock(orderedReads, 12),
       requiredChecks: indentBlock(requiredChecks, 8),
       ...emitCsharpDppackDirect(plan, directFields),

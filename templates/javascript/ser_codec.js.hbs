@@ -1,6 +1,6 @@
 // DeukPack codecs of one IDL file: one helper call per field. Generated: edit the schema, not this file.
 import {
-  DpType, DpXpbReader, DpXpbWriter, dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
+  DP_MAX_COUNT, DP_MAX_LENGTH, DP_MAX_DEPTH, DpType, DpInput, DpOutput, XtBinaryReader, DpXpbReader, DpXpbWriter, dpBool, dpI8, dpU8, dpI16, dpU16, dpI32, dpU32, dpI64, dpU64, dpF32, dpF64, dpString, dpBinary,
   dpEnum, dpRecord, dpListOf, dpSetOf, dpMapOf, dpWriteRequired, dpWriteOptional, dpWriteImplicit, dpRead, dpReadMergedPart, dpReadListPart,
   dpMissing, dpMissingSelf, dpAbsent, dpPackRecord, dpUnpack, dpSameBytes,
   dpx, dpxFail, dpxRoom, dpxVarint, dpxString, dpxBinary, dpxUnset, dpxEnter, dpxPack, dpxNeed, dpxView,
@@ -21,7 +21,21 @@ const {{recordName}}Fields = /* @__PURE__ */ Object.freeze([
 // dppack dedicated path: bytes written and read directly, same wire as write / read through the dppack writer
 {{{directFunctions}}}
 
+{{#if protobufWholeRead}}
+function {{recordName}}_writeXpb(record, out) {
+{{{protobufWrite}}}
+}
+
+{{/if}}
 export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
+{{#if protobufNestedRead}}
+  readOrderedXpb(input, messageEnd, depth) {
+    if (depth > DP_MAX_DEPTH) return undefined;
+    const record = new {{recordName}}();
+{{{protobufNestedRead}}}
+    return input.offset() === messageEnd ? record : undefined;
+  },
+{{/if}}
   fields: {{recordName}}Fields,
   flat: {{#if flat}}true{{else}}false{{/if}},
   proto: {{#if proto}}true{{else}}false{{/if}},
@@ -37,8 +51,12 @@ export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
     w.structBegin({{recordName}}Fields);
 {{#if proto}}
     if (w instanceof DpXpbWriter && w.constructor === DpXpbWriter) {
+{{#if protobufWholeRead}}
+      {{recordName}}_writeXpb(record, w.fieldOutput);
+{{else}}
       const out = w.fieldOutput;
 {{{protobufWrite}}}
+{{/if}}
       w.structEnd();
       return;
     }
@@ -81,10 +99,44 @@ export const {{recordName}}Codec = /* @__PURE__ */ Object.freeze({
 
   pack: (record, format) => (format === 'dppack'
     ? dpxPack({{recordName}}_dpw, record)
-    : dpPackRecord({{recordName}}Codec, record, format)),
+    : dpPackRecord({{recordName}}Codec, record, format{{#if protobufWholeRead}}, {{recordName}}_writeXpb{{/if}})),
+{{#if protobufWholeRead}}
+  unpack: (data, format) => {
+    if (format === 'dppack' && data instanceof Uint8Array)
+      return dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}');
+    if (format === 'xpb' && data instanceof Uint8Array) ordered: {
+{{#if protobufArrayRead}}
+      let pos = 0;
+      const record = new {{recordName}}();
+{{{protobufArrayRead}}}
+      if (pos === data.length) return record;
+{{else}}
+      const input = new DpInput(data);
+      const messageEnd = data.length;
+      const record = new {{recordName}}();
+{{{protobufWholeRead}}}
+      if (input.offset() === messageEnd) return record;
+{{/if}}
+    }
+    return dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}');
+  },
+{{else}}
+{{#if protobufNestedRead}}
+  unpack: (data, format) => {
+    if (format === 'dppack' && data instanceof Uint8Array)
+      return dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}');
+    if (format === 'xpb' && data instanceof Uint8Array) {
+      const record = {{recordName}}Codec.readOrderedXpb(new DpInput(data), data.length, 1);
+      if (record !== undefined) return record;
+    }
+    return dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}');
+  },
+{{else}}
   unpack: (data, format) => (format === 'dppack' && data instanceof Uint8Array
     ? dpxUnpack({{recordName}}_dpr, new {{recordName}}(), data, '{{canonicalName}}')
     : dpUnpack({{recordName}}Codec, () => new {{recordName}}(), data, format, '{{canonicalName}}')),
+{{/if}}
+{{/if}}
 });
 
 {{/each}}

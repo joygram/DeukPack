@@ -37,6 +37,10 @@ void DpReadPart({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpReader
 void DpWrite(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPackWriter& w);
 void DpRead({{record.qualifiedType}}& record, {{runtimeNamespace}}::DpPackReader& r);
 
+{{#if record.protobufScalarWrite}}
+void DpWriteXpb(const {{record.qualifiedType}}& record, {{runtimeNamespace}}::DpOutput& out, std::size_t depth);
+{{/if}}
+
 // The format is picked once per call; dppack goes the dedicated path.
 std::vector<std::uint8_t> DpPack(const {{record.qualifiedType}}& record, std::string_view format);
 void DpUnpack({{record.qualifiedType}}& record, const std::vector<std::uint8_t>& data, std::string_view format);

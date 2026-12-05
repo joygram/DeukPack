@@ -261,6 +261,13 @@ class DpOutput:
         self._buf.append(rest)
 
     def varint64(self, value):
+        if -0x80000000 <= value < 0:
+            # The sign extension above bit 31 always has the same wire bytes.
+            self._buf.extend(((value & 127) | 128, ((value >> 7) & 127) | 128,
+                              ((value >> 14) & 127) | 128, ((value >> 21) & 127) | 128,
+                              ((value >> 28) & 15) | 240))
+            self._buf.extend(b"\xff\xff\xff\xff\x01")
+            return
         rest = value & _MASK64
         while rest >= 0x80:
             self._buf.append((rest & 0x7F) | 0x80)
@@ -330,6 +337,14 @@ class DpInput:
         if pos >= len(self._buf) or (end >= 0 and self._base + pos >= end) or self._buf[pos] != tag:
             return False
         self._pos = pos + 1
+        return True
+
+    def take_scalar_tag_bytes(self, tag, end):
+        pos = self._pos
+        after = pos + len(tag)
+        if (end >= 0 and self._base + after > end) or not self._buf.startswith(tag, pos):
+            return False
+        self._pos = after
         return True
 
     def take_if2(self, a, b):
@@ -404,6 +419,35 @@ class DpInput:
         _fail("varint exceeds 5 bytes")
 
     def varint64(self):
+        buf = self._buf
+        pos = self._pos
+        if pos < len(buf):
+            first = buf[pos]
+            if first < 128:
+                self._pos = pos + 1
+                return first
+            # A sign-extended int32 occupies ten bytes. Its upper 32 bits
+            # can be recovered together once the continuation bytes match.
+            if (buf.startswith(b"\xff\xff\xff\xff\x01", pos + 5)
+                    and buf[pos + 4] >= 248
+                    and (buf[pos + 1] & buf[pos + 2] & buf[pos + 3]) >= 128):
+                self._pos = pos + 10
+                return (0xffffffff00000000 | ((buf[pos + 4] & 15) << 28)
+                        | ((buf[pos + 3] & 127) << 21) | ((buf[pos + 2] & 127) << 14)
+                        | ((buf[pos + 1] & 127) << 7) | (first & 127))
+            value = first & 127
+            for shift in range(7, 70, 7):
+                pos += 1
+                if pos == len(buf):
+                    break
+                b = buf[pos]
+                value |= (b & 127) << shift
+                if b < 128:
+                    self._pos = pos + 1
+                    return value & _MASK64
+            else:
+                _fail("varint exceeds 10 bytes")
+        # A streaming value can span buffers. Resume from the original cursor.
         result = 0
         for shift in range(0, 70, 7):
             b = self.byte()
@@ -1233,12 +1277,18 @@ class XtCompactReader:
         return self.next_schema_field(wire_type, field_id, 0, _compact_type(wire_type), 0)
 
     def next_schema_field(self, wire_type, field_id, code, compact, short_tag):
-        head = self._in.peek_at(0)
+        source = self._in
+        pos = source._pos
+        if pos >= len(source._buf):
+            if not source.ensure(1):
+                return False
+            pos = source._pos
+        head = source._buf[pos]
         delta = head >> 4
         actual = head & 15
-        if delta <= 0 or field_id != self._last_id + delta or _bool_as_true(actual) != compact:
+        if not delta or field_id != self._last_id + delta or _bool_as_true(actual) != compact:
             return False
-        self._in.advance(1)
+        source._pos = pos + 1
         self._last_id = field_id
         self._last_type = actual
         self._pending_bool = 1 if actual == _CT_TRUE else 0 if actual == _CT_FALSE else -1
@@ -2290,6 +2340,17 @@ class DpXpbWriter:
         if frame is not None and frame.kind != _PB_STRUCT:
             _pb_nested_collection()
 
+    def write_generated_record(self, record, write_fields):
+        if not self._frames:
+            write_fields(record, self._cur, len(self._frames) + 1)
+            self._sink.flush()
+            return
+        self._begin(_PB_LEN)
+        slot = self._cur.open_pb_length()
+        write_fields(record, self._cur, len(self._frames) + 1)
+        self._cur.close_pb_length(slot)
+        self._end()
+
     def struct_begin(self, fields):
         if not self._frames:
             self._frames.append(_PbWriteFrame(_PB_STRUCT, 0, False, None))
@@ -2563,23 +2624,53 @@ class DpXpbReader:
             frame.stage = 0
             frame.index += 1
 
+    def scalar_message_end(self):
+        # Scalar fields can be read within this boundary. A nested field or a tag miss materializes the frame.
+        source = self._cur
+        if source._source is not None:
+            return None
+        frames = self._frames
+        if not frames:
+            _check_depth(1)
+            return len(source._buf)
+        parent = frames[-1]
+        if parent.kind != _PB_STRUCT and not (parent.kind == _PB_LIST and parent.packed):
+            return None
+        _check_depth(len(frames) + 1)
+        length = self._length()
+        end = source._pos + length
+        if end > len(source._buf) or (parent.end >= 0 and end > parent.end):
+            _fail("field overruns its message frame")
+        return end
+
+    def resume_scalar_message(self, end):
+        self._frames.append(_PbReadFrame(_PB_STRUCT, 0, end, False))
+
     def struct_begin(self, fields):
-        if not self._frames:
-            self._frames.append(_PbReadFrame(_PB_STRUCT, 0, -1, False))
-        else:
-            present = self._enter(_PB_LEN)
-            end = self._cur.offset()
-            if present:
-                end = self._length() + self._cur.offset()
-            self._frames.append(_PbReadFrame(_PB_STRUCT, 0, end, False))
-        _check_depth(len(self._frames))
+        frames = self._frames
+        end = -1
+        if frames:
+            parent = frames[-1]
+            if parent.kind == _PB_STRUCT or (parent.kind == _PB_LIST and parent.packed):
+                length = self._length()
+                end = self._cur.offset() + length
+                if parent.end >= 0 and end > parent.end:
+                    _fail("field overruns its message frame")
+            else:
+                present = self._enter(_PB_LEN)
+                length = self._length() if present else 0
+                end = self._cur.offset() + length
+        frames.append(_PbReadFrame(_PB_STRUCT, 0, end, False))
+        _check_depth(len(frames))
 
     def struct_end(self):
-        frame = self._frames.pop()
+        frames = self._frames
+        frame = frames.pop()
         if frame.end >= 0:
             if self._cur.offset() != frame.end:
                 _fail("message frame misaligned")
-            self._leave()
+            if frames and frames[-1].kind == _PB_MAP:
+                self._leave()
 
     def next_is(self, wire_type, field_id):
         return self.next_schema_field(wire_type, field_id, 0, 0, field_id * 8 + _pb_wire(wire_type) if field_id < 16 and wire_type < DpType.Struct else 0)
@@ -2721,6 +2812,15 @@ class DpXpbReader:
         return out
 
     def _take_repeated_tag(self, tag, limit):
+        source = self._cur
+        pos = source._pos
+        if limit > 0 and tag < 128 and pos < len(source._buf):
+            first = source._buf[pos]
+            if first == tag:
+                source._pos = pos + 1
+                return True
+            if first < 128:
+                return False
         value = 0
         for i in range(limit):
             b = self._cur.peek_at(i)
@@ -2881,7 +2981,7 @@ def dp_record(codec, make):
     return DpValueCodec(
         DpType.Struct,
         lambda w, v: codec().write(v, w),
-        lambda r: codec().read(dp_blank(make), r),
+        lambda r: codec().read(None, r),
         lambda v: False,
         lambda: codec().zero(),
         record=True,
@@ -2981,7 +3081,9 @@ def _dp_blank_plan(model):
         if default is not PydanticUndefined:
             private[name] = default
     extra = model.model_config.get("extra") == "allow"
-    return tuple(fields), private or None, extra
+    defaults = {name: value if constant else DP_UNSET for name, value, constant in fields}
+    factories = tuple((name, value) for name, value, constant in fields if not constant)
+    return defaults, factories, private or None, extra
 
 
 def dp_blank(model):
@@ -2990,10 +3092,10 @@ def dp_blank(model):
     plan = _DP_BLANK.get(model)
     if plan is None:
         plan = _DP_BLANK[model] = _dp_blank_plan(model)
-    fields, private, extra = plan
-    held = {}
-    for name, value, constant in fields:
-        held[name] = value if constant else value()
+    defaults, factories, private, extra = plan
+    held = defaults.copy()
+    for name, factory in factories:
+        held[name] = factory()
     record = model.__new__(model)
     object.__setattr__(record, "__dict__", held)
     object.__setattr__(record, "__pydantic_fields_set__", set())
@@ -3249,7 +3351,7 @@ def dp_pack(codec, record, format_name):
 
 def dp_unpack(codec, make, data, format_name, name):
     reader = create_reader(format_name, DpInput(data))
-    record = codec.read(dp_blank(make), reader)
+    record = codec.read(None, reader)
     if not reader.at_end():
         raise {{errorType}}("trailing bytes after record " + name)
     return record

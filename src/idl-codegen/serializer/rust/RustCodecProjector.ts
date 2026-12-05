@@ -1,4 +1,4 @@
-import { headerArguments } from '../CompatibilityHeader';
+import { headerArguments, protobufScalarTag } from '../CompatibilityHeader';
 import type {
   CanonicalEnum,
   CanonicalObjectSchema,
@@ -655,6 +655,10 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     const zeroBody: string[] = [];
     const diffBody: string[] = [];
     const writeBody: string[] = [];
+    const protobufFields: string[] = [];
+    let scalarCapacity = 0;
+    const protobufReads: string[] = [];
+    const protobufAssign: string[] = [];
     const seenDecls: string[] = [];
     const readCases: string[] = [];
     const orderedReads: string[] = [];
@@ -673,6 +677,45 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       const collection = ['list', 'set', 'map'].includes(field.node.kind);
       const required = field.cardinality === 'required';
       const tag = tagOf(field.node, context, true);
+      const pbTag = protobufScalarTag(field);
+      if (pbTag && (field.node.kind === 'scalar' || field.node.kind === 'enum')) {
+        const value = option ? '(*value)' : member;
+        const body = [pbTag < 128 ? `out.byte(${pbTag});` : `out.varint(${pbTag});`];
+        const op = field.node.kind === 'enum' ? 'enum' : field.node.op;
+        const payloadWidth = op === 'bool' ? 1 : op === 'f32' ? 4 : op === 'f64' ? 8
+          : op === 'u8' ? 2 : op === 'u16' ? 3 : op === 'u32' ? 5 : 10;
+        scalarCapacity += Math.ceil((32 - Math.clz32(pbTag)) / 7) + payloadWidth;
+        const raw = op === 'string' || op === 'binary' ? `input.protobuf_${op}()?`
+          : op === 'f32' || op === 'f64' ? `input.${op}(true)?`
+          : op === 'bool' ? 'input.varint64()? != 0'
+          : op === 'enum' ? 'DpEnumWire::dp_from_wire(input.varint64()? as i32)?' : `input.varint64()? as ${op}`;
+        protobufReads.push(`if input.at_end() || input.varint()? != ${pbTag} { return Ok(false); }`,
+          `let field_${field.id} = ${raw};`);
+        protobufAssign.push(`${member} = ${option ? `Some(field_${field.id})` : `field_${field.id}`};`);
+        if (op === 'string' || op === 'binary') {
+          body.push(`out.protobuf_bytes(${value}.${op === 'string' ? 'as_bytes' : 'as_slice'}())?;`);
+        } else if (op === 'f32' || op === 'f64') body.push(`out.${op}(${value}, true);`);
+        else if (op === 'bool') body.push(`out.byte(u8::from(${value}));`);
+        else body.push(`out.varint64(${value}${op === 'enum' ? '.dp_to_wire()' : ''} as u64);`);
+        const guard = option ? `if let Some(value) = ${member}.as_ref()`
+          : field.cardinality === 'implicit' && !field.declaredDefault ? `if !<${tag} as DpTag>::is_zero(&${member})` : '';
+        if (guard) protobufFields.push(`${guard} {`, ...body.map(line => '    ' + line), '}');
+        else protobufFields.push(...body);
+      }
+      if (field.id > 0 && field.id <= 0x1fffffff &&
+          (field.node.kind === 'record' || (field.node.kind === 'list' && field.node.element.kind === 'record'))) {
+        const repeated = field.node.kind === 'list';
+        const tag = field.id * 8 + 2;
+        const value = option || repeated ? 'item' : `&${member}`;
+        const childType = field.node.kind === 'record' ? field.node.typeName : field.node.element.kind === 'record' ? field.node.element.typeName : '';
+        const path = recordPath(context, childType);
+        const body = [tag < 128 ? `out.byte(${tag});` : `out.varint(${tag});`,
+          `out.protobuf_record::<${path}>(${value}, depth + ${repeated ? 2 : 1})?;`];
+        if (repeated || option) {
+          const begin = repeated ? `for item in &${member}` : `if let Some(item) = ${member}.as_ref()`;
+          protobufFields.push(`${begin} {`, ...body.map(line => '    ' + line), '}');
+        } else protobufFields.push(...body);
+      }
       const unpacked = field.unpacked ? 'true' : 'false';
       const name = rustString(field.schemaName);
 
@@ -704,7 +747,9 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
           : field.cardinality === 'implicit' && !field.declaredDefault && field.node.kind !== 'record'
             ? 'ZeroOnDrop'
             : 'Never';
-        const write = `dp_write_schema_field::<${tag}>(w, ${field.id}, ${name}, &${member}, DpSkip::${skip}, ${unpacked}, (${headerArguments(field)}))?;`;
+        const write = skip === 'Never' && field.node.kind === 'scalar' && !text && !field.unpacked
+          ? `w.schema_field_begin(${field.id}, ${name}, <${tag} as DpTag>::WIRE, (${headerArguments(field)}))?; w.${field.node.op === 'bool' ? 'bool_' : field.node.op}(${member})?; w.field_end()?;`
+          : `dp_write_schema_field::<${tag}>(w, ${field.id}, ${name}, &${member}, DpSkip::${skip}, ${unpacked}, (${headerArguments(field)}))?;`;
         // codec to codec (dppack) an implicit scalar or enum that holds its default is left off: the reading codec
         // fills its own default in
         writeBody.push(differs ? `if base.map_or(true, |base| ${differs}) { ${write} }` : write);
@@ -779,7 +824,9 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
       readCases.push(`${field.id} => { ${read};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`);
       // In write order: a reader that predicts the next header (dppack) takes the value with no dispatch; a miss
       // consumes nothing and the loop below reads the rest.
-      const direct = `<${tag} as DpTag>::take(r)?`;
+      const direct = field.node.kind === 'scalar'
+        ? `r.${field.node.op === 'bool' ? 'bool_' : field.node.op}()?`
+        : `<${tag} as DpTag>::take(r)?`;
       orderedReads.push(
         `if r.next_schema_field(<${tag} as DpTag>::WIRE, ${field.id}, ${headerArguments(field)}) { ${member} = ${option ? `${STD_OPTION}::Some(${direct})` : direct};${(tracked || collection || isRecord) ? ` seen${field.id} = true;` : ''} }`,
       );
@@ -857,16 +904,28 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('        let _ = &mut record;');
     codecLines.push('        record');
     codecLines.push('    }');
-    codecLines.push('    fn dp_write(&self, w: &mut dyn DpWriter) -> DpResult<()> {');
+    if (plan.proto && protobufFields.length && plan.fields.every(f => protobufScalarTag(f))) {
+      codecLines.push('    fn dp_read_ordered_xpb(&mut self, data: &[u8]) -> DpResult<bool> {',
+        '        let mut input = DpInputBuffer::new(data);', indent(protobufReads, 8),
+        '        if !input.at_end() { return Ok(false); }', indent(protobufAssign, 8), '        Ok(true)', '    }');
+    }
+    if (plan.proto && protobufFields.length && plan.fields.every(f => protobufScalarTag(f) ||
+        (f.id > 0 && f.id <= 0x1fffffff && (f.node.kind === 'record' || (f.node.kind === 'list' && f.node.element.kind === 'record'))))) {
+      codecLines.push('    fn dp_write_xpb(&self, out: &mut DpOutput, depth: usize) -> DpResult<()> {',
+        '        dp_direct_depth(depth)?;',
+        ...(plan.fields.every(f => protobufScalarTag(f)) ? [`        out.reserve(${Math.min(256, scalarCapacity)});`] : []),
+        indent(protobufFields, 8), '        Ok(())', '    }');
+    }
+    codecLines.push('    dp_record_writer!(self, w, {');
     codecLines.push(`        w.struct_begin(${path}::DP_FIELDS)?;`);
     if (omittable.length > 0) {
       codecLines.push(`        let base: Option<&${path}> = if w.omits_defaults() { Some(${path}::dp_base()) } else { None };`);
     }
     codecLines.push(indent(writeBody, 8));
     codecLines.push('        w.struct_end()');
-    codecLines.push('    }');
+    codecLines.push('    });');
     codecLines.push('    fn dp_read(&mut self, r: &mut dyn DpReader) -> DpResult<()> { self.dp_read_part(r, false) }');
-    codecLines.push('    fn dp_read_part(&mut self, r: &mut dyn DpReader, merging: bool) -> DpResult<()> {');
+    codecLines.push('    dp_record_reader!(self, r, merging, {');
     codecLines.push(`        r.struct_begin(${path}::DP_FIELDS)?;`);
     codecLines.push(indent(seenDecls, 8));
     codecLines.push(indent(orderedReads, 8));
@@ -883,7 +942,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('        if merging { return Ok(()); }');
     codecLines.push(indent(checks, 8));
     codecLines.push('        Ok(())');
-    codecLines.push('    }');
+    codecLines.push('    });');
     if (fixedWrite) codecLines.push('    #[inline]');
     codecLines.push('    fn dp_direct_write(&self, o: &mut Vec<u8>, depth: usize) -> DpResult<()> {');
     codecLines.push('        dp_direct_depth(depth)?;');

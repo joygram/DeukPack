@@ -1,4 +1,4 @@
-import type { SerField, SerWire } from './SerializerPlan';
+import type { SerField, SerRecord, SerWire } from './SerializerPlan';
 
 // Thrift Binary and Compact use different type numbers for the same IDL field.
 const thriftTypes: Record<SerWire, readonly [number, number]> = {
@@ -27,7 +27,34 @@ export function protobufShortTag(field: SerField): number {
   return field.id < 16 ? protobufScalarTag(field) : 0;
 }
 
+export function thriftBinaryType(wire: SerWire): number {
+  return thriftTypes[wire][0];
+}
+
 export function headerArguments(field: SerField): string {
   const [binary, compact] = thriftTypes[field.node.wire];
   return `${binary}, ${compact}, ${protobufShortTag(field)}`;
+}
+
+export function directProtobufRecords(plans: readonly SerRecord[]): Set<string> {
+  // Keep recursive record graphs eligible while excluding any graph that
+  // needs collection or map framing outside the direct writer's operations.
+  const directRecords = new Set(plans.filter(p => p.proto && p.fields.length > 0).map(p => p.name));
+  let removed: boolean;
+  do {
+    removed = false;
+    for (const p of plans) {
+      if (!directRecords.has(p.name)) continue;
+      const supported = p.fields.every(f => {
+        if (protobufScalarTag(f)) return true;
+        const child = f.node.kind === 'list' ? f.node.element : f.node;
+        if (f.id <= 0 || f.id > 0x1fffffff || child.kind !== 'record') return false;
+        const type = child.typeName.replace(/::/g, '.');
+        const local = p.name.slice(0, p.name.lastIndexOf('.') + 1) + type;
+        return directRecords.has(type) || directRecords.has(local);
+      });
+      if (!supported) { directRecords.delete(p.name); removed = true; }
+    }
+  } while (removed);
+  return directRecords;
 }

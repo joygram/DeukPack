@@ -133,9 +133,18 @@ public static partial class {{recordName}}Codec
         return record;
     }
 
+{{#if protobufWholeWrite}}
+    internal static void WriteProtobuf({{recordName}} record, DpOutput o, int depth)
+    {
+        if (record is null) throw new {{../errorType}}("record {{canonicalName}} is null");
+        Dp.CheckDepth(depth);
+{{{protobufWholeWrite}}}
+    }
+
+{{/if}}
     public static byte[] Pack({{recordName}} record, string format)
     {
-        if (format != DpFormat.DpPack)
+        if (format != DpFormat.DpPack{{#if protobufWholeWrite}} && format != DpFormat.Xpb{{/if}})
         {
             return DpRecordIo.Pack(Instance, record, format);
         }
@@ -143,6 +152,13 @@ public static partial class {{recordName}}Codec
         var o = DpOutput.Rent();
         try
         {
+{{#if protobufWholeWrite}}
+            if (format == DpFormat.Xpb)
+            {
+                WriteProtobuf(record, o, 1);
+                return o.ToBytes();
+            }
+{{/if}}
             DpDirect.Envelope(o);
             DpWrite(record, o, 1);
             return o.ToBytes();
@@ -153,8 +169,27 @@ public static partial class {{recordName}}Codec
         }
     }
 
+{{#if protobufWholeRead}}
+    internal static {{recordName}}? ReadProtobuf(DpXpbArrayInput input, int depth)
+    {
+        Dp.CheckDepth(depth);
+        var record = new {{recordName}}();
+{{{protobufWholeRead}}}
+        return input.AtEnd() ? record : null;
+    }
+
+    private static {{recordName}} UnpackProtobuf(byte[] data)
+    {
+        var input = new DpXpbArrayInput(data);
+        return ReadProtobuf(input, 1) ?? DpRecordIo.Unpack(Instance, data, DpFormat.Xpb, "{{canonicalName}}");
+    }
+
+{{/if}}
     public static {{recordName}} Unpack(byte[] data, string format)
     {
+{{#if protobufWholeRead}}
+        if (format == DpFormat.Xpb) return UnpackProtobuf(data);
+{{/if}}
         if (format != DpFormat.DpPack)
         {
             return DpRecordIo.Unpack(Instance, data, format, "{{canonicalName}}");
