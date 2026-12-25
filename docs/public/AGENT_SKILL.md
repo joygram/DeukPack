@@ -6,6 +6,15 @@
 - Teaches the agent to write the IDL, run `deukpack gen` and call the generated codecs
 - Source: [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
 
+## Ask an agent to update a C# query
+
+> Use the deukpack skill to add zone names to the monster query. Keep monsters with no zone. Reuse our connection pool and verify the results on a test database.
+
+1. Add a LEFT JOIN and a column alias to the SQL property. Rebuild to regenerate C# files.
+2. Check a named zone, a database NULL and an empty result separately. An inferred column missing at runtime should yield `SchemaMismatch(2007)` even with zero rows.
+3. Connect the existing pool through `IDpSqlPool`. Keep async execution and cancellation in an [external adapter](../../examples/csharp/DpAsyncAdapter.cs).
+4. Follow the [DpSql guide](DPSQL.md). Report the database and test results, including the error code, stage and trace ID for any failure.
+
 ## Verify a 64-bit ID from Python to Node.js
 
 - Input → player.deuk, outputs → dedicated py/ and js/ folders

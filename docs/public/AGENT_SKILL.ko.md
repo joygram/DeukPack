@@ -6,6 +6,15 @@
 - IDL 작성 → `deukpack gen` 실행 → 생성 코덱 호출
 - 원본 = [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
 
+## C# SQL 변경 요청 예시
+
+> deukpack 스킬로 몬스터 조회에 지역명 추가해 줘. 지역 없는 몬스터도 남겨야 해. 기존 연결 풀 그대로 쓰고 테스트 DB에서 결과 확인해 줘.
+
+1. SQL 프로퍼티에 LEFT JOIN과 열 별칭 추가 후 빌드. 생성된 C# 파일 직접 수정 금지.
+2. 지역명 있는 행, DB NULL인 행, 검색 결과 0행 각각 확인. 추론한 열 누락 시 0행에서도 `SchemaMismatch(2007)` 확인.
+3. 기존 풀은 `IDpSqlPool`로 연결. 비동기 실행과 취소는 [외부 어댑터 예제](../../examples/csharp/DpAsyncAdapter.cs) 참고.
+4. [DpSql 가이드](DPSQL.ko.md)에 따라 테스트 DB 종류와 실행 결과 기록. 실패 시 오류 코드·단계·추적 ID 첨부.
+
 ## Python → Node.js 64비트 ID 검증
 
 - 입력 → player.deuk, 출력 → py/ 및 js/ 전용 폴더

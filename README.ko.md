@@ -7,6 +7,20 @@
 <p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI · 공유 DTO · 바이너리 직렬화 · C# SQL 매핑</b><br>
 Codex · Claude Code · Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
 
+공유 타입 한 곳만 수정하면 7개 언어용 DTO와 바이너리 코덱 생성. C# 프로젝트에선 SQL 변경 후 빌드하면 바뀐 필드 참조까지 컴파일러가 짚어 준다.
+
+[빠른 시작](#빠른-시작) · [C# SQL 예제](#c-sql-조회) · [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
+
+## DpSql 3.4.0 · 조회 결과가 비어 있는 이유
+
+| 상황 | C#에서 확인할 결과 |
+|---|---|
+| 조건에 맞는 몬스터 없음 | `many` 조회 성공, 0행 |
+| 몬스터는 있지만 LEFT JOIN 결과가 NULL | `row.ZoneNameColumn.State`가 `DbNull` |
+| 빌드 때 추론한 `zone_name` 열이 실행 시 누락 | 0행이어도 `SchemaMismatch(2007)` |
+
+**3.3.x에서 업데이트할 때** C# 코드 재생성 필수. SQL NULL 전달 시 `DBNull.Value` 사용. [변경 사항과 외부 풀 연결](docs/public/DPSQL.ko.md)
+
 ## 왜 득팩인가?
 
 > 플레이어 ID, 64비트로 바꿔 줘. Python에서 보낸 값과 Node.js에서 받은 값이 정확히 같아야 해.

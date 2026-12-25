@@ -7,6 +7,20 @@
 <p align="center"><b>Code generation CLI for AI coding agents · Shared DTOs · Binary serialization · C# SQL mapping</b><br>
 Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
 
+Define shared fields once and generate DTOs and binary codecs for seven languages. In C# projects, rebuild after editing SQL and the compiler points to references that need updating.
+
+[Quick start](#quick-start) · [C# SQL example](#sql-query-results-in-c) · [Agent guide](docs/public/AGENT_SKILL.md)
+
+## DpSql 3.4.0 · Why did the query return nothing?
+
+| Scenario | What the C# caller sees |
+|---|---|
+| No monsters match the filter | A successful `many` query with zero rows |
+| A monster exists but the LEFT JOIN returns NULL | `row.ZoneNameColumn.State` is `DbNull` |
+| The result omits the `zone_name` column inferred at build time | `SchemaMismatch(2007)` even with zero rows |
+
+**Upgrading from 3.3.x?** Regenerate C# output and pass `DBNull.Value` for SQL NULL. [Migration and custom pools](docs/public/DPSQL.md)
+
 ## Why use DeukPack?
 
 > “Switch player IDs to 64 bits. Make sure Node.js receives the exact ID the Python server sent.”
