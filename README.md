@@ -7,19 +7,11 @@
 <p align="center"><b>Code generation CLI for AI coding agents · Shared DTOs · Binary serialization · C# SQL mapping</b><br>
 Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
 
-Define shared fields once and generate DTOs and binary codecs for seven languages. In C# projects, rebuild after editing SQL and the compiler points to references that need updating.
+## DpSql · Write the SELECT once. Get a typed C# query.
 
-[Quick start](#quick-start) · [C# SQL example](#sql-query-results-in-c) · [Agent guide](docs/public/AGENT_SKILL.md)
+Skip the hand-written DTO and column mapping for each JOIN. DpSql generates **C# result types and query methods** from SQL and your database schema at build time. Rename a column alias and the compiler flags every reference to the old property.
 
-## DpSql 3.4.0 · Why did the query return nothing?
-
-| Scenario | What the C# caller sees |
-|---|---|
-| No monsters match the filter | A successful `many` query with zero rows |
-| A monster exists but the LEFT JOIN returns NULL | `row.ZoneNameColumn.State` is `DbNull` |
-| The result omits the `zone_name` column inferred at build time | `SchemaMismatch(2007)` even with zero rows |
-
-**Upgrading from 3.3.x?** Regenerate C# output and pass `DBNull.Value` for SQL NULL. [Migration and custom pools](docs/public/DPSQL.md)
+[Quick start](#quick-start) · [DpSql example](#sql-query-results-in-c) · [Agent guide](docs/public/AGENT_SKILL.md)
 
 ## Why use DeukPack?
 

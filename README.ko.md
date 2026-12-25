@@ -7,19 +7,11 @@
 <p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI · 공유 DTO · 바이너리 직렬화 · C# SQL 매핑</b><br>
 Codex · Claude Code · Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
 
-공유 타입 한 곳만 수정하면 7개 언어용 DTO와 바이너리 코덱 생성. C# 프로젝트에선 SQL 변경 후 빌드하면 바뀐 필드 참조까지 컴파일러가 짚어 준다.
+## DpSql · SELECT 한 번 쓰면 C# 조회 코드까지
 
-[빠른 시작](#빠른-시작) · [C# SQL 예제](#c-sql-조회) · [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
+JOIN 쿼리마다 DTO와 매핑 코드 직접 짤 필요 없다. DpSql이 SQL과 DB 스키마에서 **C# 결과 타입과 조회 메서드**까지 생성한다. 컬럼 별칭 바꾸면 컴파일러가 수정할 곳까지 짚어 준다.
 
-## DpSql 3.4.0 · 조회 결과가 비어 있는 이유
-
-| 상황 | C#에서 확인할 결과 |
-|---|---|
-| 조건에 맞는 몬스터 없음 | `many` 조회 성공, 0행 |
-| 몬스터는 있지만 LEFT JOIN 결과가 NULL | `row.ZoneNameColumn.State`가 `DbNull` |
-| 빌드 때 추론한 `zone_name` 열이 실행 시 누락 | 0행이어도 `SchemaMismatch(2007)` |
-
-**3.3.x에서 업데이트할 때** C# 코드 재생성 필수. SQL NULL 전달 시 `DBNull.Value` 사용. [변경 사항과 외부 풀 연결](docs/public/DPSQL.ko.md)
+[빠른 시작](#빠른-시작) · [DpSql 코드 예제](#c-sql-조회) · [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
 
 ## 왜 득팩인가?
 
