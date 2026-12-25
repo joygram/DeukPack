@@ -52,6 +52,10 @@ foreach (var sql in new[] { "SELECT name FROM monster LIMIT 0", "SELECT 1 AS cid
     Reject(() => DpSql.ReadAll<Monster>(reader));
 }
 var mapped = DpSql.Map<Monster>(new Dictionary<string, object?> { ["CID"] = 1L, ["grade"] = 1, ["level"] = DBNull.Value });
+Check(mapped.LevelColumn.IsNull());
+Check(mapped.HpColumn.State == DpSqlValueState.Unset);
+Check(mapped.CidColumn.State == DpSqlValueState.Value);
+Reject(() => mapped.CidColumn.SetNull());
 Check(mapped.Cid == 1 && mapped.Level == 7 && mapped.Grade == Grade.Silver);
 Check(DpSql.Map<Monster>(new Dictionary<object, object?> { ["cid"] = 2 }).Cid == 2);
 Reject(() => DpSql.Map<Monster>(new Dictionary<string, object?>()));
@@ -75,6 +79,8 @@ Check(DpSql.ReadOne<Monster>(new EngineSource(), "SELECT ? AS cid", 8)?.Cid == 8
 
 var invalidRow = DpSql.TryReadAll<Monster>(db, "SELECT NULL AS cid");
 Check(invalidRow.Code == DpSqlCode.Map && invalidRow.Error?.Cause is DataException);
+var collision = DpSql.Map<Collision>(new Dictionary<string, object?> { ["name"] = DBNull.Value, ["name_column"] = "value" });
+Check(collision.NameColumn_.IsNull() && collision.NameColumn == "value");
 Console.WriteLine("SQL mapper OK");
 
 sealed class EngineSource : IDpSqlSource

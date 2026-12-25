@@ -11,10 +11,10 @@ internal sealed class DpQueryAttribute : Attribute
     public DpQueryAttribute(string mode = "many", string? target = null) { }
 }
 
-internal static class DpQueryText
+public static class DpQueryText
 {
 {{#each methods}}
-    internal const string {{name}} = {{{sql}}};
+    public static readonly string {{name}} = {{{sql}}};
 {{/each}}
 }
 

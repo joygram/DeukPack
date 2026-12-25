@@ -89,6 +89,8 @@ export interface GenerateOptions {
   readonly pythonNativeObjects?: boolean;
   // Typed rows of the schema's entities. Absent: no database code, whether or not the schema declares an entity.
   readonly database?: Database;
+  // Inferred query projections have a fixed column set even when values are nullable.
+  readonly strictSqlProjection?: boolean;
   // The native library the generated driver loads. Absent: DEFAULT_SQLITE_LIBRARY.
   readonly sqliteLibrary?: string;
 }
@@ -311,7 +313,7 @@ const BACKENDS: Readonly<Record<GeneratorLanguage, LanguageBackends>> = {
     serializer: (root, renderer, options) => new CppSerializerBackend(root, renderer, cppAllocatorOf(options)),
   },
   csharp: {
-    objects: (root, renderer) => new CsharpIdlBackend(createCsharpManifest(root), renderer),
+    objects: (root, renderer, options) => new CsharpIdlBackend(createCsharpManifest(root), renderer, options.database === 'sql'),
     serializer: (root, renderer) => new CsharpSerializerBackend(root, renderer),
   },
   go: { objects: () => goObjects, serializer: (root) => goSerializer(root) },
@@ -364,7 +366,7 @@ export function generate(
     }
     if (options.database === 'sql') {
       if (options.sqliteLibrary !== undefined) throw new GeneratorError('sqliteLibrary requires --database sqlite');
-      files.push(...generateCsharpSql(schema, options.templateRoot, renderer));
+      files.push(...generateCsharpSql(schema, options.templateRoot, renderer, options.strictSqlProjection));
     } else {
       files.push(...generateCsharpSqlite(schema, options.templateRoot, renderer, options.sqliteLibrary));
     }

@@ -15,7 +15,60 @@ public interface IDpSqlSource
 public enum DpSqlCode
 {
     Ok = 0, Rent = 1001, Connection = 1002, Bind = 2001, Execute = 2002,
-    Read = 2003, Map = 2004, Timeout = 2005, Cancelled = 2006, Release = 3001
+    Read = 2003, Map = 2004, Timeout = 2005, Cancelled = 2006, SchemaMismatch = 2007, Release = 3001
+}
+
+public enum DpSqlValueState : byte { Unset, Null, DbNull, Value }
+
+public struct DpSqlColumn<T>
+{
+    private readonly T initial;
+    private readonly bool required;
+    private T value;
+    public DpSqlValueState State { get; private set; }
+
+    internal DpSqlColumn(T initial, bool required)
+    {
+        this.initial = value = initial;
+        this.required = required;
+        State = DpSqlValueState.Unset;
+    }
+
+    public T Value
+    {
+        get => value;
+        set
+        {
+            if (value is null) { MarkNull(false); return; }
+            this.value = value;
+            State = DpSqlValueState.Value;
+        }
+    }
+
+    public bool IsNull() => State == DpSqlValueState.DbNull;
+    public void SetNull() => MarkNull(true);
+    internal void MarkNull(bool database)
+    {
+        if (required) throw new DataException("NULL in required column");
+        value = initial;
+        State = database ? DpSqlValueState.DbNull : DpSqlValueState.Null;
+    }
+    public void Unset()
+    {
+        value = initial;
+        State = DpSqlValueState.Unset;
+    }
+    public object ToParameter() => State switch
+    {
+        DpSqlValueState.DbNull => DBNull.Value,
+        DpSqlValueState.Value => value!,
+        _ => throw new InvalidOperationException("Assign a value or call SetNull before binding")
+    };
+}
+
+public sealed class DpSqlSchemaException : DataException
+{
+    public DpSqlSchemaException(string message) : base(message) { }
 }
 
 public sealed class DpSqlError
@@ -35,7 +88,7 @@ public sealed class DpSqlError
         Stage = stage;
         Query = query;
         Cause = cause;
-        Code = stage;
+        Code = cause is DpSqlSchemaException ? DpSqlCode.SchemaMismatch : stage;
         for (Exception? current = cause; current != null; current = current.InnerException)
         {
             if (current is TimeoutException) { Code = DpSqlCode.Timeout; break; }
@@ -99,15 +152,17 @@ public static class DpSql
         public readonly string Name;
         public readonly bool Required;
         private readonly Action<T, object> set;
+        private readonly Action<T, bool> markNull;
 
-        public Field(string name, bool required, Action<T, object> setter)
-            => (Name, Required, set) = (name, required, setter);
+        public Field(string name, bool required, Action<T, object> setter, Action<T, bool> markNull)
+            => (Name, Required, set, this.markNull) = (name, required, setter, markNull);
 
         public void Assign(T row, object? value)
         {
             if (value is null || value is DBNull)
             {
                 if (Required) throw new DataException($"NULL in required column '{Name}'");
+                markNull(row, value is DBNull);
                 return;
             }
             try { set(row, value); }
@@ -133,7 +188,8 @@ public static class DpSql
             return (Field<T>[])(object)new Field<{{{full}}}>[]
             {
 {{#each fields}}
-                new({{{name}}}, {{#if required}}true{{else}}false{{/if}}, static (row, v) => {{{assignment}}}),
+                new({{{name}}}, {{#if required}}true{{else}}false{{/if}}, static (row, v) => {{{assignment}}},
+                    static (row, database) => row.{{columnMember}}.MarkNull(database)),
 {{/each}}
             };
 {{/each}}
@@ -156,14 +212,19 @@ public static class DpSql
     private static void Check<T>(HashSet<Field<T>> seen)
     {
         foreach (var field in Schema<T>.All)
-            if (field.Required && !seen.Contains(field))
-                throw new DataException($"Missing required column '{field.Name}'");
+            if ({{#unless strictProjection}}field.Required && {{/unless}}!seen.Contains(field))
+                throw new DpSqlSchemaException($"Missing required column '{field.Name}'");
     }
 
     private static Field<T>? Match<T>(HashSet<Field<T>> seen, string name)
     {
-        if (!Schema<T>.ByName.TryGetValue(name, out var field)) return null;
-        if (!seen.Add(field)) throw new DataException($"Duplicate result column '{name}', use AS");
+        if (!Schema<T>.ByName.TryGetValue(name, out var field))
+{{#if strictProjection}}
+            throw new DpSqlSchemaException($"Unexpected result column '{name}'");
+{{else}}
+            return null;
+{{/if}}
+        if (!seen.Add(field)) throw new DpSqlSchemaException($"Duplicate result column '{name}', use AS");
         return field;
     }
 
@@ -213,7 +274,8 @@ public static class DpSql
                 {
                     var parameter = command.CreateParameter();
                     parameter.ParameterName = pair.Key;
-                    parameter.Value = pair.Value ?? DBNull.Value;
+                    parameter.Value = pair.Value ?? throw new ArgumentException(
+                        $"Parameter '{pair.Key}' is unset. Use DBNull.Value for SQL NULL.");
                     command.Parameters.Add(parameter);
                 }
             state.Stage = DpSqlCode.Execute;
@@ -359,6 +421,21 @@ public static class DpSql
 
     private static IEnumerable<T> ReadRows<T>(IDataReader reader, Execution? state) where T : class
     {
+        var map = BindRow<T>(reader, state);
+        while (true)
+        {
+            if (state != null) state.Stage = DpSqlCode.Read;
+            if (!reader.Read()) yield break;
+            if (state != null) state.Stage = DpSqlCode.Map;
+            yield return map();
+        }
+    }
+
+    // Validate once per result set. The caller advances the reader and owns its lifetime.
+    public static Func<T> BindRow<T>(IDataRecord reader) where T : class => BindRow<T>(reader, null);
+
+    private static Func<T> BindRow<T>(IDataRecord reader, Execution? state) where T : class
+    {
         if (state != null) state.Stage = DpSqlCode.Map;
         var seen = new HashSet<Field<T>>();
         var plan = new List<(int Index, Field<T> Field)>();
@@ -368,11 +445,8 @@ public static class DpSql
             if (field != null) plan.Add((i, field));
         }
         Check(seen);
-        while (true)
+        return () =>
         {
-            if (state != null) state.Stage = DpSqlCode.Read;
-            if (!reader.Read()) yield break;
-            if (state != null) state.Stage = DpSqlCode.Map;
             var row = Schema<T>.Create();
             foreach (var item in plan)
             {
@@ -381,8 +455,8 @@ public static class DpSql
                 if (state != null) state.Stage = DpSqlCode.Map;
                 item.Field.Assign(row, value);
             }
-            yield return row;
-        }
+            return row;
+        };
     }
 
     public static List<T> ReadAll<T>(IDataReader reader) where T : class => new(Read<T>(reader));

@@ -9,6 +9,7 @@ import {
   projectCsharpEnum,
   projectCsharpObservation,
   projectCsharpRecord,
+  projectCsharpSqlRecord,
 } from './CsharpProjector';
 
 export function createCsharpManifest(templateRoot: string): IdlManifest {
@@ -48,6 +49,7 @@ export class CsharpIdlBackend implements IdlBackend {
   constructor(
     private readonly manifest: IdlManifest,
     private readonly renderer: StrictTemplateRenderer,
+    private readonly sqlColumns = false,
   ) {}
 
   generate(request: IdlGenerationRequest): readonly GeneratedFile[] {
@@ -82,8 +84,10 @@ export class CsharpIdlBackend implements IdlBackend {
       add(source.sourceModule, this.renderer.render(this.manifest, enumEntry, { ...context, sharedNamespace }));
     }
     for (const record of request.schema.records) {
-      const context = projectCsharpRecord(record);
-      add(record.sourceModule, this.renderer.render(this.manifest, recordEntry, { ...context, sharedNamespace }));
+      const context = this.sqlColumns ? projectCsharpSqlRecord(record) : projectCsharpRecord(record);
+      add(record.sourceModule, this.renderer.render(this.manifest, recordEntry, {
+        ...context, sharedNamespace, sqlColumns: this.sqlColumns,
+      }));
     }
     for (const [module, parts] of modules) {
       files.push({ artifact: 'deukpack-record', path: `${module}.cs`, content: joinCsharpFiles(parts) });

@@ -1,60 +1,54 @@
-<p align="center"><img src="docs/public/assets/deuki.png" alt="득팩 마스코트 득이" width="160"></p>
+<p align="center"><img src="docs/public/assets/deukpack-icon.png" alt="득팩 마스코트 득이" width="160"></p>
 
 <p align="center"><a href="README.md">English</a> | <b>한국어</b></p>
 
 <h1 align="center">DeukPack</h1>
 
-<p align="center"><b>데이터의 모양은 한 번만 정한다. 맞추는 일은 사람도 AI도 아닌, 생성기가 한다.</b></p>
+<p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI · 공유 DTO · 바이너리 직렬화 · C# SQL 매핑</b><br>
+Codex · Claude Code · Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
 
-<p align="center">스키마 하나 → TypeScript, JavaScript, Python, C#, C++, Rust, Go 타입과 직렬화 코드.<br>
-언어가 몇 개든, 코드를 누가 쓰든, 바이트는 하나.</p>
+## 왜 득팩인가?
 
-<p align="center">protobuf 호환보다 <b>최대 21배</b> 빠름 | JSON 보다 <b>최대 37배</b> 빠름 | 7언어 × 6포맷 교차 검증 | 런타임 의존 0</p>
+> 플레이어 ID, 64비트로 바꿔 줘. Python에서 보낸 값과 Node.js에서 받은 값이 정확히 같아야 해.
 
+**오류 없이 실행됐는데 ID 끝자리가 달라졌다.**
 
-**[DpSql 3.3.1](docs/public/DPSQL.ko.md) · SQL 한 번으로 C# 결과 타입과 조회 메서드까지 생성**
+```text
+Python에서 보낸 ID                         9007199254740993
+Node.js  JSON.parse("9007199254740993")    9007199254740992
+Node.js  dppack → bigint                   9007199254740993n
+```
+
+JavaScript `Number`의 안전한 정수 범위 초과. 득팩 스키마에 `int64 id` 한 줄 추가하면 Python `int`와 JavaScript `bigint` 간 변환 코드 자동 생성. [전송 전후 값 비교](docs/public/AGENT_SKILL.ko.md)
+
+## AI 에이전트용 도구 선택 기준
+
+| 맡긴 작업 | 입력과 도구 | 완료 기준 |
+|---|---|---|
+| 여러 언어의 DTO 동기화 | TypeScript 타입·JSON Schema·Pydantic → `deukpack schema` | 필드 번호·타입·선택 여부 검토 |
+| 서버와 클라이언트 간 바이너리 통신 | 공유 IDL → `deukpack gen` | 송신 측 인코딩 → 수신 측 디코딩 → 원본 대조 |
+| C# JOIN 결과 매핑 | SQL 프로퍼티와 DB 스키마 → [DpSql](docs/public/DPSQL.ko.md) | 빌드 후 실제 DB에서 NULL·별칭·바인딩 확인 |
+
+**SQL 별칭 하나 바꾸면 C#에서 어디까지 고쳐야 할까?**
+
+```diff
+- SELECT m.name, z.name AS zone_name
++ SELECT m.name, z.name AS region_name
+```
+
+빌드 시 DpSql이 `MonstersRow` 재생성. 기존 `row.ZoneName` 참조 지점에서 `CS1061` 발생 → `row.RegionName`으로 수정 후 조회 성공. [실행 예제](#c-sql-조회)
+
+### 에이전트에게 그대로 맡겨 보기
+
+```bash
+npm i -D deukpack
+```
+
+> deukpack 스킬로 player.deuk에 Player 정의해 줘. id는 필수 int64. Python·JavaScript 코드 생성 후 Python에서 id=9007199254740993으로 dppack 파일 만들어 줘. Node.js에서 읽어도 같은 값인지 확인해 줘.
+
+[빠른 시작](#빠른-시작) · [에이전트 실행 절차](docs/public/AGENT_SKILL.ko.md) · [7개 언어 지원 표](#지원-표) · [직렬화 성능](#성능)
 
 [![DeukPack 스킬의 타입과 코덱 생성, 스키마 입력, 포맷 호환성과 dppack 성능](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
-
-## DpSql로 달라지는 C# 데이터베이스 개발
-
-- **JOIN 결과도 바로 C# 타입으로** · `SELECT … AS zone_name` → `row.ZoneName`. 결과 클래스와 열별 매핑 코드 자동 생성
-- **배포 전에 쿼리 변경 확인** · 중복 열은 빌드에서 진단. 별칭 변경 후 이전 프로퍼티를 읽는 호출부는 컴파일에서 검출
-- **기존 풀과 드라이버 유지** · SQLite·PostgreSQL·MySQL·SQL Server 중 대상 DB 선택. 외부 풀은 생성된 `IDpSqlPool`에 연결
-- **장애 원인을 한 번에 추적** · 대여 실패와 실행 중 단절을 구분하고 호출부와 연결 폐기 기록을 같은 `TraceId`로 연결
-
-### DpSql 언어별 지원 현황 · 3.3.1
-
-| 대상 | 결과 모델¹ | SQL → 조회 API | 외부 풀·오류 추적 | 지연 시간 | 장애 복구 |
-|---|:---:|:---:|:---:|---|---|
-| C# | ✅ | ✅ | ✅ | 4종 DB 실측 | ✅ 검증 |
-| Node.js (TS·JS) | ✅ | — | — | 미측정 | 미검증 |
-| Python | ✅ | — | — | 미측정 | 미검증 |
-| Go | ✅ | — | — | 미측정 | 미검증 |
-
-¹ 같은 조회에서 추론한 IDL로 모델 생성 확인. **DpSql 실행 플러그인은 C# 우선 지원**. — = 현재 미지원.
-
-### C# 조회 지연과 장애 복구
-
-| DB | p50 / p95 (µs) | 연결 장애 재현 | 폐기 후 다음 조회 |
-|---|---:|---|:---:|
-| SQLite | 11.5 / 14.7 | 닫힌 연결 대여 | ✅ |
-| PostgreSQL | 467.8 / 709.6 | 유휴 만료·실행 중 단절 | ✅ |
-| MySQL | 354.4 / 553.9 | 유휴 만료·실행 중 단절 | ✅ |
-| SQL Server | 994.9 / 1302.3 | 유휴·실행 중 강제 종료 | ✅ |
-
-로컬 200회 표본. SQLite는 열린 연결의 COUNT, 서버는 풀 대여·응답 검사·세션 ID 조회·반환 포함. [측정 조건과 언어별 확장 검토](docs/public/DPSQL.ko.md)
-
-## AI 시대에 왜 득팩인가
-
-- AI 가 쓰는 코드가 늘수록, 언어와 서비스 사이 경계의 어긋남도 같이 늘어남
-- 에이전트는 필드 이름과 타입을 기억으로 추측함 → `id` 대신 `Id`, `1` 대신 `"1"`
-- 이 어긋남은 컴파일을 통과함. 배포 뒤 다른 언어 쪽에서 터짐
-- **득팩 = 에이전트에게 추측 대신 계약.** 스키마 파일이 정답지
-- 에이전트 할 일 = 스키마 수정, `deukpack gen`, 생성된 타입으로 로직 작성. 끝
-- 직렬화와 바이트 호환은 AI 가 새로 짜지 않음 → 생성기가 매번 똑같이 만듦
-- 틀린 필드 = 컴파일 에러. 런타임 사고가 빌드 단계로 당겨짐
-- `npm i deukpack` → 득팩 스킬 자동 등록. Claude Code, Codex, Gemini CLI 가 쓰는 법을 바로 앎
 
 ## 연구와 트렌드가 가리키는 방향
 
@@ -72,8 +66,8 @@
 [r4]: https://arxiv.org/abs/2501.10868
 
 - 주요 LLM API = JSON Schema 기반 structured output 지원 → 스키마가 AI 출력의 계약이 됨
-- Agent Skills = 에이전트에게 사용법을 붙이는 표준 → 득팩 스킬 기본 탑재. 에이전트는 CLI 만 실행
-- 흐름 = "프롬프트를 더 잘 쓰기" 에서 "에이전트에게 계약을 주기" 로
+- Agent Skills 표준 지원 → 득팩 스킬에 IDL 작성법과 CLI 사용 예제 포함
+- 에이전트 간 공유 기준 → 저장소의 스키마와 생성 설정
 
 ## 만들고 나서 터지는 기술 부채, 미리 막는다
 
@@ -84,20 +78,7 @@
 | 정합성: 손으로 맞춘 DTO 가 서서히 어긋남 | 스키마 수정 + 재생성이 유일한 경로 |
 | 의존성: 언어별 직렬화 라이브러리 버전 지옥 | 런타임이 생성물 안에. 맞출 버전 없음 |
 | AI 코드: 에이전트가 짠 직렬화가 쌓임 | 직렬화는 생성기 몫. AI 코드엔 로직만 |
-| 도구 종속: 도구를 빼면 다 깨짐 | 생성물 = 평범한 소스. 득팩을 빼도 빌드 |
-
-## 같은 데이터가 네 벌로 산다
-
-- 서버는 C++, 클라이언트는 C#, 툴은 Python, 웹은 TS → 같은 `Hero` 가 네 벌
-- 필드 하나 추가 = 네 군데 수정. 한 군데 빠지면 배포 뒤 런타임에서 터짐
-- 직렬화 라이브러리도 언어마다 따로 → 정수 폭, 빈 값, 누락 필드 처리가 조금씩 다름
-
-## 득팩의 철학
-
-- **정본은 스키마 한 곳.** 언어별 코드는 그 그림자
-- **사람과 AI는 로직을 쓴다.** 타입과 바이트는 생성기가 쓴다
-- **같은 스키마 → 같은 코드, 같은 바이트.** 몇 번을 돌려도
-- **생성물은 평범한 소스.** 득팩을 지워도 프로젝트는 그대로 빌드됨
+| 빌드 도구 종속 | 생성물은 일반 소스 코드. 득팩 없이도 빌드 가능 |
 
 ## 레거시에도, AI 네이티브에도
 
@@ -109,7 +90,7 @@
 | 기존 코드 | `--no-serializer` 로 객체만 교체 가능 | 생성 타입이 곧 계약 |
 | 얻는 것 | 재작성 없이 새 언어, 더 빠른 포맷 | 추측 없는 타입, 재현되는 생성 |
 
-- Python 은 지금 쓰는 pydantic 모델을 그대로 직렬화 (`python.models`)
+- Python → 기존 Pydantic 모델 그대로 직렬화 (`python.models`)
 - 생성 코드에 런타임 포함 → 앱에 추가 패키지 없음, 버전 맞출 일 없음
 - AI 네이티브도 `.deuk` 불필요: `.proto`, 또는 TS 타입, JSON Schema, pydantic 에서 `deukpack schema` 로 시작
 - `.deuk` = 추가 기능이 필요할 때만: 상속, 필수와 기본값, 작은 정수, set 등. [`.deuk` 추가 기능](docs/public/DEUK_EXTRAS.ko.md)
@@ -125,10 +106,10 @@
 ## 호환성: 말이 아니라 대조로
 
 - 공식 구현과 양방향 대조: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`
-- 7언어 교차: 한 언어가 쓴 바이트를 다른 여섯 언어가 읽어 원래 값과 비교
+- 7개 언어 교차 검증 → 한 언어에서 인코딩, 나머지 여섯 언어에서 디코딩 후 원본 대조
 - 42방향, 스키마별 지원 포맷 전부 통과한 칸만 ✅. [지원 표](#지원-표)
 
-## 여러 언어를 이을 때 터지던 곳
+## 언어 간 호환성 문제
 
 | 늘 터지던 곳 | 득팩의 답 |
 |---|---|
@@ -205,6 +186,8 @@ back = HeroCodec.unpack(data, "dppack")       # Hero
 
 ## C# SQL 조회
 
+**[3.4.0 호환성 변경](docs/public/DPSQL.ko.md)** · C# 코드 재생성 필요. SQL NULL은 `DBNull.Value`로 명시. C# `null` 직접 전달 시 바인딩 실패.
+
 - [DpSql 빌드 플러그인 연결](docs/public/DPSQL.ko.md) → 대상 DB 스키마와 ADO.NET 드라이버 준비
 - 아래 SQL 프로퍼티 하나에서 `MonstersRow`, `DpQueries.Monsters`, `DpTryQueries.Monsters` 생성
 
@@ -232,6 +215,28 @@ static class World
 - 만료 세션도 Open으로 보일 수 있음. `Validate`에서 서버 응답 검사 → 실패 시 업무 SQL 실행 전 `Discard`
 - [외부 풀 예제·4종 DB 장애 재현·지연 시간](docs/public/DPSQL.ko.md) · npm 설치 시 deukpack 스킬 등록
 
+### DpSql 언어별 지원 현황 · 3.4.0
+
+| 대상 | 결과 모델¹ | SQL → 조회 API | 외부 풀·오류 추적 | 지연 시간 | 장애 복구 |
+|---|:---:|:---:|:---:|---|---|
+| C# | ✅ | ✅ | ✅ | 4종 DB 실측 | ✅ 검증 |
+| Node.js (TS·JS) | ✅ | — | — | 미측정 | 미검증 |
+| Python | ✅ | — | — | 미측정 | 미검증 |
+| Go | ✅ | — | — | 미측정 | 미검증 |
+
+¹ 같은 조회에서 추론한 IDL로 모델 생성 확인. **DpSql 실행 플러그인은 C# 우선 지원**. — = 현재 미지원.
+
+### C# 조회 지연과 장애 복구
+
+| DB | p50 / p95 (µs) | 연결 장애 재현 | 폐기 후 다음 조회 |
+|---|---:|---|:---:|
+| SQLite | 12.2 / 18.0 | 닫힌 연결 대여 | ✅ |
+| PostgreSQL | 742.1 / 1046.8 | 유휴 만료·실행 중 단절 | ✅ |
+| MySQL | 661.4 / 932.3 | 유휴 만료·실행 중 단절 | ✅ |
+| SQL Server | 930.0 / 1364.9 | 유휴·실행 중 강제 종료 | ✅ |
+
+3.4.0 로컬 측정 · DB별 200회. SQLite는 열린 연결의 COUNT, 서버는 풀 대여·응답 검사·세션 ID 조회·반환 포함. [측정 조건과 언어별 확장 검토](docs/public/DPSQL.ko.md)
+
 ## 업데이트
 
 ```bash
@@ -240,8 +245,8 @@ npx deukpack --version
 npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 같은 gen 인자
 ```
 
-- 업데이트마다 재생성. 생성된 런타임 = 그것을 만든 버전
-- 재생성한 폴더를 버전 변경과 함께 커밋
+- 업데이트마다 코드 재생성 → 생성기와 런타임 버전 일치
+- 버전 변경과 재생성 결과 함께 커밋
 - 릴리스와 변경 = [GitHub 릴리스](https://github.com/joygram/DeukPack/releases)
 
 ## 범위
@@ -272,7 +277,7 @@ Go에서 6개 포맷 모두 읽기·쓰기 지원. 교차 검증은 각 스키�
 
 - Go = 바이트 슬라이스. 나머지 6언어 = 바이트 / 스트림 / 파일. `xpb` 만 입력 하나에 record 하나, proto3로 표현 가능한 record 대상
 - 판정 1 = 공식 구현과 양방향 대조: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`, 스펙에서 따로 짠 dppack 디코더
-- 판정 2 = 언어 간 교차: 한 언어가 pack 한 바이트를 다른 여섯 언어가 unpack 해 원래 값과 대조 (42방향, 스키마별 지원 포맷)
+- 판정 2 = 언어 간 교차 검증. 한 언어에서 pack → 나머지 여섯 언어에서 unpack → 원본 대조 (42방향, 스키마별 지원 포맷)
 - 입력 스키마 = 픽스처 + proto / thrift 변환본 + 시드 생성 스키마
 - 확인된 플랫폼: Windows x64 (C++ = MSVC), Linux x64 (C++ = GCC). Clang, macOS 미확인
 - Rust = Windows x64, Linux x64 (linux 빌드 에이전트의 cargo 1.75) 에서 확인
@@ -280,7 +285,7 @@ Go에서 6개 포맷 모두 읽기·쓰기 지원. 교차 검증은 각 스키�
 
 ## 7언어 dppack 스트레스 테스트
 
-Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 회 예열한 뒤 10만 회씩 5배치 측정. 매회 두 필드를 검증함. 시간은 배치 단위, 처리량은 중앙 배치 기준.
+Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256) 10만 회 예열 후 배치당 10만 회씩 5회 측정. 매회 두 필드 검증. 시간은 배치 단위, 처리량은 중앙 배치 기준.
 
 | 언어 | 최소 ms | 중앙 ms | 최대 ms | 왕복/초 | 오류 / 왕복 |
 |---|---|---|---|---|---|
@@ -296,9 +301,9 @@ Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 
 
 [언어별 호환 코덱과 공식 구현의 동일 포맷 성능 비교](docs/public/BENCHMARK_COMPAT.md) · [Go 외 6개 언어의 dppack·호환 코덱·공식 구현 실측](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [dppack 100점 기준 호환 코덱 실측](docs/public/BENCHMARK_DP_SCORES.md) · [7개 언어 호환 코덱 개선 전후 처리량과 힙 할당](docs/public/BENCHMARK_SCHEMA_FIELDS.md) · [7개 언어 호환 코덱의 공식 구현·dppack 대비 최신 실측](docs/public/BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
 
-7개 언어 측정에서 xtbinary와 xtcompact는 각각 27개 언어·모델 조합 모두 인코딩과 디코딩 처리량이 비교 구현 이상이었다. xpb는 21개 조합 중 인코딩 5개, 디코딩 9개가 비교 구현보다 느렸다. Go는 직전 측정값을 사용했다.
+7개 언어 측정 결과, xtbinary와 xtcompact 각각 27개 언어·모델 조합 모두 인코딩·디코딩 처리량이 비교 구현 이상. xpb는 21개 조합 중 인코딩 5개, 디코딩 9개에서 비교 구현보다 느림. Go는 직전 측정값 사용.
 
-`npm run bench:go:compare`로 Go 코덱과 공식 구현을 비교할 수 있어요. [Go 성능표와 원시 측정값](docs/public/languages/go.md#go-benchmarks)에 3.2.0 호환 코덱 결과를 수록했습니다.
+Go 코덱과 공식 구현 비교 → `npm run bench:go:compare`. [3.2.0 호환 코덱 성능표와 원시 측정값](docs/public/languages/go.md#go-benchmarks)
 
 같은 두 int32 값으로 비교. 쌍으로 표시한 값의 순서는 pack / unpack. 지연·힙 할당은 별도 Go benchmark로 측정함. protobuf·Thrift·JSON은 비교용 외부 구현이며 이 표의 측정 대상은 3.1.1의 dppack 코덱.
 
@@ -312,7 +317,7 @@ Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 
 
 ### 공식 Go 구현과 반복 비교
 
-각 칸은 대조 구현 시간 ÷ dppack 시간의 중앙값(인코딩 / 디코딩). 1보다 크면 dppack이 빠름. 같은 필드 값을 사용해 3회 × 10배치로 측정.
+각 칸은 대조 구현 시간 ÷ dppack 시간의 중앙값(인코딩 / 디코딩). 1보다 크면 dppack이 빠름. 동일한 필드 값으로 3회 × 10배치 측정.
 
 | 대조 구현 | Point | Event | Batch (16 events) |
 |---|---|---|---|
@@ -323,7 +328,7 @@ Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 
 
 판정 24/24 통과. 모든 비교에서 3회 각각의 중앙값과 30개 배율의 하위 사분위가 1 초과. 가장 작은 하위 사분위는 Batch의 protobuf 디코딩 1.12배.
 
-8개 Go 작업자에서 중첩 Bundles 100,000회 왕복과 잘린 입력 100,000건 거부를 114.6368ms에 확인함. [측정 방법과 Go 구현 진단](docs/public/POINT_STRESS.md)
+Go 작업자 8개 · 중첩 Bundles 100,000회 왕복 및 잘린 입력 100,000건 거부 · 총 114.6368ms. [측정 방법과 Go 구현 진단](docs/public/POINT_STRESS.md)
 
 ## 성능
 
@@ -402,10 +407,10 @@ Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256)를 10만 
 
 ## AI 에이전트
 
-- `npm i deukpack` (전역, 프로젝트 모두) = 득팩 스킬을 세 에이전트에 자동 등록
+- `npm i deukpack` → 프로젝트·전역 설치 시 득팩 스킬 자동 등록
 - Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
 - 대상 = 홈에 있는 에이전트. 하나도 없으면 셋 모두
-- Agent Skills 를 읽는 에이전트(Claude Code, Codex, Gemini CLI) = IDL 쓰기, 생성, 코덱 호출법을 앎
+- 스킬 내용 → IDL 작성, 타입 생성, 언어별 코덱 호출법
 - 다시 등록 = `deukpack skill`. 설치 때 건너뜀 = `DEUKPACK_NO_SKILL=1`
 - 스킬 원본 = [skills/deukpack/SKILL.md](skills/deukpack/SKILL.md)
 - CLI 가 에이전트에게 알림 = `npm i` 로그, `deukpack --help`, 매 `deukpack gen`
@@ -452,7 +457,7 @@ record 마다 코덱 하나. `format` = `dppack` `xpb` `xtbinary` `xtcompact` `d
 - `<ns>.codec.*` 코덱, `<ns>.*` 객체. Python = `<ns>_codec.py`, `<ns>.py`
 - 같은 namespace 의 IDL 파일 여럿 = 생성물 한 벌
 - C# 이름공간 = PascalCase (`namespace Dto` → `Dto`)
-- C++ = `dp_serializer.cpp`, `<ns>.codec.cpp` 를 함께 빌드
+- C++ → `dp_serializer.cpp`, `<ns>.codec.cpp` 함께 빌드
 - Rust = 크레이트 루트에 `mod dp_serializer; mod dp_model; mod dp_codec;`
 
 ### 기존 타입, 데이터에서 스키마 만들기
@@ -492,13 +497,13 @@ deukpack gen --config <파일>       # 다른 설정 파일
 - `--lang` = `typescript` `javascript` `python` `cpp` `csharp` `rust` `go`. 여럿이면 `<out>/<언어>/`
 - Go 생성 패키지 = `deukpack`. 스키마 기본값 초기화는 `New<레코드>()`, dppack 인코딩은 `Pack(record)`, 디코딩은 `Unpack(data, &record)`. 포맷 선택은 `PackFormat(record, "xpb")`와 `UnpackFormat(data, &record, "xpb")`. 6개 포맷 모두 Go 표준 라이브러리 사용.
 - 산출 = 객체 + 코덱 + 포맷 런타임. `--no-serializer` = 객체만
-- C++ 아레나 = `--cpp-allocator pmr`. 생성 객체가 `std::pmr` 컨테이너를 쓰고 넘긴 메모리 자원이 중첩 전체로 전파. 기본값은 표준 컨테이너 그대로. 아레나는 스레드나 메시지마다 따로 둠
+- C++ 아레나 → `--cpp-allocator pmr`. 생성 객체에 `std::pmr` 컨테이너 사용, 중첩 객체까지 동일한 메모리 자원 전달. 기본값은 표준 컨테이너. 아레나는 스레드·메시지별로 분리
 - C# 생성물 = netstandard2.1 과 설치된 .NET 런타임 양쪽으로 빌드, C# 9 문법
 - Python 객체 = pydantic v2 모델 (`pip install "pydantic>=2"`). strict, 대입 시 검증, 정수 폭 범위 검사
-- `deukpack.json` `python.models` = 사용자 pydantic 모델을 코덱이 바로 읽고 씀. 객체 모듈 생성 없음
+- `deukpack.json`의 `python.models` → 기존 Pydantic 모델 직접 읽기·쓰기. 별도 객체 모듈 생성 없음
 - `python.scalarChoice` = `bool | int | float | str` 필드 ↔ record 하나
-- `python.native: true` = pyo3 크레이트(`native/`) + `dp_native.py`. 같은 스키마 Rust 코덱이 모델을 바로 읽고 씀
-- `python.models` 없이 `python.native: true` = pyo3 크레이트만 출력 (모듈 `dp_native_obj`). record = Rust 레코드를 든 클래스: `Point(x=1)`, `p.x`, `p.pack()`, `Point.unpack(data)`. pydantic, Python 코덱 없음
+- `python.native: true` → pyo3 크레이트(`native/`) + `dp_native.py`. 같은 스키마 기반 Rust 코덱으로 모델 직접 읽기·쓰기
+- `python.models` 없이 `python.native: true` → pyo3 크레이트만 출력 (모듈 `dp_native_obj`). Rust 레코드 기반 클래스 → `Point(x=1)`, `p.x`, `p.pack()`, `Point.unpack(data)`. Pydantic·Python 코덱 없음
 - `python.native` 빌드 = Python 이 도는 머신에서 cargo
 
 ## 개발
@@ -535,8 +540,25 @@ npx tsx scripts/compile-gate/serializer-gate.ts <언어> [--idl <파일>] [--fuz
 
 ## 보류
 
-- Excel 연동 · Unity(UPM) · VS Code 확장 · DB
+- Excel 연동 · Unity(UPM) · VS Code 확장
 - 언어: Java, Elixir
+
+## 작업별 검색 키워드와 에이전트 실행 가이드
+
+| 찾는 기능 | 득팩으로 시작할 곳 | 검증할 결과 |
+|---|---|---|
+| Python → Node.js 64비트 정수 정밀도 손실 | [int64와 BigInt 실습](docs/public/AGENT_SKILL.ko.md) | `9007199254740993n` 일치 |
+| TypeScript · JSON Schema · Pydantic DTO 자동 생성 | [기존 타입에서 IDL 추출](#쓰기) | 필드 번호·선택 필드 확인 후 대상 언어 빌드 |
+| 게임 서버 패킷 바이너리 직렬화 | [7개 언어 호환 표](#지원-표) | 송신 언어와 수신 언어 간 값 대조 |
+| Protobuf · Apache Thrift 호환 코덱 | [포맷별 검증](#지원-표) | 상대 구현에서 같은 바이트 해석 |
+| C# SQL 코드 생성 · JOIN 결과 매핑 | [DpSql 예제](#c-sql-조회) | 별칭 변경 후 이전 속성 참조 검출 |
+| DB 커넥션 풀 유휴 세션 만료 | [IDpSqlPool 장애 재현](docs/public/DPSQL.ko.md) | 연결 폐기와 호출 오류의 TraceId 일치 |
+
+**Codex · Claude Code · Gemini CLI에 맡길 때**
+
+`npm i -D deukpack` 설치 후 [deukpack 스킬](skills/deukpack/SKILL.md) 지정. 설치 스크립트 생략 시 `npx deukpack skill`로 등록.
+
+> deukpack 스킬로 저장소의 스키마와 생성 설정부터 찾아줘. 기존 필드 번호는 그대로 두고 원본과 생성 파일 구분해 줘. 재생성 후 송신 쪽 데이터가 수신 쪽에서도 같은지 확인해 줘.
 
 ## 라이선스
 
@@ -545,9 +567,3 @@ Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Apache Thrift의 
 ---
 
 deuklab 이 만들고, AI 와 함께 만듦.
-
-<sub><b>검색 키워드</b>: 득팩, IDL 코드 생성기, 스키마 우선, 직렬화, 시리얼라이저, 바이너리 직렬화,
-protobuf 대안, 프로토콜 버퍼 호환, Thrift 호환, MessagePack 대안, FlatBuffers 대안, 다언어, 크로스 언어,
-TypeScript 직렬화, Python 직렬화, C# 직렬화, C++ 직렬화, Rust 직렬화, pydantic, 유니티, 게임 서버, 패킷,
-DTO 자동 생성, 타입 안전, 코드 생성, AI 에이전트, 에이전트 스킬, Claude Code, Codex, Gemini CLI, LLM,
-데이터 계약, deukpack</sub>

@@ -421,6 +421,23 @@ function outputModuleOf(namespace: readonly string[], name: string): string {
   return [...namespace.map((part) => toSnakeCase(part)), toSnakeCase(name)].join('.');
 }
 
+// A result may contain both "name" and "name_column". Keep the public value names stable.
+export function projectCsharpSqlRecord(record: CanonicalRecord) {
+  const projected = projectCsharpRecord(record);
+  const used = new Set([projected.recordName, ...projected.fields.map(field => field.memberName)]);
+  const fields = projected.fields.map(field => {
+    let columnMember = field.memberName + 'Column';
+    while (used.has(columnMember)) columnMember += '_';
+    used.add(columnMember);
+    return {
+      ...field, columnMember,
+      isRequired: field.cardinality === 'required',
+      columnType: field.declaredType + (field.isOptional && !field.hasDefault ? '?' : ''),
+    };
+  });
+  return { ...projected, fields };
+}
+
 export function projectCsharpRecord(record: CanonicalRecord): CsharpRecordContext {
   const fields = Object.freeze(record.fields.map((field) => projectField(field, record.name)));
 

@@ -39,16 +39,27 @@ foreach (var tree in trees)
         string mode = "many";
         if (tag.ArgumentList is { Arguments.Count: > 0 } list)
         {
-            if (list.Arguments.Count > 2 || model.GetConstantValue(list.Arguments[0].Expression).Value is not string m)
-                throw new Exception($"{location}: expected DpQuery(\"one\"), DpQuery(\"many\") or DpQuery(\"stream\")");
-            mode = m;
-            if (list.Arguments.Count == 2)
+            bool selected = true;
+            var assigned = new HashSet<string>();
+            for (int i = 0; i < list.Arguments.Count; i++)
             {
-                var target = model.GetConstantValue(list.Arguments[1].Expression).Value as string;
-                if (target is not ("sqlite" or "mysql" or "postgres" or "mssql"))
-                    throw new Exception($"{location}: unknown DpQuery database");
-                if (target != args[0]) continue;
+                var arg = list.Arguments[i];
+                string key = arg.NameColon?.Name.Identifier.ValueText ?? (i == 0 ? "mode" : "target");
+                if (i >= 2 || arg.NameEquals != null || key is not ("mode" or "target") || !assigned.Add(key))
+                    throw new Exception($"{location}: invalid DpQuery argument {key}");
+                var constant = model.GetConstantValue(arg.Expression);
+                if (!constant.HasValue) throw new Exception($"{location}: expected constant {key}");
+                if (key == "mode")
+                    mode = constant.Value as string ?? throw new Exception($"{location}: expected string mode");
+                else if (constant.Value != null)
+                {
+                    var dbTarget = constant.Value as string;
+                    if (dbTarget is not ("sqlite" or "mysql" or "postgres" or "mssql"))
+                        throw new Exception($"{location}: unknown DpQuery database");
+                    if (dbTarget != args[0]) selected = false;
+                }
             }
+            if (!selected) continue;
         }
         object? columns = null;
 #if postgres || mssql

@@ -1,7 +1,7 @@
 {
   "name": "deukpack",
-  "version": "3.3.1",
-  "description": "Generate typed models and codecs from one schema for TypeScript, JavaScript, Python, C#, C++, Rust and Go. Supports dppack, protobuf-compatible and Thrift-compatible binary, JSON and CSV.",
+  "version": "3.4.0",
+  "description": "Code generation CLI and skill for AI coding agents. Generate shared DTOs and binary codecs for TypeScript, JavaScript, Python, C#, C++, Rust and Go, or typed C# SQL queries with DpSql.",
   "main": "dist/index.js",
   "exports": {
     ".": {
@@ -63,7 +63,15 @@
     "game-server",
     "unity",
     "dto",
-    "type-safe"
+    "type-safe",
+    "dpsql",
+    "sql-codegen",
+    "int64",
+    "binary-serialization",
+    "json-schema",
+    "bigint",
+    "dto-generator",
+    "csharp-codegen"
   ],
   "author": "deuklab",
   "license": "Apache-2.0",
@@ -96,11 +104,14 @@
   "files": [
     "dist",
     "templates",
+    "examples/csharp/DpAsyncAdapter.cs",
     "skills",
     "scripts/register-skill.js",
     "scripts/build-native-pyodide.sh",
     "README.md",
     "README.ko.md",
+    "docs/public/AGENT_SKILL.ko.md",
+    "docs/public/AGENT_SKILL.md",
     "docs/public/DPSQL.ko.md",
     "docs/public/DPSQL.md",
     "docs/public/languages/go.md",

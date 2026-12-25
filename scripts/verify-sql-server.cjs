@@ -9,7 +9,8 @@ if (!mysql && process.env.ACCEPT_EULA !== 'Y') throw Error('SQL Server requires 
 const root = path.resolve(__dirname, '..');
 fs.mkdirSync(path.join(root,'test-output'), {recursive:true});
 const cwd = fs.mkdtempSync(path.join(root,'test-output',target+'-'));
-fs.copyFileSync(path.join(root,'test/fixtures/sql-properties/SqlLatency.cs'), path.join(cwd,'SqlLatency.cs'));
+for (const source of ['test/fixtures/sql-common/ParameterQueries.cs', 'examples/csharp/DpAsyncAdapter.cs', 'test/fixtures/sql-common/SqlScenarios.cs', 'test/fixtures/sql-properties/SqlLatency.cs'])
+  fs.copyFileSync(path.join(root,source),path.join(cwd,path.basename(source)));
 for (const file of ['Game.csproj','Program.cs','Queries.cs'])
   fs.copyFileSync(path.join(root,'test/fixtures/sql-server',file), path.join(cwd,file));
 const password = 'Dp9!' + randomBytes(18).toString('hex');

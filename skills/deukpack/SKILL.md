@@ -1,6 +1,6 @@
 ---
 name: deukpack
-description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust and Go. Binary, protobuf, Thrift. DpSql C# query plug-in, external connection pools and diagnostics.
+description: Use DeukPack to generate shared DTOs and binary serializers across TypeScript, JavaScript, Python, C#, C++, Rust and Go, preserve int64 IDs across Node.js and Python, or generate typed C# SQL queries with DpSql. Supports protobuf and Thrift interoperability.
 ---
 
 # DeukPack
@@ -9,6 +9,13 @@ description: One IDL to typed objects and serializers for TS, JS, Python, C#, C+
 - Use when: existing pydantic models read and written without JSON
 - Use when: types or JSON data already exist and need a schema (`deukpack schema`)
 - One IDL → objects + codecs per language. Formats: `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv`
+
+## Choose the workflow
+
+- Existing TypeScript types, JSON Schema or Pydantic → inspect existing IDL first. Use `deukpack schema` for initial import. Review field IDs and optionality before generation.
+- Shared DTO or binary protocol → use `deukpack gen` for each target or the project config. Preserve field numbers. Compare actual bytes across consumers, including an int64 above 2^53 and absent optional fields.
+- C# query result mapping → use DpSql against the target schema. Verify aliases, NULLs and bound parameters. Use an application driver for execution.
+- For a single local object with no serialization or SQL mapping need, skip code generation.
 
 ## Install
 
@@ -110,7 +117,7 @@ Only C# has a DpSql runtime. Node.js, Python and Go can generate models from inf
 - Give JOIN columns unique AS names. Declare expression types with a SQL line like `-- dp: total int64`. Bind parameters separately. Test generated calls against the chosen provider.
 - Keep query outputs separate from other generated directories. Do not edit inferred queries.deuk.
 
-## DpSql runtime and validation (3.3.1)
+## DpSql runtime and validation (3.4.0)
 
 - Implement generated IDpSqlPool for a custom ADO.NET pool or use DpSqlPool callbacks. Rent an exclusive open connection. Validate with a bounded ping. State can stay Open after idle expiry.
 - Release on success. Discard failed leases and correlate DpSqlError.TraceId. Never automatically replay writes or transactions. Pass a caller-owned connection and transaction together.
@@ -118,6 +125,12 @@ Only C# has a DpSql runtime. Node.js, Python and Go can generate models from inf
 - Inspect Error.Stage, Code, SqlState, ProviderCode and CleanupErrors. Avoid logging raw exceptions or credentials. Override IsTimeout for SqlException.Number -2 or MySqlErrorCode.CommandTimeoutExpired.
 - Godot 4.8 uses .godot/mono/temp/obj. Test a second build after changing a projection. Check idle expiry, command timeout, interrupted reads and recovery against the target provider.
 - See the package docs/public/DPSQL.md for four-provider fixtures and latency methodology. Use dedicated test databases for session termination.
+
+## DpSql column state and external async reads
+
+- Regenerate C# code after upgrading. Raw null parameters now fail binding. Distinguish Unset, CLR Null, DbNull and Value. Use row.NameColumn.SetNull(), IsNull(), Unset() and ToParameter() directly on the row. Pass DBNull.Value explicitly for SQL NULL in a parameter dictionary.
+- Inferred projections check column names before reading. SchemaMismatch (2007) differs from an empty successful result.
+- Use DpQueryText and DpSql.BindRow from an application adapter. See examples/csharp/DpAsyncAdapter.cs. The caller owns the connection, transaction, cancellation and timing policy.
 
 ## Rows in SQLite (C#)
 

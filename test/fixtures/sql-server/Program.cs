@@ -104,6 +104,15 @@ Check((lost.Stage is DpSqlCode.Execute or DpSqlCode.Read) && lost.Code == DpSqlC
 Check(slow.Code == DpSqlCode.Timeout, "timeout");
 Check(pool.Errors.Count == 4, "discard count");
 
+await SqlScenarios.Run<SessionRow, SlowRow>(() => new Db(connection + ";Pooling=False"),
+    nameof(DpQueryText.Session), DpQueryText.Session, row => row.Pid > 0,
+#if mysql
+    "CREATE TEMPORARY TABLE dp_probe(id INTEGER PRIMARY KEY)", "dp_probe",
+#else
+    "CREATE TABLE #dp_probe(id INTEGER PRIMARY KEY)", "#dp_probe",
+#endif
+    DpQueryText.Slow);
+
 sealed class CustomPool(Func<Db> open) : IDpSqlPool, IDisposable
 {
     public Db? Idle { get; private set; }

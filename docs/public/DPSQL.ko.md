@@ -1,5 +1,12 @@
 # DpSql 설계와 C# 프로젝트 연결
 
+## DpSql 3.4.0 · 호환성 변경
+
+- **재생성 필수** · 패키지 업데이트 후 C# 프로젝트 재빌드. 기존 IDL 방식은 `deukpack gen` 재실행
+- **파라미터 규칙 변경** · C# `null` 직접 전달 시 `Bind(2001)`. SQL NULL은 `DBNull.Value` 또는 `SetNull()` 후 `ToParameter()`
+- **결과 열 검사** · 추론한 열과 실제 열 불일치 시 `SchemaMismatch(2007)`. 정상 0행과 구분
+- **비동기 호출** · 앱에서 [공용 어댑터](../../examples/csharp/DpAsyncAdapter.cs) 사용. 연결·취소·트랜잭션 정책은 앱에서 관리
+
 ## SQL을 한 번만 관리하기
 
 게임에서 쓰는 JOIN 결과가 표 전체와 다르면 C# 프로퍼티에 SQL을 적는다.
@@ -95,7 +102,7 @@ else
 
 - 0 Ok · 1001 Rent · 1002 Connection
 - 2001 Bind · 2002 Execute · 2003 Read · 2004 Map
-- 2005 Timeout · 2006 Cancelled · 3001 Release
+- 2005 Timeout · 2006 Cancelled · 2007 SchemaMismatch · 3001 Release
 
 - Code = 오류 분류, Stage = 실패 지점. 실행 중 연결 닫힘 → Connection / Execute
 - Timeout·Cancelled = TimeoutException·OperationCanceledException. 드라이버 고유 오류는 ProviderCode(DbException.ErrorCode)와 Cause 확인
@@ -128,7 +135,7 @@ var sqlPool = new DpSqlPool(rentSqlServer, isTimeout: ex =>
     ex is Microsoft.Data.SqlClient.SqlException { Number: -2 });
 ```
 
-## 3.3.1 사용자 정의 연결
+## 사용자 정의 연결
 
 - 생성된 IDpSqlPool 구현체 → DpQueries, DpTryQueries, DpSql 첫 인수로 전달. 별도 드라이버 상속 불필요
 - Rent → 열린 IDbConnection 독점 대여, Validate → 상태 확인 후 실제 서버 응답 검사
@@ -164,18 +171,18 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 - 검증 쿼리 실패 시 업무 SQL 전 폐기, 첫 호출 Connection(1002), 다음 호출 새 연결. 재시도 여부는 앱에서 결정
 - stream 중단 시 foreach 또는 using으로 열거자 해제. 단일 트랜잭션은 직접 대여한 연결을 끝까지 유지
 
-### 로컬 지연 시간 예시
+### 로컬 지연 시간 표본 · 3.4.0
 
 - Windows·Podman 루프백, Godot.NET.Sdk 4.8.0 Debug, 결과 확인 후 20회 예열·200회 순차 측정
 - SQLite → 열린 연결에서 3행 COUNT. 서버 → 풀 대여·SELECT 1·세션 ID 조회·반환 포함
-- 로컬 1회 관찰값. 네트워크·쿼리·부하에 따라 변동. DB 간 순위 비교용 아님
+- DB별 검사 동시 실행 중 측정. 네트워크·쿼리·부하에 따라 변동. DB 간 순위 비교용 아님
 
 | DB | p50 µs | p95 µs |
 |---|---:|---:|
-| SQLite | 11.5 | 14.7 |
-| PostgreSQL 17.11 | 467.8 | 709.6 |
-| MySQL 8.4.13 | 354.4 | 553.9 |
-| SQL Server 16.00.4335 | 994.9 | 1302.3 |
+| SQLite | 12.2 | 18.0 |
+| PostgreSQL 17.11 | 742.1 | 1046.8 |
+| MySQL 8.4.13 | 661.4 | 932.3 |
+| SQL Server 16.00.4335 | 930.0 | 1364.9 |
 
 ## C# 이후 언어별 확장 검토
 
@@ -183,7 +190,7 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 - 첫 단계 후보 → SQL과 파라미터 선언을 언어 독립 입력으로 분리. 결과 IDL과 실행 SQL·모드·바인딩 정보를 함께 전달
 - 아래는 모델 검증 결과와 구현 제안. 출시 일정 미정
 
-| 언어 | 3.3.1에서 확인한 부분 | 추가 구현과 검증 |
+| 언어 | 3.4.0 모델 검증 | 추가 구현과 검증 |
 |---|---|---|
 | Node.js | TS 타입 검사·JS 객체 생성 | Promise·AsyncIterable, bigint·NULL 변환, 취소 시 풀 반환 |
 | Python | Pydantic v2 객체 생성 | 동기·비동기 커서, 파라미터 표기 변환, 컨텍스트 종료 시 정리 |
@@ -237,6 +244,51 @@ MySQL 사용자 변수와 @파라미터를 섞지 않는다.
    소스와 스키마는 매 빌드 검사하고 산출물이 같으면 다시 쓰지 않는다.
    WHERE, ORDER BY, LIMIT만 변경하면 결과형은 유지된다. 새 열은 다음 빌드에서 속성으로 나타난다.
    삭제한 열을 쓰는 호출부는 컴파일에서 검출된다. 임시 IDL의 번호는 열 순서이므로 영속 프로토콜에 재사용하지 않는다.
+
+## 컬럼 상태와 SQL NULL
+
+| 입력 | Column.State | IsNull() | ToParameter() |
+|---|---|---|---|
+| 새 행, Unset() | Unset | false | 바인딩 불가 |
+| C# null | Null | false | 바인딩 불가 |
+| DB NULL, SetNull() | DbNull | true | DBNull.Value |
+| 0, 빈 문자열 등 | Value | false | 원래 값 |
+
+```csharp
+var row = new MonstersRow();
+row.ZoneNameColumn.SetNull();
+if (row.ZoneNameColumn.IsNull())
+    parameter.Value = row.ZoneNameColumn.ToParameter(); // DBNull.Value
+row.ZoneName = "field"; // Value
+row.ZoneName = null;    // Null
+row.ZoneNameColumn.Unset();
+```
+
+- 미지정·C# null 상태에서 `ToParameter()` 호출 시 `InvalidOperationException` 발생
+- 필수 열의 SetNull() → DataException. 명시적 기본값이 있는 열은 초기값 유지, 상태는 Column.State로 확인
+- 컬럼 접근자는 ref 반환. 직접 호출하거나 ref 지역 변수 사용. 이름 충돌 시 접근자 끝에 밑줄 추가
+- 쿼리 추론 결과에서 누락·추가·중복 열 → SchemaMismatch(2007). 열 순서 변경 허용. 정상 단건 조회 0행 → Ok + null
+- 열 이름과 존재 여부는 첫 행 전에 검사. 값 변환 오류는 Map 단계에서 판정
+
+## 외부 비동기 어댑터
+
+- [DpAsyncAdapter.cs](../../examples/csharp/DpAsyncAdapter.cs) → 애플리케이션 코드. 기본 네임스페이스 Dp.Queries, .NET 7 이상
+- 생성 코드 → DpQueryText의 SQL과 DpSql.BindRow의 현재 행 매퍼 제공. 결과 집합마다 한 번 바인딩
+- 호출자 → 연결·명령·파라미터·트랜잭션 관리. 어댑터 → 드라이버 비동기 호출, 토큰 전달, 리더 정리, 쿼리별 시간 기록
+- 시간 범위 → 열거 시작부터 종료까지, 소비자 처리 시간 포함. 드라이버 예외와 취소는 호출자에게 전달
+
+```csharp
+await using var command = db.CreateCommand();
+command.CommandText = DpQueryText.CountMonsters;
+await foreach (var row in DpAsyncAdapter.Read<CountMonstersRow>(
+    command, nameof(DpQueryText.CountMonsters),
+    (query, elapsed) => Console.WriteLine($"{query} {elapsed.TotalMilliseconds:F2} ms"),
+    cancellationToken))
+    Console.WriteLine(row.Total);
+```
+
+- 공용 검증 → 실제 연결 2개, 대기 요청 16개, 대여 대기 취소, NULL 왕복, 중복 키 실패 후 롤백 및 재조회
+- PostgreSQL·MySQL·SQL Server → 실행 도중 취소. SQLite → 실행 직전 취소만 검증
 
 ## 기존 IDL과 Godot
 

@@ -74,3 +74,52 @@ IEnumerable<KeyValuePair<string, object?>> DropConnection()
 var dropped = DpTryQueries.CountMonsters(new DpSqlPool(() => lost, discard: _ => discarded++), DropConnection());
 Expect(dropped.Code == DpSqlCode.Connection && dropped.Error?.Stage == DpSqlCode.Execute
     && discarded == 5, "connection lost after checkout");
+
+Expect(result[1].ZoneNameColumn.IsNull(), "database NULL");
+var clr = DpSql.Map<NamesRow>(new Dictionary<string,object?> { ["name"] = null });
+Expect(clr.NameColumn.State == DpSqlValueState.Null, "CLR null");
+var empty = DpSql.Map<NamesRow>(new Dictionary<string,object?> { ["name"] = "" });
+Expect(empty.NameColumn.State == DpSqlValueState.Value && empty.Name == "", "empty string");
+using (var drift = new SqliteConnection("Data Source=:memory:"))
+{
+    drift.Open();
+    using var command = drift.CreateCommand();
+    foreach (var columns in new[] { "id INTEGER", "id INTEGER,title TEXT", "id INTEGER,name TEXT,extra TEXT" })
+    {
+        command.CommandText = $"DROP TABLE IF EXISTS zone; CREATE TABLE zone({columns})";
+        command.ExecuteNonQuery();
+        var mismatch = DpTryQueries.Snapshot(drift);
+        Expect(mismatch.Code == DpSqlCode.SchemaMismatch && mismatch.Error?.Stage == DpSqlCode.Map,
+            "schema mismatch even with zero rows");
+    }
+    command.CommandText = "DROP TABLE zone; CREATE TABLE zone(name TEXT,id INTEGER)";
+    command.ExecuteNonQuery();
+    var none = DpTryQueries.Snapshot(drift);
+    Expect(none.Code == DpSqlCode.Ok && none.Value == null, "valid empty projection");
+    command.CommandText = "INSERT INTO zone VALUES(NULL,1)";
+    command.ExecuteNonQuery();
+    var present = DpQueries.Snapshot(drift)!;
+    Expect(present.Id == 1 && present.NameColumn.IsNull(), "reordered nullable column");
+}
+Console.WriteLine("SQL null provenance and projection drift OK");
+
+var item = new SnapshotRow();
+Expect(item.IdColumn.State == DpSqlValueState.Unset, "unset");
+item.IdColumn.SetNull();
+Expect(item.IdColumn.IsNull() && item.IdColumn.ToParameter() == DBNull.Value, "explicit DB NULL");
+item.Id = 0;
+Expect(!item.IdColumn.IsNull() && (long)item.IdColumn.ToParameter() == 0, "zero");
+item.Id = null;
+Expect(item.IdColumn.State == DpSqlValueState.Null && !item.IdColumn.IsNull(), "CLR null");
+item.IdColumn.Unset();
+Expect(item.IdColumn.State == DpSqlValueState.Unset, "reset");
+
+var raw = new Dictionary<string,object?> { ["@input"] = null };
+Expect(DpTryQueries.EchoValue(db, raw).Code == DpSqlCode.Bind, "ambiguous parameter rejected");
+item.IdColumn.SetNull();
+raw["@input"] = item.IdColumn.ToParameter();
+Expect(DpQueries.EchoValue(db, raw)!.EchoedColumn.IsNull(), "SQL NULL parameter round trip");
+
+await SqlScenarios.Run<NamesRow, NamesRow>(() => new SqliteConnection("Data Source=game.db;Pooling=False"),
+    nameof(DpQueryText.Names), DpQueryText.Names, row => row.Name == "fox",
+    "CREATE TEMP TABLE dp_probe(id INTEGER PRIMARY KEY)", "dp_probe");

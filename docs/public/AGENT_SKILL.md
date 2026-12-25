@@ -6,6 +6,40 @@
 - Teaches the agent to write the IDL, run `deukpack gen` and call the generated codecs
 - Source: [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
 
+## Verify a 64-bit ID from Python to Node.js
+
+- Input → player.deuk, outputs → dedicated py/ and js/ folders
+- Use Pydantic v2 and Node.js ES modules.
+
+```deuk
+namespace Dto
+record Player {
+  1> required int64 id
+}
+```
+
+```bash
+npx deukpack gen player.deuk --lang python --out py
+npx deukpack gen player.deuk --lang javascript --out js
+```
+
+```python
+from pathlib import Path
+from py.dto import Player
+from py.dto_codec import PlayerCodec
+
+Path("player.bin").write_bytes(PlayerCodec.pack(Player(id=9007199254740993), "dppack"))
+```
+
+```js
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PlayerCodec } from './js/dto.codec.js';
+
+const bytes = readFileSync('player.bin');
+assert.equal(PlayerCodec.unpack(bytes, 'dppack').id, 9007199254740993n);
+```
+
 ## Install
 
 | Agent | Folder |
@@ -40,6 +74,7 @@
 | pydantic | `python.models`, `python.native` |
 | Formats | `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv` |
 | Rules that bite | field ids, generated files, `xpb` and `dpcsv` limits |
+| DpSql | [C# query generation](DPSQL.md) for SQLite, PostgreSQL, MySQL and SQL Server |
 
 ## Ask your agent
 
@@ -48,6 +83,7 @@
 - "Generate Rust codecs from our existing `schema.proto` with deukpack"
 - "Serialize these pydantic models with deukpack dppack instead of JSON"
 - "Switch the save file format from dpjson to dppack"
+- "Use the deukpack skill to map a C# JOIN. Adapt the existing pool to IDpSqlPool and check NULLs and expired sessions on a test database."
 
 ## How the agent works with it
 

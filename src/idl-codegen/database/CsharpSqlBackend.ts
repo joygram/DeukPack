@@ -1,13 +1,13 @@
 import * as path from 'path';
 import type { CanonicalObjectSchema } from '../contracts/CanonicalObjectSchema';
 import type { StrictTemplateRenderer } from '../backend/StrictTemplateRenderer';
-import { projectCsharpEnum, projectCsharpRecord } from '../backend/csharp/CsharpProjector';
+import { projectCsharpEnum, projectCsharpSqlRecord } from '../backend/csharp/CsharpProjector';
 import { columnName } from './SqlitePlan';
 
-export function generateCsharpSql(schema: CanonicalObjectSchema, templateRoot: string, renderer: StrictTemplateRenderer) {
+export function generateCsharpSql(schema: CanonicalObjectSchema, templateRoot: string, renderer: StrictTemplateRenderer, strictProjection = false) {
   const enums = new Map(schema.enums.map(e => [e.qualifiedName, projectCsharpEnum(e)]));
   const records = schema.records.map(source => {
-    const record = projectCsharpRecord(source);
+    const record = projectCsharpSqlRecord(source);
     const fields = record.fields.map((field, i) => {
       const raw = source.fields[i]!;
       const name = columnName(raw, source.qualifiedName);
@@ -24,7 +24,7 @@ export function generateCsharpSql(schema: CanonicalObjectSchema, templateRoot: s
       else if (field.isString || field.isBinary) value = `(${type})v`;
       else value = 'throw new NotSupportedException("SQL requires a scalar projection")';
       return {
-        name: JSON.stringify(name), required: field.cardinality === 'required',
+        name: JSON.stringify(name), columnMember: field.columnMember, required: field.isRequired,
         assignment: value.startsWith('throw ') ? value : `row.${field.memberName} = ${value}`,
       };
     });
@@ -34,6 +34,6 @@ export function generateCsharpSql(schema: CanonicalObjectSchema, templateRoot: s
   return [{
     path: 'dp_sql.cs', artifact: 'db-runtime',
     content: renderer.render({ language: 'csharp', templateDir: path.join(templateRoot, 'csharp') },
-      { templateFile: 'dp_sql.cs.hbs' }, { namespaceName: records[0]!.namespaceName, records }),
+      { templateFile: 'dp_sql.cs.hbs' }, { namespaceName: records[0]!.namespaceName, records, strictProjection }),
   }];
 }

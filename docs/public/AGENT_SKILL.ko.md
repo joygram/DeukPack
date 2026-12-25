@@ -3,8 +3,42 @@
 # 득팩 에이전트 스킬
 
 - 이름 = `deukpack`. 스킬 하나, 모든 에이전트에 같은 내용
-- 에이전트가 IDL 작성, `deukpack gen` 실행, 생성 코덱 호출을 앎
+- IDL 작성 → `deukpack gen` 실행 → 생성 코덱 호출
 - 원본 = [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
+
+## Python → Node.js 64비트 ID 검증
+
+- 입력 → player.deuk, 출력 → py/ 및 js/ 전용 폴더
+- Python 쪽 Pydantic v2, Node.js 쪽 ES 모듈 사용
+
+```deuk
+namespace Dto
+record Player {
+  1> required int64 id
+}
+```
+
+```bash
+npx deukpack gen player.deuk --lang python --out py
+npx deukpack gen player.deuk --lang javascript --out js
+```
+
+```python
+from pathlib import Path
+from py.dto import Player
+from py.dto_codec import PlayerCodec
+
+Path("player.bin").write_bytes(PlayerCodec.pack(Player(id=9007199254740993), "dppack"))
+```
+
+```js
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PlayerCodec } from './js/dto.codec.js';
+
+const bytes = readFileSync('player.bin');
+assert.equal(PlayerCodec.unpack(bytes, 'dppack').id, 9007199254740993n);
+```
 
 ## 설치
 
@@ -19,7 +53,7 @@
 - 다시 등록 = `deukpack skill`
 - 설치 때 건너뜀 = `DEUKPACK_NO_SKILL=1`
 
-## 에이전트가 스킬을 알게 되는 곳
+## 스킬 발견 경로
 
 | 언제 | 출력 |
 |---|---|
@@ -27,7 +61,7 @@
 | `deukpack --help` | AI agents 안내: 스킬 이름, 다루는 내용, SKILL.md 경로 |
 | `deukpack gen` | 에이전트용 두 줄: 코덱 호출은 스킬로, 생성 파일 수정 금지 |
 
-- 스킬을 못 읽는 에이전트 = `--help` 가 알려 주는 SKILL.md 경로를 읽음
+- 스킬 자동 인식 실패 시 `--help`에 표시된 SKILL.md 직접 확인
 
 ## 스킬이 다루는 것
 
@@ -40,14 +74,16 @@
 | pydantic | `python.models`, `python.native` |
 | 포맷 | `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv` 중 선택 |
 | 주의 규칙 | 필드 번호, 생성 파일, `xpb` 와 `dpcsv` 제약 |
+| DpSql | [C# 조회 코드 생성](DPSQL.ko.md) · SQLite, PostgreSQL, MySQL, SQL Server |
 
 ## 에이전트에게 이렇게 말하기
 
 - "deukpack 스킬로 Hero, Item 정의하고 TypeScript, C# 코드 생성해줘"
 - "Hero 에 level 필드 추가하고 모든 언어 다시 생성해줘"
 - "기존 schema.proto 로 deukpack Rust 코덱 만들어줘"
-- "이 pydantic 모델을 JSON 말고 deukpack dppack 으로 직렬화해줘"
-- "세이브 파일 포맷을 dpjson 에서 dppack 으로 바꿔줘"
+- "기존 Pydantic 모델 그대로 dppack으로 직렬화해 줘."
+- "세이브 파일 포맷, dpjson에서 dppack으로 바꿔 줘."
+- "deukpack 스킬로 C# JOIN 결과 매핑해 줘. 기존 풀에 IDpSqlPool 구현 후 테스트 DB에서 NULL 처리와 세션 만료 검증해 줘."
 
 ## 에이전트의 작업 흐름
 
@@ -59,7 +95,7 @@
 ## 에이전트가 지키는 규칙
 
 - 필드 번호 = 와이어 식별자. 재사용, 재번호 금지
-- 생성 파일 = 산출물. IDL 을 고치고 다시 생성
+- 생성 파일 수정 금지. IDL 수정 후 재생성
 - IDL 변경, 득팩 업데이트마다 재생성
 - `xpb` = proto3 로 표현 가능한 record 만. enum 첫 값 0
 - `dpcsv` = 평평한 record 만

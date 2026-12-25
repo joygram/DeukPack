@@ -110,3 +110,7 @@ var timeoutFailure = Failure(DpTryQueries.Session(idlePool));
 Check(timeoutFailure.Code == DpSqlCode.Connection && timeoutFailure.Stage == DpSqlCode.Connection
     && expiredDiscards == 1, "expired lease discarded before query");
 Check(DpQueries.Session(idlePool)!.Pid != expiredPid, "idle timeout recovery");
+
+await SqlScenarios.Run<SessionRow, SlowRow>(() => new NpgsqlConnection(new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+    { Pooling = false }.ConnectionString), nameof(DpQueryText.Session), DpQueryText.Session,
+    row => row.Pid > 0, "CREATE TEMP TABLE dp_probe(id INTEGER PRIMARY KEY)", "dp_probe", DpQueryText.Slow);

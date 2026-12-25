@@ -4,6 +4,13 @@
 
 Use a query property when SQL determines the result shape. Use an IDL record when you already own the contract. Both paths generate direct C# setters. The optional build plug-in keeps the database drivers out of the standard IDL build.
 
+## DpSql 3.4.0 breaking changes
+
+- **Regenerate C# output.** Rebuild projects using the SQL targets. For existing IDL mappings rerun `deukpack gen`.
+- **Bind SQL NULL explicitly.** A raw C# `null` parameter fails with `Bind(2001)`. Pass `DBNull.Value` or call `SetNull()` followed by `ToParameter()`.
+- **Check inferred projections.** Missing, extra or duplicate columns return `SchemaMismatch(2007)` even on an empty result.
+- **Run async queries in the application.** The [adapter example](../../examples/csharp/DpAsyncAdapter.cs) leaves connection, cancellation and transaction policy with the caller.
+
 ## Register queries
 
 ```csharp
@@ -78,7 +85,7 @@ else
 
 - 0 Ok · 1001 Rent · 1002 Connection
 - 2001 Bind · 2002 Execute · 2003 Read · 2004 Map
-- 2005 Timeout · 2006 Cancelled · 3001 Release
+- 2005 Timeout · 2006 Cancelled · 2007 SchemaMismatch · 3001 Release
 
 - Code classifies the failure. Stage locates it. A closed connection during execution gives Connection / Execute.
 - Timeout and Cancelled identify TimeoutException and OperationCanceledException. Inspect ProviderCode (DbException.ErrorCode) and Cause for driver-specific errors.
@@ -111,7 +118,7 @@ var sqlPool = new DpSqlPool(rentSqlServer, isTimeout: ex =>
     ex is Microsoft.Data.SqlClient.SqlException { Number: -2 });
 ```
 
-## Custom connections in 3.3.1
+## Custom connections
 
 - Pass an implementation of the generated IDpSqlPool to DpQueries, DpTryQueries or DpSql.
 - Rent an exclusive open IDbConnection. Validate checks server responsiveness after the state check.
@@ -147,18 +154,18 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 - A failed ping discards the lease before application SQL. The first call returns Connection (1002). The next rents again. Applications decide whether to retry.
 - Dispose stream enumerators with foreach or using. Keep a single explicit connection throughout a transaction.
 
-### Local latency sample
+### Local latency sample · 3.4.0
 
 - Windows, Podman loopback, Godot.NET.Sdk 4.8.0 Debug. Result check, 20 warmups and 200 sequential calls.
 - SQLite counts three rows on an open connection. Server samples include rent, SELECT 1, a session ID query and release.
-- One local run. Workloads differ and timings depend on network and load. Avoid ranking databases from these samples.
+- Database suites ran concurrently. Workloads differ and timings depend on network and load. Avoid ranking databases from these samples.
 
 | DB | p50 µs | p95 µs |
 |---|---:|---:|
-| SQLite | 11.5 | 14.7 |
-| PostgreSQL 17.11 | 467.8 | 709.6 |
-| MySQL 8.4.13 | 354.4 | 553.9 |
-| SQL Server 16.00.4335 | 994.9 | 1302.3 |
+| SQLite | 12.2 | 18.0 |
+| PostgreSQL 17.11 | 742.1 | 1046.8 |
+| MySQL 8.4.13 | 661.4 | 932.3 |
+| SQL Server 16.00.4335 | 930.0 | 1364.9 |
 
 ## Language feasibility beyond C#
 
@@ -166,7 +173,7 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 - Proposed first step → separate SQL and parameter declarations from the host language. Carry executable SQL, modes and bindings alongside result IDL.
 - Model checks and implementation proposals below. No release dates assigned.
 
-| Runtime | Verified in 3.3.1 | Work to support query execution |
+| Runtime | Verified in 3.4.0 | Work to support query execution |
 |---|---|---|
 | Node.js | TypeScript type check and JavaScript object construction | Promise and AsyncIterable, bigint and NULL conversion, release on cancellation |
 | Python | Pydantic v2 object construction | Sync and async cursors, parameter styles, context manager cleanup |
@@ -204,6 +211,51 @@ Each build selects one target. A property without a target is shared. To impleme
 Use a development schema with limited credentials. Server builds need connectivity. Keep secrets in the environment. The SQL itself ships in generated code. The app chooses its own runtime ADO.NET driver.
 
 Give columns distinct identifier aliases. For expressions without a usable type add a line such as `-- dp: total int64`. Hints describe the returned value. Use SQL casts for incompatible values such as dates and high-precision decimals. Inferred fields are optional to accommodate outer joins. The inferred IDL uses result ordinals as field IDs, so keep it local to the query. Use a dedicated generated directory. A changed projection updates the record and a reference to a removed property fails compilation.
+
+## Column state and SQL NULL
+
+| Input | Column.State | IsNull() | ToParameter() |
+|---|---|---|---|
+| New row, Unset() | Unset | false | Rejected |
+| CLR null | Null | false | Rejected |
+| SQL NULL, SetNull() | DbNull | true | DBNull.Value |
+| Zero, empty string or other value | Value | false | Original value |
+
+```csharp
+var row = new MonstersRow();
+row.ZoneNameColumn.SetNull();
+if (row.ZoneNameColumn.IsNull())
+    parameter.Value = row.ZoneNameColumn.ToParameter(); // DBNull.Value
+row.ZoneName = "field"; // Value
+row.ZoneName = null;    // Null
+row.ZoneNameColumn.Unset();
+```
+
+- Calling `ToParameter()` on Unset or Null throws `InvalidOperationException` before binding.
+- SetNull() on a required column throws DataException. Declared defaults remain visible through the property. Inspect Column.State for presence.
+- Column accessors return by ref. Call directly or use a ref local to avoid mutating a copy. A trailing underscore resolves name collisions.
+- Missing, extra or duplicate columns on inferred rows fail with SchemaMismatch (2007). Reordering is allowed. A valid empty single result yields Ok and null.
+- Names and presence are checked before reading rows. Value conversion failures occur during Map.
+
+## External async adapter
+
+- [DpAsyncAdapter.cs](../../examples/csharp/DpAsyncAdapter.cs) ships as an application example for .NET 7+ using the default Dp.Queries namespace.
+- Generated code exposes DpQueryText and DpSql.BindRow. Bind once per result set and map the current row after advancing the reader.
+- The caller owns connections, commands, parameters and transactions. The adapter calls the async driver, forwards cancellation and disposes the reader.
+- Elapsed time includes consumer processing from enumeration to disposal. Driver exceptions and cancellation propagate to the caller.
+
+```csharp
+await using var command = db.CreateCommand();
+command.CommandText = DpQueryText.CountMonsters;
+await foreach (var row in DpAsyncAdapter.Read<CountMonstersRow>(
+    command, nameof(DpQueryText.CountMonsters),
+    (query, elapsed) => Console.WriteLine($"{query} {elapsed.TotalMilliseconds:F2} ms"),
+    cancellationToken))
+    Console.WriteLine(row.Total);
+```
+
+- Shared checks cover two open connections, 16 queued requests, cancelled checkout, NULL round trips, duplicate key rollback and subsequent reuse.
+- PostgreSQL, MySQL and SQL Server exercise in-flight cancellation. SQLite checks cancellation before execution only.
 
 ## Existing IDL and adapters
 

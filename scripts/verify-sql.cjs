@@ -15,6 +15,10 @@ function run(cwd, bin, args, expected = '') {
   if (!expected) console.log(log.trim());
 }
 const copy = (src, name, dst) => fs.copyFileSync(path.join(root,'test/fixtures',src,name), path.join(dst,name));
+const copyAdapter = dst => {
+  for (const source of ['examples/csharp/DpAsyncAdapter.cs', 'test/fixtures/sql-common/SqlScenarios.cs'])
+    fs.copyFileSync(path.join(root,source),path.join(dst,path.basename(source)));
+};
 const mapper = path.join(dir,'mapper');
 fs.mkdirSync(mapper);
 for (const name of ['SqlMapper.csproj','Program.cs','game.deuk']) copy('sql-mapper',name,mapper);
@@ -22,6 +26,8 @@ run(mapper, process.execPath,[cli,'gen','game.deuk','--lang','csharp','--databas
 run(mapper,'dotnet',['run']);
 const app = path.join(dir,'app');
 fs.mkdirSync(app);
+copyAdapter(app);
+copy('sql-common', 'ParameterQueries.cs', app);
 for (const name of ['Program.cs','Queries.cs','SqlLatency.cs']) copy('sql-properties',name,app);
 const project = fs.readFileSync(path.join(mapper,'SqlMapper.csproj'),'utf8').replace('</Project>',
   '<PropertyGroup><DpSqliteFile>game.db</DpSqliteFile></PropertyGroup>\n' +
@@ -37,6 +43,7 @@ const source = path.join(app,'Queries.cs');
 const code = fs.readFileSync(source,'utf8');
 const check = ['sql','.', '--sqlite','game.db','--out','obj/check'];
 for (const [from,to,error] of [
+  ['/* one statement */', '/* comment */ SELECT 1;', 'expected one statement'],
   ['zone_name','name','duplicate column'],
   ['zone_name','missing alias','syntax error'],
   ['-- dp: total int64','','needs a supported'],
@@ -53,6 +60,8 @@ console.log('SQL property diagnostics and rebuild OK');
 const godot = path.join(dir, 'godot');
 fs.mkdirSync(path.join(godot, 'Queries'), {recursive:true});
 fs.copyFileSync(path.join(app, 'game.db'), path.join(godot, 'game.db'));
+copyAdapter(godot);
+copy('sql-common', 'ParameterQueries.cs', path.join(godot, 'Queries'));
 copy('sql-properties', 'Program.cs', godot);
 copy('sql-properties', 'SqlLatency.cs', godot);
 const godotSource = path.join(godot, 'Queries', 'Queries.cs');

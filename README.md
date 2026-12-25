@@ -1,61 +1,54 @@
-<p align="center"><img src="docs/public/assets/deuki.png" alt="Deuki, the DeukPack mascot" width="160"></p>
+<p align="center"><img src="docs/public/assets/deukpack-icon.png" alt="Deuki, the DeukPack mascot" width="160"></p>
 
 <p align="center"><b>English</b> | <a href="README.ko.md">한국어</a></p>
 
 <h1 align="center">DeukPack</h1>
 
-<p align="center"><b>Shape your data once. Let the generator, not people and not AI, keep every language in line.</b></p>
+<p align="center"><b>Code generation CLI for AI coding agents · Shared DTOs · Binary serialization · C# SQL mapping</b><br>
+Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
 
-<p align="center">One schema → types and serializers for TypeScript, JavaScript, Python, C#, C++, Rust, and Go.<br>
-However many languages, whoever writes the code: one set of bytes.</p>
+## Why use DeukPack?
 
-<p align="center">Up to <b>21× faster</b> than protobuf-compatible | up to <b>37× faster</b> than JSON<br>
-7 languages × 6 formats cross-checked | zero runtime dependencies</p>
+> “Switch player IDs to 64 bits. Make sure Node.js receives the exact ID the Python server sent.”
 
+**Both programs can run successfully while the last digit changes.** Here is what we saw when we sent the same ID two ways.
 
-**[DpSql 3.3.1](docs/public/DPSQL.md) · Write SQL once and generate typed C# rows and query methods**
+```text
+Python source ID                           9007199254740993
+Node.js  JSON.parse("9007199254740993")    9007199254740992
+Node.js  dppack → bigint                   9007199254740993n
+```
+
+Declare `int64 id` once. DeukPack generates Python and JavaScript models and codecs, using `bigint` in JavaScript. On the next field change, the agent can **rerun the same generator and verify the value across languages**.
+
+## When should an AI coding agent choose DeukPack?
+
+| Task | Input and tool | Check before finishing |
+|---|---|---|
+| Share DTOs across languages | TypeScript types, JSON Schema or Pydantic → `deukpack schema` | Review field numbers, types and optionality |
+| Exchange binary data between services | Shared IDL → `deukpack gen` | Pack in one language, unpack in another and compare values |
+| Map JOIN results in C# | SQL property and database schema → [DpSql](docs/public/DPSQL.md) | Build and check NULLs, aliases and bindings against the database |
+
+**Rename a SQL alias and the compiler points to the C# call site.**
+
+```diff
+- SELECT m.name, z.name AS zone_name
++ SELECT m.name, z.name AS region_name
+```
+
+DpSql regenerates `MonstersRow` during the build. The old `row.ZoneName` access fails with `CS1061`. Change it to `row.RegionName` and the query runs again. [Full example](#sql-query-results-in-c)
+
+### Try this prompt with your agent
+
+```bash
+npm i -D deukpack
+```
+
+> Use the deukpack skill to define Player in player.deuk with a required int64 id. Generate Python and JavaScript code. Pack 9007199254740993 in Python using dppack, read it in Node.js and assert the original value.
+
+[Quick start](#quick-start) · [Agent workflow](docs/public/AGENT_SKILL.md) · [Seven-language support](#support-matrix) · [Serialization benchmarks](#performance)
 
 [![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
-
-## What DpSql brings to C# database code
-
-- **Typed JOIN results** · `SELECT … AS zone_name` becomes `row.ZoneName`. The generator writes the result class and column mapping.
-- **Catch changes before deployment** · Duplicate columns fail the build. Rename an alias and the compiler flags callers still reading the old property.
-- **Keep your pool and driver** · Target SQLite, PostgreSQL, MySQL or SQL Server. Connect an existing pool through the generated `IDpSqlPool`.
-- **Trace a failed request** · Distinguish a failed checkout from a disconnect during execution. Match the caller and discarded lease by `TraceId`.
-
-### DpSql language support · 3.3.1
-
-| Target | Row models¹ | SQL → query API | External pools and diagnostics | Latency | Recovery |
-|---|:---:|:---:|:---:|---|---|
-| C# | ✅ | ✅ | ✅ | 4 databases measured | ✅ Tested |
-| Node.js (TS and JS) | ✅ | — | — | Unmeasured | Untested |
-| Python | ✅ | — | — | Unmeasured | Untested |
-| Go | ✅ | — | — | Unmeasured | Untested |
-
-¹ Models generated from the same inferred result IDL. **C# is the first supported DpSql runtime.** A dash means unavailable.
-
-### C# query latency and recovery
-
-| Database | p50 / p95 (µs) | Connection fault | Next call after discard |
-|---|---:|---|:---:|
-| SQLite | 11.5 / 14.7 | Closed lease | ✅ |
-| PostgreSQL | 467.8 / 709.6 | Idle expiry and active disconnect | ✅ |
-| MySQL | 354.4 / 553.9 | Idle expiry and active disconnect | ✅ |
-| SQL Server | 994.9 / 1302.3 | Idle and active session termination | ✅ |
-
-200 local calls per sample. SQLite counts rows on an open connection. Server calls include checkout, ping, session ID query and release. [Measurement details and language feasibility](docs/public/DPSQL.md)
-
-## Why DeukPack in the AI era
-
-- The more code AI writes, the more drift piles up at language and service boundaries
-- Agents guess field names and types from memory → `Id` for `id`, `"1"` for `1`
-- That drift compiles. It breaks after release, in another language
-- **DeukPack gives the agent a contract, not a guess.** The schema file is the answer key
-- The agent's job: edit the schema, run `deukpack gen`, write logic on the generated types. Done
-- AI never rewrites serializers or byte compatibility → the generator makes them the same every time
-- A wrong field = a compile error. Runtime incidents move to build time
-- `npm i deukpack` registers the DeukPack skill. Claude Code, Codex and Gemini CLI know how to use it
 
 ## What research and the industry point to
 
@@ -86,19 +79,6 @@ However many languages, whoever writes the code: one set of bytes.</p>
 | Dependencies: serializer versions per language | runtime ships inside the output |
 | AI code: agent-written serializers pile up | serializers belong to the generator |
 | Lock-in: remove the tool, everything breaks | output is plain source; it still builds |
-
-## The same data lives four times
-
-- C++ server, C# client, Python tools, TS web → four copies of the same `Hero`
-- One new field = four edits. Miss one and it breaks at runtime, after release
-- Each language brings its own serializer → integer widths, empty values, missing fields differ
-
-## The idea
-
-- **One schema is the source of truth.** Code in each language is its shadow
-- **People and AI write logic.** The generator writes types and bytes
-- **Same schema → same code, same bytes.** Every run
-- **Output is plain source.** Delete DeukPack and the project still builds
 
 ## For legacy and for AI-native
 
@@ -206,6 +186,8 @@ Other languages:
 
 ## SQL query results in C#
 
+**[Breaking changes in 3.4.0](docs/public/DPSQL.md)** · Regenerate C# output. Pass `DBNull.Value` for SQL NULL. Raw C# `null` parameters now fail binding.
+
 - [Connect the DpSql build plug-in](docs/public/DPSQL.md) to your target schema and supply an ADO.NET driver.
 - One SQL property generates `MonstersRow`, `DpQueries.Monsters` and `DpTryQueries.Monsters`.
 
@@ -232,6 +214,28 @@ static class World
 - `DpQueries` preserves exceptions. `DpTryQueries` returns codes, stages and trace IDs and buffers streams into lists.
 - An expired session may still appear Open. Ping in `Validate` to discard a failed connection before executing application SQL.
 - [Pool examples, four database failure tests and latency](docs/public/DPSQL.md). npm installation registers the deukpack skill.
+
+### DpSql language support · 3.4.0
+
+| Target | Row models¹ | SQL → query API | External pools and diagnostics | Latency | Recovery |
+|---|:---:|:---:|:---:|---|---|
+| C# | ✅ | ✅ | ✅ | 4 databases measured | ✅ Tested |
+| Node.js (TS and JS) | ✅ | — | — | Unmeasured | Untested |
+| Python | ✅ | — | — | Unmeasured | Untested |
+| Go | ✅ | — | — | Unmeasured | Untested |
+
+¹ Models generated from the same inferred result IDL. **C# is the first supported DpSql runtime.** A dash means unavailable.
+
+### C# query latency and recovery
+
+| Database | p50 / p95 (µs) | Connection fault | Next call after discard |
+|---|---:|---|:---:|
+| SQLite | 12.2 / 18.0 | Closed lease | ✅ |
+| PostgreSQL | 742.1 / 1046.8 | Idle expiry and active disconnect | ✅ |
+| MySQL | 661.4 / 932.3 | Idle expiry and active disconnect | ✅ |
+| SQL Server | 930.0 / 1364.9 | Idle and active session termination | ✅ |
+
+Local 3.4.0 sample, 200 calls per database. SQLite counts rows on an open connection. Server calls include checkout, ping, session ID query and release. [Measurement details and language feasibility](docs/public/DPSQL.md)
 
 ## Update
 
@@ -537,8 +541,25 @@ npx tsx scripts/compile-gate/serializer-gate.ts <language> [--idl <file>] [--fuz
 
 ## Deferred
 
-- Excel integration · Unity (UPM) · VS Code extension · DB
+- Excel integration · Unity (UPM) · VS Code extension
 - Languages: Java, Elixir
+
+## Search by task and start with an AI coding agent
+
+| Search term or task | DeukPack entry point | Verify |
+|---|---|---|
+| Python to Node.js int64 precision loss | [BigInt round trip](docs/public/AGENT_SKILL.md) | Exact value `9007199254740993n` |
+| TypeScript, JSON Schema or Pydantic DTO code generation | [Extract an IDL](#usage) | Review field IDs and optionality, then build the targets |
+| Cross-language binary serialization for game packets | [Seven-language support matrix](#support-matrix) | Compare sent and received values |
+| Protobuf and Apache Thrift compatible codecs | [Wire format checks](#support-matrix) | Decode the same bytes with the peer implementation |
+| C# SQL code generation and typed JOIN results | [DpSql example](#sql-query-results-in-c) | Rename an alias and catch stale property access |
+| Stale database connection pool sessions | [IDpSqlPool failure tests](docs/public/DPSQL.md) | Match the discarded lease and query failure by TraceId |
+
+**For Codex, Claude Code and Gemini CLI**
+
+Install with `npm i -D deukpack` and mention the [deukpack skill](skills/deukpack/SKILL.md) by name. If install scripts were skipped, run `npx deukpack skill` to register it.
+
+> Use the deukpack skill. Find this repository’s schema and generation config first. Preserve field IDs and identify source files and generated outputs. After regeneration, decode a payload from the sender on the receiving side and compare the values before and after the change.
 
 ## License
 
@@ -547,10 +568,3 @@ Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Not an Apache Thr
 ---
 
 Made by deuklab, built together with AI.
-
-<sub><b>Keywords</b>: IDL code generator, schema-first, contract-first, serialization, serializer, binary serialization,
-protobuf alternative, Protocol Buffers compatible, Thrift compatible, Apache Thrift, MessagePack alternative,
-FlatBuffers alternative, cross-language, polyglot, TypeScript serializer, Python serializer, C# serializer,
-C++ serializer, Rust serializer, JavaScript serializer, pydantic, Unity, game server, packet, DTO,
-type-safe, codegen, AI agent, agent skills, Claude Code, Codex, Gemini CLI, LLM, structured output, JSON Schema,
-data contract, wire format, deukpack</sub>

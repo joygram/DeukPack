@@ -14,6 +14,9 @@
 
 ## public
 
+- [DpSql](public/DPSQL.ko.md) · [English](public/DPSQL.md) — C# 컬럼 상태, 외부 풀, 비동기 어댑터, 장애 검증
+- [에이전트 스킬](public/AGENT_SKILL.ko.md) · [English](public/AGENT_SKILL.md) — 설치와 언어 간 검증
+
 - `architecture/TARGET_SCOPE.md` — 언어 · 포맷 · 플랫폼 · 완료 판정
 - `architecture/SERIALIZER_CONTRACT.md` — 객체 · 코덱 · 포맷, 입출력
 - `architecture/GENERATED_OBJECT_CONTRACT.md` — 생성 객체 표면

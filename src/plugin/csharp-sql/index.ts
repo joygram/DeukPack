@@ -35,7 +35,9 @@ function sqlite(file: string, queries: Query[]) {
     for (const q of queries) {
       try {
         const stmt = db.prepare(q.sql);
-        if (stmt.sourceSQL.trim() !== q.sql.trim()) throw new Error('expected one statement');
+        // SQLite stops at the first statement. Only SQL trivia may follow it.
+        const tail = q.sql.slice(stmt.sourceSQL.length);
+        if (!q.sql.startsWith(stmt.sourceSQL) || !/^(?:\s|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/.test(tail)) throw new Error('expected one statement');
         q.columns = stmt.columns();
       } catch (e) { throw new Error(q.location + ': ' + e); }
     }
@@ -103,7 +105,7 @@ export function sqlQueries(args: string[]) {
   }
   const idl = 'namespace ' + ns + '\n\n' + queries.map(q => record(q, target)).join('\n\n') + '\n';
   const schema = loadSchemaFromSource(idl, 'queries.deuk');
-  const output = generate(schema, 'csharp', { templateRoot: templates, serializer: false, gateArtifacts: false, database: 'sql' });
+  const output = generate(schema, 'csharp', { templateRoot: templates, serializer: false, gateArtifacts: false, database: 'sql', strictSqlProjection: true });
   const records = schema.records.map(projectCsharpRecord);
   const methods = queries.map((q, i) => {
     const row = records[i]!.recordName;

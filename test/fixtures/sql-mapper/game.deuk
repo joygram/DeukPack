@@ -14,3 +14,7 @@ record Monster {
 record Total {
   1> required int64 total_count
 }
+record Collision {
+  1> optional string name
+  2> optional string name_column
+}
