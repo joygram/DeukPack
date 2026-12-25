@@ -18,12 +18,16 @@ export interface SqliteColumn {
 }
 
 export interface SqliteLookup {
+  readonly name: string;
   readonly columns: readonly SqliteColumn[];
   readonly unique: boolean;
   readonly selectSql: string;
 }
 
 export interface SqliteTable {
+  readonly definitions: readonly string[];
+  readonly defaults: readonly (string | undefined)[];
+  readonly foreignKeys: readonly { column: string; table: string; target: string }[];
   readonly record: CanonicalRecord;
   readonly name: string;
   readonly columns: readonly SqliteColumn[];
@@ -178,6 +182,7 @@ function planTable(
   // one group per [index] / [unique]; fields that share a name are one index over several columns
   const groups = new Map<string, { name: string; unique: boolean; columns: SqliteColumn[] }>();
   const references: string[] = [];
+  const foreignKeys: { column: string; table: string; target: string }[] = [];
   for (const column of columns) {
     const at = `${where} field ${column.name}`;
     for (const tag of tagsOf(column.field.attributes.neutral, FIELD_TAGS, at)) {
@@ -203,9 +208,9 @@ function planTable(
         const uniqueAlone = targetField.attributes.neutral.some((text) => text.trim().toLowerCase() === 'unique');
         if (!alone && !uniqueAlone) throw new SqlitePlanError(`${at}: ${tag.argument} is neither the whole key nor [unique]`);
         if (storageOf(targetField, at) !== column.storage) throw new SqlitePlanError(`${at}: ${tag.argument} is of another type`);
-        references.push(
-          `FOREIGN KEY (${quote(column.name)}) REFERENCES ${quote(tableName(target))} (${quote(columnName(targetField, at))})`,
-        );
+        const fk = { column: column.name, table: tableName(target), target: columnName(targetField, at) };
+        foreignKeys.push(fk);
+        references.push(`FOREIGN KEY (${quote(fk.column)}) REFERENCES ${quote(fk.table)} (${quote(fk.target)})`);
       }
     }
   }
@@ -213,12 +218,15 @@ function planTable(
   const list = (some: readonly SqliteColumn[]): string => some.map((column) => quote(column.name)).join(', ');
   const match = (some: readonly SqliteColumn[]): string =>
     some.map((column, index) => `${quote(column.name)} = ?${index + 1}`).join(' AND ');
-  const definitions = columns.map((column) => {
+  const defaults = columns.map((column) => {
     const value = column.field.default;
+    return value.kind === 'value' ? literalOf(value.value, enums, `${where} field ${column.name}`) : undefined;
+  });
+  const definitions = columns.map((column, i) => {
     return [
       `${quote(column.name)} ${column.storage}`,
       ...(column.nullable ? [] : ['NOT NULL']),
-      ...(value.kind === 'value' ? [`DEFAULT ${literalOf(value.value, enums, `${where} field ${column.name}`)}`] : []),
+      ...(defaults[i] !== undefined ? [`DEFAULT ${defaults[i]}`] : []),
     ].join(' ');
   });
   const selectSql = `SELECT ${list(columns)} FROM ${quote(name)}`;
@@ -231,12 +239,16 @@ function planTable(
     if (seen.has(id)) throw new SqlitePlanError(`${where}: two indexes over (${id})`);
     seen.add(id);
     return {
+      name: `${name}_${group.name}`,
       columns: group.columns,
       unique: group.unique,
       selectSql: `${selectSql} WHERE ${match(group.columns)}${group.unique ? '' : orderSql}`,
     };
   });
   return {
+    definitions,
+    defaults,
+    foreignKeys,
     record,
     name,
     columns,
@@ -245,9 +257,9 @@ function planTable(
     createSql: [
       // STRICT: a column holds the declared type and nothing else, so a typed read cannot meet another one
       `CREATE TABLE IF NOT EXISTS ${quote(name)} (${[...definitions, `PRIMARY KEY (${list(key)})`, ...references].join(', ')}) STRICT`,
-      ...[...groups.values()].map(
+      ...lookups.map(
         (group) =>
-          `CREATE ${group.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${quote(`${name}_${group.name}`)} ON ${quote(name)} (${list(group.columns)})`,
+          `CREATE ${group.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${quote(group.name)} ON ${quote(name)} (${list(group.columns)})`,
       ),
     ],
     selectSql,

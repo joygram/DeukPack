@@ -1,7 +1,7 @@
 {
   "name": "deukpack",
-  "version": "3.4.0",
-  "description": "Code generation CLI and skill for AI coding agents. Generate shared DTOs and binary codecs for TypeScript, JavaScript, Python, C#, C++, Rust and Go, or typed C# SQL queries with DpSql.",
+  "version": "3.5.0",
+  "description": "Code generation CLI and skill for shared DTOs, binary codecs, typed C# SQL queries, entity DDL and database migration scripts with DpSql.",
   "main": "dist/index.js",
   "exports": {
     ".": {
@@ -65,6 +65,10 @@
     "dto",
     "type-safe",
     "dpsql",
+    "migrations",
+    "flyway",
+    "liquibase",
+    "dbmate",
     "sql-codegen",
     "int64",
     "binary-serialization",
@@ -76,9 +80,11 @@
   "author": "deuklab",
   "license": "Apache-2.0",
   "dependencies": {
+    "cross-spawn": "^7.1.2",
     "handlebars": "^4.7.9"
   },
   "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^20.19.0",
     "csv-parse": "^6.2.1",
     "node-int64": "^0.4.0",

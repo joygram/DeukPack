@@ -1,5 +1,45 @@
 # DpSql 설계와 C# 프로젝트 연결
 
+## DpSql 3.5.0 · DDL과 마이그레이션
+
+- 원천은 `entity`와 고정 필드 번호. 이전 버전 IDL과 import 의존성 함께 보관
+- `ddl` 단독 실행 시 최초 DDL, `--from` 사용 시 변경 SQL만 출력. 기존 파일 덮어쓰기 차단
+- 아래 SQLite 단독 SQL과 PostgreSQL Flyway 예시는 독립 경로
+
+```sh
+deukpack sql ddl v1.deuk --target sqlite --out initial.sql
+deukpack sql migration check v1.deuk --target sqlite --database existing.db
+deukpack sql migration add Init v1.deuk --target postgres --migrator flyway --version 0001 --out migrations
+deukpack sql migration add AddPrice v2.deuk --from v1.deuk --target postgres --migrator flyway --version 0002 --out migrations
+deukpack sql migration status --target postgres --migrator flyway --out migrations
+deukpack sql migration apply --target postgres --migrator flyway --out migrations
+deukpack sql migration validate --target postgres --migrator flyway --out migrations
+```
+
+| Adapter | Targets | Output | Runner |
+|---|---|---|---|
+| flyway | sqlite, postgres, mysql, mssql | V0001__Init.sql | FLYWAY_URL · info/migrate/validate |
+| liquibase | sqlite, postgres, mysql, mssql | changelog.xml + changes/0001_Init.sql | LIQUIBASE_COMMAND_URL · status/update/validate |
+| dbmate | sqlite, postgres, mysql | 0001_Init.sql · up/down | DATABASE_URL · status/migrate --strict |
+| wrangler | sqlite (D1) | 0001_Init.sql | --database DB · list/apply --local |
+| native | sqlite | 0001_Init.cs | Migration0001.Apply(db) |
+
+### 운영 조건
+
+- DB·도구별 전용 폴더, 고정 자릿수 증가 버전, 도구 CLI는 PATH에 설치. 연결 정보는 도구별 환경 설정 사용
+- 기존 DB는 관리 대상 스키마 대조 후 해당 도구에서 기준선 등록. 자동 기준선 등록 없음
+- SQLite `check`는 Node 22.13+ 권장. 테이블 옵션·컬럼·PK·FK·인덱스 대조. 트리거·CHECK 식 제외
+- Wrangler는 Worker 루트에서 `--out migrations --database DB` 사용. 원격 적용은 Wrangler에서 별도 수행
+- 내장 SQLite는 같은 네임스페이스의 생성 드라이버와 함께 컴파일. 최초 버전부터 순서대로 Apply 호출. 트랜잭션·체크섬·이력 내장
+
+### 변경 범위
+
+- 신규 테이블, 선택 또는 기본값 있는 컬럼 추가, 같은 번호의 컬럼 이름 변경, 인덱스 변경
+- 테이블·컬럼 삭제, 타입·기본값·키·FK 변경은 직접 작성 필요. 기존 적용 파일 수정 금지
+- 이전 생성 파일의 스키마 해시와 `--from` 대조. 외부 작성 파일의 스키마는 별도 확인
+- MySQL 8.0.13+ 기준. 인덱스 문자열은 MySQL VARCHAR(191), SQL Server NVARCHAR(450). 복합키 길이 확인 필요
+- 전진 전용. dbmate down은 이력 삭제 전 중단. MySQL DDL 중간 실패 시 실제 상태 대조 필요
+
 ## DpSql 3.4.0 · 호환성 변경
 
 - **재생성 필수** · 패키지 업데이트 후 C# 프로젝트 재빌드. 기존 IDL 방식은 `deukpack gen` 재실행

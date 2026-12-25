@@ -24,6 +24,7 @@ import {
 } from '../idl-codegen/Generator';
 
 import { schemaFromSources } from '../schema-infer';
+import { migrationCommand } from './migration';
 
 const CONFIG_FILE = 'deukpack.json';
 // the skill this package ships; register-skill copies it into each agent's skill folder
@@ -35,6 +36,10 @@ usage:
   deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--enum-text <rule>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
   deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>] [--enum-text <rule>] [--database <${DATABASES.join('|')}>] [--sqlite-library <name>]
+  deukpack sql ddl <schema.deuk> --target <sqlite|mysql|postgres|mssql> [--from old.deuk] --out <file.sql>
+  deukpack sql migration check <schema.deuk> --target sqlite --database <existing.db>
+  deukpack sql migration add <name> <schema.deuk> --version <digits> --target <db> --migrator <flyway|liquibase|dbmate|wrangler|native> [--from old.deuk] --out <directory>
+  deukpack sql migration <status|validate|apply> --migrator <tool> --target <db> --out <directory> [--database <D1 binding>]
   deukpack sql <csharp-dir> --target <sqlite|mysql|postgres|mssql> [--sqlite <schema.db>] --out <generated-dir> [--namespace <ns>]
   deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
   deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
@@ -389,6 +394,7 @@ function main(argv: string[]): void {
     return;
   }
   if (argv[0] === 'init') return init(argv.slice(1));
+  if (argv[0] === 'sql' && ['ddl', 'migration'].includes(argv[1] ?? '') && !argv[2]?.startsWith('--')) return migrationCommand(argv.slice(1));
   if (argv[0] === 'sql') return (require('../plugin/csharp-sql') as typeof import('../plugin/csharp-sql')).sqlQueries(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
   if (argv[0] === 'native') return nativeWheel(argv.slice(1));

@@ -4,6 +4,8 @@
 
 <h1 align="center">DeukPack</h1>
 
+**[3.5.0 · Entity DDL and migrations](docs/public/DPSQL.md)** · Flyway · Liquibase · dbmate · Wrangler D1 · C# SQLite
+
 <p align="center"><b>Code generation CLI for AI coding agents · Shared DTOs · Binary serialization · C# SQL mapping</b><br>
 Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
 

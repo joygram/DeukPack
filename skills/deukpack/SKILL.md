@@ -117,6 +117,13 @@ Only C# has a DpSql runtime. Node.js, Python and Go can generate models from inf
 - Give JOIN columns unique AS names. Declare expression types with a SQL line like `-- dp: total int64`. Bind parameters separately. Test generated calls against the chosen provider.
 - Keep query outputs separate from other generated directories. Do not edit inferred queries.deuk.
 
+## DpSql entity migrations (3.5.0)
+
+- `deukpack sql ddl schema.deuk --target sqlite --out initial.sql` or add `--from previous.deuk` for delta SQL.
+- `deukpack sql migration add AddPrice next.deuk --from previous.deuk --version 0002 --target postgres --migrator flyway --out migrations`. Omit --from for the first version.
+- Choose one of flyway, liquibase, dbmate, wrangler or native per directory. Preserve field ids, previous imports and applied files.
+- Review SQL before applying. Verify the connection independently. Consult docs/public/DPSQL.md for runner setup, provider limits and SQLite checks.
+
 ## DpSql runtime and validation (3.4.0)
 
 - Implement generated IDpSqlPool for a custom ADO.NET pool or use DpSqlPool callbacks. Rent an exclusive open connection. Validate with a bounded ping. State can stay Open after idle expiry.

@@ -1,5 +1,45 @@
 # DpSql for C#
 
+## DpSql 3.5.0 DDL and migrations
+
+- Declare tables with `entity`. Preserve field numbers and keep each IDL revision with its imports.
+- Use `ddl` for initial SQL or add `--from` for a delta. Existing files are never overwritten.
+- The standalone SQLite and PostgreSQL Flyway examples below are independent.
+
+```sh
+deukpack sql ddl v1.deuk --target sqlite --out initial.sql
+deukpack sql migration check v1.deuk --target sqlite --database existing.db
+deukpack sql migration add Init v1.deuk --target postgres --migrator flyway --version 0001 --out migrations
+deukpack sql migration add AddPrice v2.deuk --from v1.deuk --target postgres --migrator flyway --version 0002 --out migrations
+deukpack sql migration status --target postgres --migrator flyway --out migrations
+deukpack sql migration apply --target postgres --migrator flyway --out migrations
+deukpack sql migration validate --target postgres --migrator flyway --out migrations
+```
+
+| Adapter | Targets | Output | Runner |
+|---|---|---|---|
+| flyway | sqlite, postgres, mysql, mssql | V0001__Init.sql | FLYWAY_URL · info/migrate/validate |
+| liquibase | sqlite, postgres, mysql, mssql | changelog.xml + changes/0001_Init.sql | LIQUIBASE_COMMAND_URL · status/update/validate |
+| dbmate | sqlite, postgres, mysql | 0001_Init.sql · up/down | DATABASE_URL · status/migrate --strict |
+| wrangler | sqlite (D1) | 0001_Init.sql | --database DB · list/apply --local |
+| native | sqlite | 0001_Init.cs | Migration0001.Apply(db) |
+
+### Running tools
+
+- Use a dedicated directory per database and tool. Keep version numbers increasing and fixed width. Install the runner on PATH and configure its connection separately.
+- Compare existing schemas before baselining with the chosen runner. No automatic baseline.
+- SQLite `check` uses Node 22.13+ and compares managed table options, columns, keys, references and indexes. It excludes triggers and CHECK expressions.
+- Run Wrangler from the Worker root with `--out migrations --database DB`. Use Wrangler directly for remote deployments.
+- Compile native steps with the generated SQLite driver in the same namespace. Call Apply in order from the first version. Each step checks history and checksum within a transaction.
+
+### Forward changes
+
+- Add tables, optional or defaulted columns, rename by stable field number and change indexes.
+- Review removals, type, default, key and foreign key changes manually. Never edit applied files.
+- The last generated migration carries a schema fingerprint for comparison with `--from`. Check third-party migrations separately.
+- Target MySQL 8.0.13+. Indexed strings use MySQL VARCHAR(191) or SQL Server NVARCHAR(450). Check composite key length limits.
+- Forward only. dbmate down fails before removing history. Inspect the live schema after partial MySQL DDL failures.
+
 [한국어 설계와 사용법](DPSQL.ko.md)
 
 Use a query property when SQL determines the result shape. Use an IDL record when you already own the contract. Both paths generate direct C# setters. The optional build plug-in keeps the database drivers out of the standard IDL build.

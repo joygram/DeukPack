@@ -4,6 +4,8 @@
 
 <h1 align="center">DeukPack</h1>
 
+**[3.5.0 · Entity 기반 DDL과 마이그레이션](docs/public/DPSQL.ko.md)** · Flyway · Liquibase · dbmate · Wrangler D1 · C# SQLite
+
 <p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI · 공유 DTO · 바이너리 직렬화 · C# SQL 매핑</b><br>
 Codex · Claude Code · Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
 
