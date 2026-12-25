@@ -12,7 +12,38 @@
 <p align="center">protobuf 호환보다 <b>최대 21배</b> 빠름 | JSON 보다 <b>최대 37배</b> 빠름 | 7언어 × 6포맷 교차 검증 | 런타임 의존 0</p>
 
 
+**[DpSql 3.3.1](docs/public/DPSQL.ko.md) · SQL 한 번으로 C# 결과 타입과 조회 메서드까지 생성**
+
 [![DeukPack 스킬의 타입과 코덱 생성, 스키마 입력, 포맷 호환성과 dppack 성능](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
+
+## DpSql로 달라지는 C# 데이터베이스 개발
+
+- **JOIN 결과도 바로 C# 타입으로** · `SELECT … AS zone_name` → `row.ZoneName`. 결과 클래스와 열별 매핑 코드 자동 생성
+- **배포 전에 쿼리 변경 확인** · 중복 열은 빌드에서 진단. 별칭 변경 후 이전 프로퍼티를 읽는 호출부는 컴파일에서 검출
+- **기존 풀과 드라이버 유지** · SQLite·PostgreSQL·MySQL·SQL Server 중 대상 DB 선택. 외부 풀은 생성된 `IDpSqlPool`에 연결
+- **장애 원인을 한 번에 추적** · 대여 실패와 실행 중 단절을 구분하고 호출부와 연결 폐기 기록을 같은 `TraceId`로 연결
+
+### DpSql 언어별 지원 현황 · 3.3.1
+
+| 대상 | 결과 모델¹ | SQL → 조회 API | 외부 풀·오류 추적 | 지연 시간 | 장애 복구 |
+|---|:---:|:---:|:---:|---|---|
+| C# | ✅ | ✅ | ✅ | 4종 DB 실측 | ✅ 검증 |
+| Node.js (TS·JS) | ✅ | — | — | 미측정 | 미검증 |
+| Python | ✅ | — | — | 미측정 | 미검증 |
+| Go | ✅ | — | — | 미측정 | 미검증 |
+
+¹ 같은 조회에서 추론한 IDL로 모델 생성 확인. **DpSql 실행 플러그인은 C# 우선 지원**. — = 현재 미지원.
+
+### C# 조회 지연과 장애 복구
+
+| DB | p50 / p95 (µs) | 연결 장애 재현 | 폐기 후 다음 조회 |
+|---|---:|---|:---:|
+| SQLite | 11.5 / 14.7 | 닫힌 연결 대여 | ✅ |
+| PostgreSQL | 467.8 / 709.6 | 유휴 만료·실행 중 단절 | ✅ |
+| MySQL | 354.4 / 553.9 | 유휴 만료·실행 중 단절 | ✅ |
+| SQL Server | 994.9 / 1302.3 | 유휴·실행 중 강제 종료 | ✅ |
+
+로컬 200회 표본. SQLite는 열린 연결의 COUNT, 서버는 풀 대여·응답 검사·세션 ID 조회·반환 포함. [측정 조건과 언어별 확장 검토](docs/public/DPSQL.ko.md)
 
 ## AI 시대에 왜 득팩인가
 
@@ -171,6 +202,35 @@ back = HeroCodec.unpack(data, "dppack")       # Hero
 - Node.js 18 이상. CLI 에만 필요
 - `generated/` = 객체 + 코덱 + 런타임. 앱에 따로 설치할 것 없음
 - 언어별 호출 = [생성 코드 쓰기](#생성-코드-쓰기)
+
+## C# SQL 조회
+
+- [DpSql 빌드 플러그인 연결](docs/public/DPSQL.ko.md) → 대상 DB 스키마와 ADO.NET 드라이버 준비
+- 아래 SQL 프로퍼티 하나에서 `MonstersRow`, `DpQueries.Monsters`, `DpTryQueries.Monsters` 생성
+
+```csharp
+using Dp.Queries;
+
+static class World
+{
+    [DpQuery("many")]
+    public static string Monsters => """
+        SELECT m.name, z.name AS zone_name
+        FROM monster m LEFT JOIN zone z ON z.id = m.zone_id
+        """;
+
+    public static void Show(IDpSqlPool pool)
+    {
+        foreach (var row in DpQueries.Monsters(pool))
+            System.Console.WriteLine($"{row.Name} · {row.ZoneName ?? "—"}");
+    }
+}
+```
+
+- `one` 단건 · `many` 목록 · `stream` 지연 열거. 기존 IDL에 매핑할 때는 `--database sql`
+- `DpQueries` → 원본 예외 유지. `DpTryQueries` → 오류 코드·단계·추적 ID 반환, 스트림은 목록으로 수집
+- 만료 세션도 Open으로 보일 수 있음. `Validate`에서 서버 응답 검사 → 실패 시 업무 SQL 실행 전 `Discard`
+- [외부 풀 예제·4종 DB 장애 재현·지연 시간](docs/public/DPSQL.ko.md) · npm 설치 시 deukpack 스킬 등록
 
 ## 업데이트
 

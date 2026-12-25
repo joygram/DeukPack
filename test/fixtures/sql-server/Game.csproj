@@ -1,0 +1,15 @@
+<Project Sdk="Godot.NET.Sdk/4.8.0">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);$(DPSQL_TEST_TARGET)</DefineConstants>
+    <DpSqlTarget>$(DPSQL_TEST_TARGET)</DpSqlTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Condition="'$(DpSqlTarget)' == 'mssql'" Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageReference Condition="'$(DpSqlTarget)' == 'mysql'" Include="MySqlConnector" Version="2.6.2" />
+  </ItemGroup>
+  <Import Project="../../templates/sql-scan/DeukPack.Sql.targets" />
+</Project>

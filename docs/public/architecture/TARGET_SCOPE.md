@@ -9,7 +9,8 @@
 - 그 밖 언어 코드 → `.deuk` = 스킬 안내로 에이전트가 작성, `gen` 통과로 확정
 - 생성 단위, 모듈 이름 = namespace (`SERIALIZER_CONTRACT.md` 생성 단위)
 - serializer 출력 = 바이트 · 스트림 · 파일
-- 그 밖(DB·Excel·UPM·VSCode·MCP)은 ext → 보류
+- `entity` 선언 → DB 표 정의 + 형 있는 행 읽기, 쓰기 (요청한 경우만, 아래 DB)
+- 그 밖(Excel·UPM·VSCode·MCP)은 ext → 보류
 
 ## 언어
 
@@ -48,6 +49,18 @@
 - 파일: 스트림의 파일 바인딩
 - 계약 = `SERIALIZER_CONTRACT.md`
 
+## DB
+
+| 키 | 대상 | 언어 |
+|---|---|---|
+| `sqlite` | SQLite 3.37 이상 (`STRICT` 표) | `csharp` |
+
+- 표 하나 = `entity` 하나. 문법, 태그 = [IDL.md](../IDL.md) DB 표
+- 생성물 = 표와 인덱스 정의, 키 조회, 인덱스 조회, 조건 조회, 추가, 갱신, 삭제
+- 드라이버 = 생성물에 포함. SQLite 네이티브 라이브러리는 앱이 준비
+- 범위 밖 = 표 구조 변경(마이그레이션), 조인, 객체 추적
+- 칸 완료 = 실제 DB 파일에 쓰고 읽어 필드별로 대조하는 게이트 exit 0 (`verify` 의 `sqlite`)
+
 ## 완료 판정
 
 - 칸 = 언어 × 포맷
@@ -79,5 +92,5 @@
 - `pending/feature` (Excel)
 - `pending/plugin` (UPM · VSCode)
 - `pending/idl` (메시지 · 테이블용 코어 IDL)
-- DB · ORM · MCP 연동
+- SQLite 밖의 DB, MCP 연동
 - 언어 Java, Elixir

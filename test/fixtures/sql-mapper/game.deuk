@@ -1,0 +1,16 @@
+namespace game
+enum Grade {
+  Bronze = 0
+  Silver = 1
+}
+record Monster {
+  1> required int32 cid
+  2> string name
+  3> int32 level = 7
+  4> optional int64 hp
+  5> Grade grade
+  6> optional binary icon
+}
+record Total {
+  1> required int64 total_count
+}

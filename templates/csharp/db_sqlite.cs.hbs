@@ -1,0 +1,113 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+
+namespace {{namespaceName}}
+{
+using {{sharedNamespace}};
+{{#each tables}}
+
+// Rows of table {{{nameLiteral}}} as {{recordName}}.
+public static class {{tableClass}}
+{
+    public const string Name = {{{nameLiteral}}};
+
+    // The table, then its indexes. Each one leaves an existing table or index as it is.
+    public static readonly IReadOnlyList<string> CreateSql = new[]
+    {
+{{#each createSql}}
+        {{{this}}},
+{{/each}}
+    };
+
+    private const string SelectSql = {{{selectSql}}};
+    private const string OrderSql = {{{orderSql}}};
+    private const string FindSql = {{{findSql}}};
+    private const string InsertSql = {{{insertSql}}};
+    private const string UpsertSql = {{{upsertSql}}};
+    private const string DeleteSql = {{{deleteSql}}};
+
+    public static void Create(DpSqlite db)
+    {
+        foreach (var sql in CreateSql) db.Execute(sql);
+    }
+
+    // The current row of a statement that selects every column in declaration order.
+    public static {{recordName}} Read(DpSqliteStatement row)
+    {
+        return new {{recordName}}
+        {
+{{#each columns}}
+            {{memberName}} = {{#if nullable}}row.IsNull({{index}}) ? default({{{declaredType}}}?) : {{/if}}{{#if isBool}}row.Int64({{index}}) != 0{{/if}}{{#if isEnum}}({{{declaredType}}})checked((int)row.Int64({{index}})){{/if}}{{#if isWhole}}checked(({{{declaredType}}})row.Int64({{index}})){{/if}}{{#if isLong}}row.Int64({{index}}){{/if}}{{#if isFloat}}({{{declaredType}}})row.Double({{index}}){{/if}}{{#if isText}}row.Text({{index}}){{/if}}{{#if isBlob}}row.Blob({{index}}){{/if}},
+{{/each}}
+        };
+    }
+
+    public static List<{{recordName}}> All(DpSqlite db)
+    {
+        using var rows = db.Prepare(SelectSql + OrderSql);
+        return ReadAll(rows);
+    }
+
+    // condition: the SQL after WHERE, with ?1, ?2 ... for the values that bind sets.
+    public static List<{{recordName}}> Where(DpSqlite db, string condition, Action<DpSqliteStatement>? bind = null)
+    {
+        using var rows = db.Prepare(SelectSql + " WHERE " + condition);
+        bind?.Invoke(rows);
+        return ReadAll(rows);
+    }
+
+    public static {{recordName}}? Find(DpSqlite db{{#each key}}, {{{declaredType}}} {{parameterName}}{{/each}})
+    {
+        using var row = db.Prepare(FindSql);
+{{#each key}}
+        row.Bind({{bindIndex}}, {{#if isBool}}{{parameterName}} ? 1L : 0L{{else}}{{#if isEnum}}(long){{parameterName}}{{else}}{{parameterName}}{{/if}}{{/if}});
+{{/each}}
+        return row.Step() ? Read(row) : null;
+    }
+{{#each lookups}}
+
+    public static {{#if unique}}{{../recordName}}?{{else}}List<{{../recordName}}>{{/if}} {{methodName}}(DpSqlite db{{#each parameters}}, {{{declaredType}}} {{parameterName}}{{/each}})
+    {
+        using var rows = db.Prepare({{{sql}}});
+{{#each parameters}}
+        rows.Bind({{bindIndex}}, {{#if isBool}}{{parameterName}} ? 1L : 0L{{else}}{{#if isEnum}}(long){{parameterName}}{{else}}{{parameterName}}{{/if}}{{/if}});
+{{/each}}
+        return {{#if unique}}rows.Step() ? Read(rows) : null{{else}}ReadAll(rows){{/if}};
+    }
+{{/each}}
+
+    public static void Insert(DpSqlite db, {{recordName}} row) => Write(db, InsertSql, row);
+
+    // Adds the row, or replaces every column of the row that has its key.
+    public static void Upsert(DpSqlite db, {{recordName}} row) => Write(db, UpsertSql, row);
+
+    // true when a row had the key
+    public static bool Delete(DpSqlite db{{#each key}}, {{{declaredType}}} {{parameterName}}{{/each}})
+    {
+        using var row = db.Prepare(DeleteSql);
+{{#each key}}
+        row.Bind({{bindIndex}}, {{#if isBool}}{{parameterName}} ? 1L : 0L{{else}}{{#if isEnum}}(long){{parameterName}}{{else}}{{parameterName}}{{/if}}{{/if}});
+{{/each}}
+        row.Step();
+        return db.Changes > 0;
+    }
+
+    private static List<{{recordName}}> ReadAll(DpSqliteStatement rows)
+    {
+        var list = new List<{{recordName}}>();
+        while (rows.Step()) list.Add(Read(rows));
+        return list;
+    }
+
+    private static void Write(DpSqlite db, string sql, {{recordName}} row)
+    {
+        using var write = db.Prepare(sql);
+{{#each columns}}
+        write.Bind({{bindIndex}}, {{#if isBool}}{{#if nullable}}row.{{memberName}}.HasValue ? (row.{{memberName}}.Value ? 1L : 0L) : default(long?){{else}}row.{{memberName}} ? 1L : 0L{{/if}}{{else}}{{#if isEnum}}(long{{#if nullable}}?{{/if}})row.{{memberName}}{{else}}row.{{memberName}}{{/if}}{{/if}});
+{{/each}}
+        write.Step();
+    }
+}
+{{/each}}
+}

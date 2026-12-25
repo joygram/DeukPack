@@ -1,0 +1,334 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace {{namespaceName}}
+{
+public sealed class DpSqliteError : Exception
+{
+    // SQLite's extended result code; 0 when the value read is not of the declared type
+    public int Code { get; }
+
+    public DpSqliteError(int code, string message, string sql)
+        : base($"[sqlite {code}] {message}: {sql}")
+    {
+        Code = code;
+    }
+}
+
+public enum DpSqliteMode
+{
+    ReadOnly = 1,
+    ReadWrite = 2,
+    ReadWriteCreate = 2 | 4,
+}
+
+// One SQLite connection. Used by one thread at a time.
+public sealed class DpSqlite : IDisposable
+{
+    internal IntPtr Handle;
+    private readonly bool _owned;
+    private readonly Dictionary<string, DpSqliteStatement> _idle = new Dictionary<string, DpSqliteStatement>();
+    internal byte[] Scratch = new byte[256];
+
+    private DpSqlite(IntPtr handle, bool owned)
+    {
+        Handle = handle;
+        _owned = owned;
+    }
+
+    // vfs: the name of a registered SQLite file system; null = the default one
+    public static DpSqlite Open(string path, DpSqliteMode mode = DpSqliteMode.ReadWriteCreate, string? vfs = null)
+    {
+        var code = DpSqliteNative.sqlite3_open_v2(Utf8(path), out var handle, (int)mode, vfs is null ? null : Utf8(vfs));
+        var db = new DpSqlite(handle, true);
+        if (code == DpSqliteNative.Ok) return db;
+        var error = db.Error(code, path);
+        db.Dispose();
+        throw error;
+    }
+
+    // Reads and writes through a connection someone else opened; Dispose leaves it open.
+    public static DpSqlite Attach(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero) throw new ArgumentException("no SQLite connection", nameof(handle));
+        return new DpSqlite(handle, false);
+    }
+
+    // Rows changed by the last insert, update or delete.
+    public int Changes => DpSqliteNative.sqlite3_changes(Live());
+
+    // Runs every statement of the text; rows are dropped.
+    public void Execute(string sql)
+    {
+        var code = DpSqliteNative.sqlite3_exec(Live(), Utf8(sql), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        if (code != DpSqliteNative.Ok) throw Error(code, sql);
+    }
+
+    // A statement ready to bind and step. Dispose hands it back, so the next Prepare of the same text does not compile it again.
+    public DpSqliteStatement Prepare(string sql)
+    {
+        Live();
+        if (_idle.Remove(sql, out var kept))
+        {
+            kept.InUse = true;
+            return kept;
+        }
+        var text = Utf8(sql);
+        var code = DpSqliteNative.sqlite3_prepare_v2(Handle, text, text.Length, out var handle, IntPtr.Zero);
+        if (code != DpSqliteNative.Ok) throw Error(code, sql);
+        if (handle == IntPtr.Zero) throw new DpSqliteError(0, "no statement", sql);
+        return new DpSqliteStatement(this, handle, sql);
+    }
+
+    // All of the work or none of it.
+    public void Transaction(Action work)
+    {
+        Execute("BEGIN IMMEDIATE");
+        try
+        {
+            work();
+            Execute("COMMIT");
+        }
+        catch
+        {
+            // some errors have ended the transaction already
+            if (DpSqliteNative.sqlite3_get_autocommit(Handle) == 0) Execute("ROLLBACK");
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Handle == IntPtr.Zero) return;
+        foreach (var statement in _idle.Values) statement.Close();
+        _idle.Clear();
+        // close_v2 waits for the statements still in use
+        if (_owned) DpSqliteNative.sqlite3_close_v2(Handle);
+        Handle = IntPtr.Zero;
+    }
+
+    internal void Return(DpSqliteStatement statement)
+    {
+        if (Handle == IntPtr.Zero || !_idle.TryAdd(statement.Sql, statement)) statement.Close();
+    }
+
+    internal DpSqliteError Error(int code, string sql)
+    {
+        if (Handle == IntPtr.Zero) return new DpSqliteError(code, "out of memory", sql);
+        var message = Marshal.PtrToStringUTF8(DpSqliteNative.sqlite3_errmsg(Handle)) ?? "";
+        return new DpSqliteError(DpSqliteNative.sqlite3_extended_errcode(Handle), message, sql);
+    }
+
+    private IntPtr Live() => Handle != IntPtr.Zero ? Handle : throw new ObjectDisposedException(nameof(DpSqlite));
+
+    private static byte[] Utf8(string text)
+    {
+        var bytes = new byte[Encoding.UTF8.GetByteCount(text) + 1];
+        Encoding.UTF8.GetBytes(text, 0, text.Length, bytes, 0);
+        return bytes;
+    }
+}
+
+public sealed class DpSqliteStatement : IDisposable
+{
+    private readonly DpSqlite _db;
+    private IntPtr _handle;
+    internal bool InUse = true;
+
+    public string Sql { get; }
+
+    internal DpSqliteStatement(DpSqlite db, IntPtr handle, string sql)
+    {
+        _db = db;
+        _handle = handle;
+        Sql = sql;
+    }
+
+    // Values are numbered from 1; null = NULL.
+    public void Bind(int index, long? value) =>
+        Check(value.HasValue
+            ? DpSqliteNative.sqlite3_bind_int64(_handle, index, value.Value)
+            : DpSqliteNative.sqlite3_bind_null(_handle, index));
+
+    public void Bind(int index, double? value) =>
+        Check(value.HasValue
+            ? DpSqliteNative.sqlite3_bind_double(_handle, index, value.Value)
+            : DpSqliteNative.sqlite3_bind_null(_handle, index));
+
+    public void Bind(int index, string? value)
+    {
+        if (value is null)
+        {
+            Check(DpSqliteNative.sqlite3_bind_null(_handle, index));
+            return;
+        }
+        var most = Encoding.UTF8.GetMaxByteCount(value.Length);
+        if (_db.Scratch.Length < most) _db.Scratch = new byte[most];
+        var length = Encoding.UTF8.GetBytes(value, 0, value.Length, _db.Scratch, 0);
+        Check(DpSqliteNative.sqlite3_bind_text(_handle, index, _db.Scratch, length, DpSqliteNative.Transient));
+    }
+
+    public void Bind(int index, byte[]? value) =>
+        Check(value is null
+            ? DpSqliteNative.sqlite3_bind_null(_handle, index)
+            : value.Length == 0
+                ? DpSqliteNative.sqlite3_bind_zeroblob(_handle, index, 0)
+                : DpSqliteNative.sqlite3_bind_blob(_handle, index, value, value.Length, DpSqliteNative.Transient));
+
+    // true = there is a row to read; false = the statement is done
+    public bool Step()
+    {
+        var code = DpSqliteNative.sqlite3_step(_handle);
+        if (code == DpSqliteNative.Row) return true;
+        if (code == DpSqliteNative.Done) return false;
+        throw _db.Error(code, Sql);
+    }
+
+    // Columns are numbered from 0. A value of another type than the one asked for is an error, NULL included.
+    public bool IsNull(int column) => DpSqliteNative.sqlite3_column_type(_handle, column) == DpSqliteNative.Null;
+
+    public long Int64(int column)
+    {
+        Expect(column, DpSqliteNative.Integer);
+        return DpSqliteNative.sqlite3_column_int64(_handle, column);
+    }
+
+    public double Double(int column)
+    {
+        // SQLite keeps a whole number of a non-STRICT table as an integer
+        if (DpSqliteNative.sqlite3_column_type(_handle, column) != DpSqliteNative.Integer) Expect(column, DpSqliteNative.Float);
+        return DpSqliteNative.sqlite3_column_double(_handle, column);
+    }
+
+    public string Text(int column)
+    {
+        Expect(column, DpSqliteNative.TextType);
+        var text = DpSqliteNative.sqlite3_column_text(_handle, column);
+        var length = DpSqliteNative.sqlite3_column_bytes(_handle, column);
+        return length == 0 ? "" : Marshal.PtrToStringUTF8(text, length);
+    }
+
+    public byte[] Blob(int column)
+    {
+        Expect(column, DpSqliteNative.BlobType);
+        var blob = DpSqliteNative.sqlite3_column_blob(_handle, column);
+        var length = DpSqliteNative.sqlite3_column_bytes(_handle, column);
+        if (length == 0) return Array.Empty<byte>();
+        var bytes = new byte[length];
+        Marshal.Copy(blob, bytes, 0, length);
+        return bytes;
+    }
+
+    public void Dispose()
+    {
+        if (!InUse) return;
+        InUse = false;
+        // reset repeats the error of a failed step, which Step has thrown already
+        DpSqliteNative.sqlite3_reset(_handle);
+        DpSqliteNative.sqlite3_clear_bindings(_handle);
+        _db.Return(this);
+    }
+
+    internal void Close()
+    {
+        DpSqliteNative.sqlite3_finalize(_handle);
+        _handle = IntPtr.Zero;
+    }
+
+    private void Expect(int column, int type)
+    {
+        var found = DpSqliteNative.sqlite3_column_type(_handle, column);
+        if (found != type) throw Mismatch(column, type, found);
+    }
+
+    private DpSqliteError Mismatch(int column, int type, int found)
+    {
+        var name = Marshal.PtrToStringUTF8(DpSqliteNative.sqlite3_column_name(_handle, column));
+        return new DpSqliteError(0, $"column {name} holds {TypeName(found)}, not {TypeName(type)}", Sql);
+    }
+
+    private static string TypeName(int type) => type switch
+    {
+        DpSqliteNative.Integer => "an integer",
+        DpSqliteNative.Float => "a real",
+        DpSqliteNative.TextType => "a text",
+        DpSqliteNative.BlobType => "a blob",
+        _ => "NULL",
+    };
+
+    private void Check(int code)
+    {
+        if (code != DpSqliteNative.Ok) throw _db.Error(code, Sql);
+    }
+}
+
+internal static class DpSqliteNative
+{
+    private const string Library = {{{libraryLiteral}}};
+
+    internal const int Ok = 0;
+    internal const int Row = 100;
+    internal const int Done = 101;
+    internal const int Integer = 1;
+    internal const int Float = 2;
+    internal const int TextType = 3;
+    internal const int BlobType = 4;
+    internal const int Null = 5;
+    // SQLite copies the value before the call returns
+    internal static readonly IntPtr Transient = new IntPtr(-1);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, byte[]? vfs);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_close_v2(IntPtr db);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr sqlite3_errmsg(IntPtr db);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_extended_errcode(IntPtr db);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_changes(IntPtr db);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_get_autocommit(IntPtr db);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr state, IntPtr error);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int length, out IntPtr statement, IntPtr tail);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_step(IntPtr statement);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_reset(IntPtr statement);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_clear_bindings(IntPtr statement);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_finalize(IntPtr statement);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_bind_int64(IntPtr statement, int index, long value);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_bind_double(IntPtr statement, int index, double value);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_bind_text(IntPtr statement, int index, byte[] value, int length, IntPtr destructor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_bind_blob(IntPtr statement, int index, byte[] value, int length, IntPtr destructor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_bind_zeroblob(IntPtr statement, int index, int length);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_bind_null(IntPtr statement, int index);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_column_type(IntPtr statement, int column);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern long sqlite3_column_int64(IntPtr statement, int column);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern double sqlite3_column_double(IntPtr statement, int column);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sqlite3_column_bytes(IntPtr statement, int column);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr sqlite3_column_name(IntPtr statement, int column);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr sqlite3_column_text(IntPtr statement, int column);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr sqlite3_column_blob(IntPtr statement, int column);
+}
+}

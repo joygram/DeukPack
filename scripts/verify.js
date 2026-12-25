@@ -31,10 +31,16 @@ const STAGE_VERIFICATIONS = new Map([
     evidence: /^\[grid\] \w+ +\|( +O +\|)* +O *$/m,
     evidenceLabel: 'at least one fully observed language row in the clause grid',
   }],
+  ['sqlite', {
+    label: 'entity rows in real SQLite files',
+    argv: [path.join(__dirname, 'checks', 'sqlite-surface.js')],
+    evidence: /^\[sqlite\] rows: [1-9]\d* expectations held/m,
+    evidenceLabel: 'count of expectations held by the generated rows',
+  }],
 ]);
 
 const STAGE_SUITES = new Map([
-  ['verify', ['audit', 'docs', 'typecheck', 'compile']],
+  ['verify', ['audit', 'docs', 'typecheck', 'compile', 'sqlite']],
 ]);
 
 function namedStages() {

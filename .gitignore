@@ -254,3 +254,4 @@ venv/
 
 # gate / bench / cli stages — all rebuildable
 test-output/
+/obj/deukpack-sql/

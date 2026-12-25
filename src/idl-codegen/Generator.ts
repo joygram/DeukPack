@@ -40,9 +40,20 @@ import { CsharpSerializerBackend } from './serializer/csharp/CsharpSerializerBac
 import { RustIdlBackend, RustSerializerBackend } from './serializer/rust/RustSerializerBackend';
 
 import { goObjects, goSerializer } from './serializer/go/GoBackend';
+import { generateCsharpSql } from './database/CsharpSqlBackend';
+import { DEFAULT_SQLITE_LIBRARY, generateCsharpSqlite } from './database/CsharpSqliteBackend';
 
 export const GENERATOR_LANGUAGES = ['typescript', 'javascript', 'python', 'cpp', 'csharp', 'rust', 'go'] as const;
 export type GeneratorLanguage = (typeof GENERATOR_LANGUAGES)[number];
+
+// The databases an `entity` can be a table of, and the languages that have typed rows for them.
+export const DATABASES = ['sqlite', 'sql'] as const;
+export type Database = (typeof DATABASES)[number];
+export const DATABASE_LANGUAGES: readonly GeneratorLanguage[] = ['csharp'];
+export function isDatabase(value: string): value is Database {
+  return (DATABASES as readonly string[]).includes(value);
+}
+export { DEFAULT_SQLITE_LIBRARY };
 
 export { CPP_ALLOCATOR_MODES, type CppAllocatorMode };
 export { ENUM_TEXT_RULES, isEnumTextRule, type EnumTextRule };
@@ -76,6 +87,10 @@ export interface GenerateOptions {
   // Python only. The output is the native objects alone: a pyo3 crate whose classes hold the Rust records. No
   // pydantic model and no python codec is generated (deukpack.json python.native without python.models).
   readonly pythonNativeObjects?: boolean;
+  // Typed rows of the schema's entities. Absent: no database code, whether or not the schema declares an entity.
+  readonly database?: Database;
+  // The native library the generated driver loads. Absent: DEFAULT_SQLITE_LIBRARY.
+  readonly sqliteLibrary?: string;
 }
 
 const GATE_ARTIFACTS: readonly string[] = ['deukpack-observe', 'ser-gate-host', 'ser-bench-host'];
@@ -342,6 +357,17 @@ export function generate(
     : [...backends.objects(options.templateRoot, renderer, options).generate({ language, outputRoot: '', schema })];
   if (options.serializer) {
     files.push(...backends.serializer(options.templateRoot, renderer, options).generate(schema));
+  }
+  if (options.database !== undefined) {
+    if (!DATABASE_LANGUAGES.includes(language)) {
+      throw new GeneratorError(`${language}: no ${options.database} rows; they are generated for ${DATABASE_LANGUAGES.join(', ')}`);
+    }
+    if (options.database === 'sql') {
+      if (options.sqliteLibrary !== undefined) throw new GeneratorError('sqliteLibrary requires --database sqlite');
+      files.push(...generateCsharpSql(schema, options.templateRoot, renderer));
+    } else {
+      files.push(...generateCsharpSqlite(schema, options.templateRoot, renderer, options.sqliteLibrary));
+    }
   }
   if (bound && options.pythonBind!.native) files.push(...pythonNative(schema, options.pythonBind!, options, renderer));
   const kept = options.gateArtifacts ? files : files.filter((file) => !GATE_ARTIFACTS.includes(file.artifact));

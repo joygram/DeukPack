@@ -1,0 +1,444 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+
+namespace {{namespaceName}}
+{
+// Adapter for engines exposing a positional SQL API and dictionary rows.
+public interface IDpSqlSource
+{
+    IEnumerable<IEnumerable<KeyValuePair<object, object?>>> Query(string sql, IReadOnlyList<object?> bindings);
+}
+
+public enum DpSqlCode
+{
+    Ok = 0, Rent = 1001, Connection = 1002, Bind = 2001, Execute = 2002,
+    Read = 2003, Map = 2004, Timeout = 2005, Cancelled = 2006, Release = 3001
+}
+
+public sealed class DpSqlError
+{
+    public DpSqlCode Code { get; internal set; }
+    public DpSqlCode Stage { get; }
+    public string Query { get; }
+    public string TraceId { get; } = Guid.NewGuid().ToString("N");
+    public Exception Cause { get; }
+    public int? ProviderCode => (Cause as System.Data.Common.DbException)?.ErrorCode;
+#if NET5_0_OR_GREATER
+    public string? SqlState => (Cause as System.Data.Common.DbException)?.SqlState;
+#endif
+    public List<Exception> CleanupErrors { get; } = new();
+    internal DpSqlError(DpSqlCode stage, string query, Exception cause)
+    {
+        Stage = stage;
+        Query = query;
+        Cause = cause;
+        Code = stage;
+        for (Exception? current = cause; current != null; current = current.InnerException)
+        {
+            if (current is TimeoutException) { Code = DpSqlCode.Timeout; break; }
+            if (current is OperationCanceledException) { Code = DpSqlCode.Cancelled; break; }
+        }
+    }
+}
+
+public sealed class DpSqlResult<T>
+{
+    public T? Value { get; }
+    public DpSqlError? Error { get; }
+    public DpSqlCode Code => Error?.Code ?? DpSqlCode.Ok;
+    internal DpSqlResult(T value) => Value = value;
+    internal DpSqlResult(DpSqlError error) => Error = error;
+}
+
+// A long-lived adapter. Rent must provide an exclusive, already open connection.
+public interface IDpSqlPool
+{
+    IDbConnection Rent();
+    bool Validate(IDbConnection connection);
+    void Release(IDbConnection connection);
+    void Discard(IDbConnection connection, DpSqlError error);
+    int? CommandTimeout => null;
+    bool IsTimeout(Exception exception) => false;
+}
+
+public sealed class DpSqlPool : IDpSqlPool
+{
+    private readonly Func<IDbConnection> Rent;
+    private readonly Action<IDbConnection> Return, Discard;
+    private readonly Func<IDbConnection, bool>? Validate;
+    private readonly int? Timeout;
+    private readonly Func<Exception, bool>? IsTimeout;
+    IDbConnection IDpSqlPool.Rent() => Rent();
+    bool IDpSqlPool.Validate(IDbConnection db) => Validate?.Invoke(db) ?? true;
+    void IDpSqlPool.Release(IDbConnection db) => Return(db);
+    void IDpSqlPool.Discard(IDbConnection db, DpSqlError error) => Discard(db);
+    int? IDpSqlPool.CommandTimeout => Timeout;
+    bool IDpSqlPool.IsTimeout(Exception ex) => IsTimeout?.Invoke(ex) ?? false;
+
+    public DpSqlPool(Func<IDbConnection> rent, Action<IDbConnection>? release = null,
+        Action<IDbConnection>? discard = null, Func<IDbConnection, bool>? validate = null,
+        int? commandTimeout = null, Func<Exception, bool>? isTimeout = null)
+    {
+        if (commandTimeout < 0) throw new ArgumentOutOfRangeException(nameof(commandTimeout));
+        Rent = rent ?? throw new ArgumentNullException(nameof(rent));
+        Return = release ?? (db => db.Dispose());
+        Discard = discard ?? (db => db.Dispose());
+        Validate = validate;
+        Timeout = commandTimeout;
+        IsTimeout = isTimeout;
+    }
+}
+
+public static class DpSql
+{
+    private sealed class Field<T>
+    {
+        public readonly string Name;
+        public readonly bool Required;
+        private readonly Action<T, object> set;
+
+        public Field(string name, bool required, Action<T, object> setter)
+            => (Name, Required, set) = (name, required, setter);
+
+        public void Assign(T row, object? value)
+        {
+            if (value is null || value is DBNull)
+            {
+                if (Required) throw new DataException($"NULL in required column '{Name}'");
+                return;
+            }
+            try { set(row, value); }
+            catch (Exception ex) when (ex is OverflowException || ex is InvalidCastException)
+            {
+                throw new DataException($"Invalid value for column '{Name}'", ex);
+            }
+        }
+    }
+
+    private static Func<T> Factory<T>()
+    {
+{{#each records}}
+        if (typeof(T) == typeof({{{full}}})) return static () => (T)(object)new {{{full}}}();
+{{/each}}
+        throw new NotSupportedException($"No generated SQL mapping for {typeof(T)}");
+    }
+
+    private static Field<T>[] Fields<T>()
+    {
+{{#each records}}
+        if (typeof(T) == typeof({{{full}}}))
+            return (Field<T>[])(object)new Field<{{{full}}}>[]
+            {
+{{#each fields}}
+                new({{{name}}}, {{#if required}}true{{else}}false{{/if}}, static (row, v) => {{{assignment}}}),
+{{/each}}
+            };
+{{/each}}
+        throw new NotSupportedException($"No generated SQL mapping for {typeof(T)}");
+    }
+
+    private static class Schema<T>
+    {
+        internal static readonly Func<T> Create = Factory<T>();
+        internal static readonly Field<T>[] All = Fields<T>();
+        internal static readonly Dictionary<string, Field<T>> ByName = Index();
+        private static Dictionary<string, Field<T>> Index()
+        {
+            var map = new Dictionary<string, Field<T>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in All) map.Add(field.Name, field);
+            return map;
+        }
+    }
+
+    private static void Check<T>(HashSet<Field<T>> seen)
+    {
+        foreach (var field in Schema<T>.All)
+            if (field.Required && !seen.Contains(field))
+                throw new DataException($"Missing required column '{field.Name}'");
+    }
+
+    private static Field<T>? Match<T>(HashSet<Field<T>> seen, string name)
+    {
+        if (!Schema<T>.ByName.TryGetValue(name, out var field)) return null;
+        if (!seen.Add(field)) throw new DataException($"Duplicate result column '{name}', use AS");
+        return field;
+    }
+
+    public static DpSqlError? ErrorOf(Exception exception) => exception.Data[typeof(DpSqlError)] as DpSqlError;
+
+    private sealed class Execution
+    {
+        public DpSqlCode Stage = DpSqlCode.Rent;
+        public DpSqlError? Error;
+        private readonly string query;
+        public Execution(string query) => this.query = query;
+
+        public void Fail(Exception ex)
+        {
+            if (Error != null) { Error.CleanupErrors.Add(ex); return; }
+            Error = new DpSqlError(Stage, query, ex);
+            ex.Data[typeof(DpSqlError)] = Error;
+        }
+
+        public DpSqlResult<R> Capture<R>(Func<R> run)
+        {
+            try { return new DpSqlResult<R>(run()); }
+            catch (Exception) when (Error != null) { return new DpSqlResult<R>(Error); }
+        }
+    }
+
+    private static IEnumerable<T> Execute<T>(Execution state, IDpSqlPool? pool, IDbConnection? db,
+        string sql, IEnumerable<KeyValuePair<string, object?>>? parameters, IDbTransaction? transaction) where T : class
+    {
+        IDbCommand? command = null;
+        IDataReader? reader = null;
+        IEnumerable<T> Rows()
+        {
+            if (pool != null) db = pool.Rent() ?? throw new InvalidOperationException("Pool returned null");
+            state.Stage = DpSqlCode.Connection;
+            if (db == null || db.State != ConnectionState.Open || pool?.Validate(db) == false)
+                throw new InvalidOperationException("SQL connection unavailable");
+            state.Stage = DpSqlCode.Bind;
+            if (transaction != null && !ReferenceEquals(transaction.Connection, db))
+                throw new InvalidOperationException("Transaction belongs to another connection");
+            command = db.CreateCommand();
+            command.CommandText = sql;
+            if (pool?.CommandTimeout is int timeout) command.CommandTimeout = timeout;
+            if (transaction != null) command.Transaction = transaction;
+            if (parameters != null)
+                foreach (var pair in parameters)
+                {
+                    var parameter = command.CreateParameter();
+                    parameter.ParameterName = pair.Key;
+                    parameter.Value = pair.Value ?? DBNull.Value;
+                    command.Parameters.Add(parameter);
+                }
+            state.Stage = DpSqlCode.Execute;
+            reader = command.ExecuteReader();
+            foreach (var row in ReadRows<T>(reader, state)) yield return row;
+        }
+
+        using var rows = Rows().GetEnumerator();
+        try
+        {
+            while (true)
+            {
+                bool more;
+                try { more = rows.MoveNext(); }
+                catch (Exception ex)
+                {
+                    state.Fail(ex);
+                    if (pool != null)
+                    {
+                        try { if (pool.IsTimeout(ex)) state.Error!.Code = DpSqlCode.Timeout; }
+                        catch (Exception probe) { state.Fail(probe); }
+                    }
+                    if (db != null && state.Stage != DpSqlCode.Connection)
+                    {
+                        try
+                        {
+                            if (db.State != ConnectionState.Open && state.Error!.Code == state.Stage)
+                                state.Error.Code = DpSqlCode.Connection;
+                        }
+                        catch (Exception probe) { state.Fail(probe); }
+                    }
+                    throw;
+                }
+                if (!more) yield break;
+                yield return rows.Current;
+            }
+        }
+        finally
+        {
+            bool failed = state.Error != null;
+            state.Stage = DpSqlCode.Release;
+            try { reader?.Dispose(); } catch (Exception ex) { state.Fail(ex); }
+            try { command?.Dispose(); } catch (Exception ex) { state.Fail(ex); }
+            if (pool != null && db != null)
+            {
+                bool discard = state.Error != null;
+                if (!discard)
+                {
+                    try
+                    {
+                        if (db.State != ConnectionState.Open)
+                        {
+                            discard = true;
+                            state.Stage = DpSqlCode.Connection;
+                            state.Fail(new InvalidOperationException("Connection lost before return"));
+                        }
+                    }
+                    catch (Exception ex) { state.Fail(ex); discard = true; }
+                }
+                try
+                {
+                    if (discard) pool.Discard(db, state.Error!);
+                    else pool.Release(db);
+                }
+                catch (Exception ex) { state.Fail(ex); }
+            }
+            if (!failed && state.Error != null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(state.Error.Cause).Throw();
+        }
+    }
+
+    public static IEnumerable<T> Read<T>(IDbConnection db, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null, string? query = null) where T : class
+    {
+        foreach (var row in Execute<T>(new Execution(query ?? typeof(T).Name), null, db, sql, parameters, transaction))
+            yield return row;
+    }
+
+    public static List<T> ReadAll<T>(IDbConnection db, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null, string? query = null) where T : class
+        => new List<T>(Read<T>(db, sql, parameters, transaction, query));
+
+    public static DpSqlResult<List<T>> TryReadAll<T>(IDbConnection db, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null, string? query = null) where T : class
+    {
+        var state = new Execution(query ?? typeof(T).Name);
+        return state.Capture<List<T>>(() => new List<T>(Execute<T>(state, null, db, sql, parameters, transaction)));
+    }
+
+    public static T? ReadOne<T>(IDbConnection db, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null, string? query = null) where T : class
+        => First(Read<T>(db, sql, parameters, transaction, query));
+
+    public static DpSqlResult<T?> TryReadOne<T>(IDbConnection db, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null, string? query = null) where T : class
+    {
+        var state = new Execution(query ?? typeof(T).Name);
+        return state.Capture<T?>(() => First(Execute<T>(state, null, db, sql, parameters, transaction)));
+    }
+
+    public static IEnumerable<T> Read<T>(IDpSqlPool pool, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, string? query = null) where T : class
+    {
+        foreach (var row in Execute<T>(new Execution(query ?? typeof(T).Name), pool, null, sql, parameters, null))
+            yield return row;
+    }
+
+    public static List<T> ReadAll<T>(IDpSqlPool pool, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, string? query = null) where T : class
+        => new List<T>(Read<T>(pool, sql, parameters, query));
+
+    public static DpSqlResult<List<T>> TryReadAll<T>(IDpSqlPool pool, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, string? query = null) where T : class
+    {
+        var state = new Execution(query ?? typeof(T).Name);
+        return state.Capture<List<T>>(() => new List<T>(Execute<T>(state, pool, null, sql, parameters, null)));
+    }
+
+    public static T? ReadOne<T>(IDpSqlPool pool, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, string? query = null) where T : class
+        => First(Read<T>(pool, sql, parameters, query));
+
+    public static DpSqlResult<T?> TryReadOne<T>(IDpSqlPool pool, string sql,
+        IEnumerable<KeyValuePair<string, object?>>? parameters = null, string? query = null) where T : class
+    {
+        var state = new Execution(query ?? typeof(T).Name);
+        return state.Capture<T?>(() => First(Execute<T>(state, pool, null, sql, parameters, null)));
+    }
+
+    public static IEnumerable<T> Read<T>(IDpSqlSource source, string sql, params object?[] bindings) where T : class
+    {
+        foreach (var row in source.Query(sql, bindings)) yield return Map<T>(row);
+    }
+
+    public static List<T> ReadAll<T>(IDpSqlSource source, string sql, params object?[] bindings) where T : class
+        => new(Read<T>(source, sql, bindings));
+
+    public static T? ReadOne<T>(IDpSqlSource source, string sql, params object?[] bindings) where T : class
+        => First(Read<T>(source, sql, bindings));
+
+    public static IEnumerable<T> Read<T>(IDataReader reader) where T : class
+        => ReadRows<T>(reader, null);
+
+    private static IEnumerable<T> ReadRows<T>(IDataReader reader, Execution? state) where T : class
+    {
+        if (state != null) state.Stage = DpSqlCode.Map;
+        var seen = new HashSet<Field<T>>();
+        var plan = new List<(int Index, Field<T> Field)>();
+        for (int i = 0; i < reader.FieldCount; i++)
+        {
+            var field = Match(seen, reader.GetName(i));
+            if (field != null) plan.Add((i, field));
+        }
+        Check(seen);
+        while (true)
+        {
+            if (state != null) state.Stage = DpSqlCode.Read;
+            if (!reader.Read()) yield break;
+            if (state != null) state.Stage = DpSqlCode.Map;
+            var row = Schema<T>.Create();
+            foreach (var item in plan)
+            {
+                if (state != null) state.Stage = DpSqlCode.Read;
+                var value = reader.GetValue(item.Index);
+                if (state != null) state.Stage = DpSqlCode.Map;
+                item.Field.Assign(row, value);
+            }
+            yield return row;
+        }
+    }
+
+    public static List<T> ReadAll<T>(IDataReader reader) where T : class => new(Read<T>(reader));
+
+    public static T? ReadOne<T>(IDataReader reader) where T : class
+    {
+        return First(Read<T>(reader));
+    }
+
+    private static T? First<T>(IEnumerable<T> rows) where T : class
+    {
+        foreach (var row in rows) return row;
+        return null;
+    }
+
+    public static T Map<T>(IEnumerable<KeyValuePair<string, object?>> row) where T : class
+        => MapPairs<T, string>(row);
+
+    public static T Map<T>(IEnumerable<KeyValuePair<object, object?>> row) where T : class
+        => MapPairs<T, object>(row);
+
+    private static T MapPairs<T, K>(IEnumerable<KeyValuePair<K, object?>> pairs) where T : class
+    {
+        var row = Schema<T>.Create();
+        var seen = new HashSet<Field<T>>();
+        foreach (var pair in pairs)
+            if (pair.Key is string name) Match(seen, name)?.Assign(row, pair.Value);
+        Check(seen);
+        return row;
+    }
+
+    private static decimal Integer(object v)
+    {
+        if (v is float || v is double)
+        {
+            double d = Convert.ToDouble(v, CultureInfo.InvariantCulture);
+            if (d != Math.Truncate(d) || d < long.MinValue || d >= 18446744073709551616d)
+                throw new InvalidCastException();
+            return d < 0 ? (decimal)(long)d : (decimal)(ulong)d;
+        }
+        if (!(v is sbyte or byte or short or ushort or int or uint or long or ulong or decimal))
+            throw new InvalidCastException();
+        decimal n = Convert.ToDecimal(v, CultureInfo.InvariantCulture);
+        return decimal.Truncate(n) == n ? n : throw new InvalidCastException();
+    }
+
+    private static double Number(object v) => v is float or double
+        ? Convert.ToDouble(v, CultureInfo.InvariantCulture) : (double)IntegerOrDecimal(v);
+
+    private static decimal IntegerOrDecimal(object v) => v is decimal d ? d : Integer(v);
+
+    private static float Single(object v)
+    {
+        double d = Number(v);
+        if (Math.Abs(d) > float.MaxValue) throw new OverflowException();
+        return (float)d;
+    }
+}
+}

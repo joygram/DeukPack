@@ -127,11 +127,7 @@ const NATIVE_TARGETS = ['rust', 'go'];
 const floor = {
   schemaKinds: ['bigint', 'binary', 'bool', 'enum', 'float', 'integer', 'list', 'map', 'record', 'set', 'string'],
   cardinalities: ['implicit', 'optional', 'required'],
-  languages: fs
-    .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !NATIVE_TARGETS.includes(entry.name))
-    .map((entry) => entry.name)
-    .sort(),
+  languages: require('./compile-gate/template-languages').filter(name => !NATIVE_TARGETS.includes(name)),
 };
 
 const missingKinds = floor.schemaKinds.filter((kind) => !allLanguages.schemaKinds.includes(kind));
@@ -211,11 +207,7 @@ if (messageRules.status !== 0) {
   fail('message declarations no longer resolve as the rules say');
 }
 
-const declaredLanguages = fs
-  .readdirSync(path.join(ROOT, 'templates'), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && !NATIVE_TARGETS.includes(entry.name))
-  .map((entry) => entry.name)
-  .sort();
+const declaredLanguages = floor.languages;
 
 const CLAUSES = [
   'projected',

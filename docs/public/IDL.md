@@ -45,6 +45,7 @@ record Node {
 | `message<N> Name { ... }` | 메시지 번호 N 을 가진 record |
 | `message Name { ... }` | 번호 없는 메시지. record 와 같음 |
 | `messageHeader ns.Header` | 그 namespace 의 모든 message 에 헤더 필드 추가 |
+| `entity Name [table:name] { ... }` | DB 표가 되는 record. 바이트는 record 와 같음 |
 | `include "other.deuk"` | 다른 파일의 선언을 씀 |
 | `//`, `/* */`, `#` | 주석 |
 
@@ -56,6 +57,43 @@ record Node {
 - `messageHeader` 선언 → message 마다 `31000> optional Header msgInfo`. 선언 없음 = 필드 없음
 - 한 namespace 에 서로 다른 `messageHeader` 둘 = 오류
 - 디스패처, 핸들러, 입출력은 생성하지 않음
+
+## DB 표
+
+```deuk
+entity Item [table:items] {
+  1> [key] [fk:Owner.id] required int64 owner
+  2> [key] int16 slot
+  3> [index] required string kind
+  4> [index:by_shelf] required int32 shelf
+  5> [index:by_shelf] required bool open
+  6> optional string memo
+}
+```
+
+| 태그 | 뜻 |
+|---|---|
+| `[table:name]` | 표 이름. 없으면 entity 이름 |
+| `[column:name]`, `[column:"items#2"]` | 칸 이름. 없으면 필드 이름 |
+| `[key]` | 기본 키, 하나 이상 필수. 여러 필드 = 묶음 키 |
+| `[index]`, `[index:name]` | 인덱스. 같은 이름 = 묶음 인덱스 |
+| `[unique]`, `[unique:name]` | 중복 없는 인덱스 |
+| `[fk:Entity.field]` | 다른 entity 의 키 또는 `[unique]` 필드 참조 |
+
+- 태그 자리 = 필드 번호 뒤, entity 이름 뒤
+- 생성 = `--database sqlite` 또는 `deukpack.json` 의 `"database": "sqlite"`
+- 옵션 없음 = record 와 같은 산출물
+- `optional` = NULL 가능, 그 밖 = NOT NULL
+- 칸이 될 수 없는 타입 = 컬렉션, record, `uint64` (생성 오류)
+- 키 타입 = 정수, 불, enum, 문자열 (`optional` 불가)
+- 참조 검사 = 앱이 연결마다 `PRAGMA foreign_keys = ON` 실행
+
+| 필드 타입 | SQLite 칸 |
+|---|---|
+| 정수, 불, enum, `timestamp` | INTEGER |
+| 실수 | REAL |
+| 문자열 | TEXT |
+| `binary` | BLOB |
 
 ## 필드
 

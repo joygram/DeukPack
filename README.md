@@ -13,7 +13,38 @@ However many languages, whoever writes the code: one set of bytes.</p>
 7 languages × 6 formats cross-checked | zero runtime dependencies</p>
 
 
+**[DpSql 3.3.1](docs/public/DPSQL.md) · Write SQL once and generate typed C# rows and query methods**
+
 [![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
+
+## What DpSql brings to C# database code
+
+- **Typed JOIN results** · `SELECT … AS zone_name` becomes `row.ZoneName`. The generator writes the result class and column mapping.
+- **Catch changes before deployment** · Duplicate columns fail the build. Rename an alias and the compiler flags callers still reading the old property.
+- **Keep your pool and driver** · Target SQLite, PostgreSQL, MySQL or SQL Server. Connect an existing pool through the generated `IDpSqlPool`.
+- **Trace a failed request** · Distinguish a failed checkout from a disconnect during execution. Match the caller and discarded lease by `TraceId`.
+
+### DpSql language support · 3.3.1
+
+| Target | Row models¹ | SQL → query API | External pools and diagnostics | Latency | Recovery |
+|---|:---:|:---:|:---:|---|---|
+| C# | ✅ | ✅ | ✅ | 4 databases measured | ✅ Tested |
+| Node.js (TS and JS) | ✅ | — | — | Unmeasured | Untested |
+| Python | ✅ | — | — | Unmeasured | Untested |
+| Go | ✅ | — | — | Unmeasured | Untested |
+
+¹ Models generated from the same inferred result IDL. **C# is the first supported DpSql runtime.** A dash means unavailable.
+
+### C# query latency and recovery
+
+| Database | p50 / p95 (µs) | Connection fault | Next call after discard |
+|---|---:|---|:---:|
+| SQLite | 11.5 / 14.7 | Closed lease | ✅ |
+| PostgreSQL | 467.8 / 709.6 | Idle expiry and active disconnect | ✅ |
+| MySQL | 354.4 / 553.9 | Idle expiry and active disconnect | ✅ |
+| SQL Server | 994.9 / 1302.3 | Idle and active session termination | ✅ |
+
+200 local calls per sample. SQLite counts rows on an open connection. Server calls include checkout, ping, session ID query and release. [Measurement details and language feasibility](docs/public/DPSQL.md)
 
 ## Why DeukPack in the AI era
 
@@ -172,6 +203,35 @@ Other languages:
 - Node.js 18 or later, for the CLI only
 - `generated/` = objects, codecs and their runtime. The app installs nothing else
 - Calls per language: [Using the generated code](#using-the-generated-code)
+
+## SQL query results in C#
+
+- [Connect the DpSql build plug-in](docs/public/DPSQL.md) to your target schema and supply an ADO.NET driver.
+- One SQL property generates `MonstersRow`, `DpQueries.Monsters` and `DpTryQueries.Monsters`.
+
+```csharp
+using Dp.Queries;
+
+static class World
+{
+    [DpQuery("many")]
+    public static string Monsters => """
+        SELECT m.name, z.name AS zone_name
+        FROM monster m LEFT JOIN zone z ON z.id = m.zone_id
+        """;
+
+    public static void Show(IDpSqlPool pool)
+    {
+        foreach (var row in DpQueries.Monsters(pool))
+            System.Console.WriteLine($"{row.Name} · {row.ZoneName ?? "—"}");
+    }
+}
+```
+
+- Choose `one` for a single row, `many` for a list or `stream` for lazy reads. Use `--database sql` with an existing IDL.
+- `DpQueries` preserves exceptions. `DpTryQueries` returns codes, stages and trace IDs and buffers streams into lists.
+- An expired session may still appear Open. Ping in `Validate` to discard a failed connection before executing application SQL.
+- [Pool examples, four database failure tests and latency](docs/public/DPSQL.md). npm installation registers the deukpack skill.
 
 ## Update
 

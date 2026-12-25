@@ -5,15 +5,20 @@ import { DEUKPACK_ENGINE_VERSION } from '../idl-codegen/core/engineVersion';
 import type { PythonBind } from '../idl-codegen/serializer/python/PythonCodecProjector';
 import {
   CPP_ALLOCATOR_MODES,
+  DATABASE_LANGUAGES,
+  DATABASES,
+  DEFAULT_SQLITE_LIBRARY,
   ENUM_TEXT_RULES,
   generate,
   GENERATOR_LANGUAGES,
   isCppAllocatorMode,
+  isDatabase,
   isEnumTextRule,
   isGeneratorLanguage,
   loadSchema,
   writeOutput,
   type CppAllocatorMode,
+  type Database,
   type EnumTextRule,
   type GeneratorLanguage,
 } from '../idl-codegen/Generator';
@@ -29,7 +34,8 @@ const USAGE = `deukpack ${DEUKPACK_ENGINE_VERSION}
 usage:
   deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--enum-text <rule>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
-  deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>] [--enum-text <rule>]
+  deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>] [--enum-text <rule>] [--database <${DATABASES.join('|')}>] [--sqlite-library <name>]
+  deukpack sql <csharp-dir> --target <sqlite|mysql|postgres|mssql> [--sqlite <schema.db>] --out <generated-dir> [--namespace <ns>]
   deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
   deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
   deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
@@ -49,6 +55,8 @@ usage:
   --cpp-allocator   C++ only. std (default): std containers. pmr: std::pmr containers in allocator-aware records.
   --enum-text       the json text of an enum member that declares none: ${ENUM_TEXT_RULES.join(', ')}.
                     snake_case is the default; name is the member as the IDL writes it. ${CONFIG_FILE}: "enumText"
+  --database        sql: map query results, sqlite: generate entity tables; ${DATABASE_LANGUAGES.join(', ')} only. ${CONFIG_FILE}: "database"
+  --sqlite-library  the native library the generated SQLite driver loads (${DEFAULT_SQLITE_LIBRARY}). ${CONFIG_FILE}: "sqliteLibrary"
 
   Each language's output carries its own format runtime: no per-language DeukPack package is installed.
 
@@ -73,6 +81,9 @@ interface DeukpackConfig {
   // the json text of an enum member that declares none (ENUM_TEXT_RULES); snake_case when absent
   readonly enumText?: string;
   readonly serializer?: boolean;
+  // typed rows of the entities, for the languages that have them (DATABASE_LANGUAGES)
+  readonly database?: string;
+  readonly sqliteLibrary?: string;
   // python output over the caller's own pydantic models: { "models": [module, ...], "scalarChoice": [record, ...] }
   readonly python?: { readonly models?: unknown; readonly scalarChoice?: unknown; readonly native?: unknown };
 }
@@ -85,6 +96,8 @@ interface GenJob {
   readonly enumText?: EnumTextRule;
   readonly pythonBind?: PythonBind;
   readonly pythonNativeObjects?: boolean;
+  readonly database?: Database;
+  readonly sqliteLibrary?: string;
 }
 
 function names(file: string, key: string, value: unknown): string[] {
@@ -137,6 +150,24 @@ function enumTextRule(rule: string, where: string): EnumTextRule {
   return rule;
 }
 
+// The database options of a job, from the command line or deukpack.json.
+function databaseOf(
+  database: unknown,
+  library: unknown,
+  targets: GenJob['targets'],
+): { database?: Database; sqliteLibrary?: string } {
+  if (database === undefined) {
+    if (library !== undefined) fail('a sqlite library goes with the sqlite database');
+    return {};
+  }
+  if (typeof database !== 'string' || !isDatabase(database)) fail(`unknown database "${String(database)}"; use ${DATABASES.join(', ')}`);
+  if (library !== undefined && (typeof library !== 'string' || library === '')) fail('the sqlite library must be a name');
+  if (!targets.some((target) => DATABASE_LANGUAGES.includes(target.language))) {
+    fail(`a database needs one of the languages ${DATABASE_LANGUAGES.join(', ')}`);
+  }
+  return { database, ...(library !== undefined ? { sqliteLibrary: library } : {}) };
+}
+
 function init(argv: readonly string[]): void {
   let idl: string | undefined;
   const languages: Record<string, string> = {};
@@ -185,7 +216,7 @@ function readConfig(file: string): GenJob {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${file}: not a JSON object`);
   const config = raw as Partial<DeukpackConfig>;
-  const known = new Set(['idl', 'languages', 'cppAllocator', 'enumText', 'serializer', 'python']);
+  const known = new Set(['idl', 'languages', 'cppAllocator', 'enumText', 'serializer', 'python', 'database', 'sqliteLibrary']);
   for (const key of Object.keys(config)) if (!known.has(key)) fail(`${file}: unknown key "${key}"`);
   if (typeof config.idl !== 'string' || config.idl === '') fail(`${file}: "idl" must name the IDL file`);
   const languages = config.languages;
@@ -206,6 +237,7 @@ function readConfig(file: string): GenJob {
     cppAllocator: allocator(config.cppAllocator ?? 'std'),
     ...(config.enumText !== undefined ? { enumText: enumTextRule(config.enumText, `${file}: "enumText"`) } : {}),
     ...pythonOf(file, config.python),
+    ...databaseOf(config.database, config.sqliteLibrary, targets),
   };
 }
 
@@ -217,6 +249,8 @@ function genJob(argv: readonly string[]): GenJob {
   let serializer = true;
   let cppAllocator = 'std';
   let enumText: EnumTextRule | undefined;
+  let database: string | undefined;
+  let sqliteLibrary: string | undefined;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === '--lang') languages.push(...(argv[++i] ?? fail('--lang needs a value')).split(','));
@@ -225,6 +259,8 @@ function genJob(argv: readonly string[]): GenJob {
     else if (arg === '--no-serializer') serializer = false;
     else if (arg === '--cpp-allocator') cppAllocator = argv[++i] ?? fail('--cpp-allocator needs a value');
     else if (arg === '--enum-text') enumText = enumTextRule(argv[++i] ?? fail('--enum-text needs a value'), '--enum-text');
+    else if (arg === '--database') database = argv[++i] ?? fail('--database needs a value');
+    else if (arg === '--sqlite-library') sqliteLibrary = argv[++i] ?? fail('--sqlite-library needs a value');
     else if (arg.startsWith('--')) fail(`unknown option ${arg}`);
     else if (idl === undefined) idl = arg;
     else fail(`unexpected argument ${arg}`);
@@ -232,15 +268,20 @@ function genJob(argv: readonly string[]): GenJob {
   if (idl === undefined) {
     if (out !== undefined || languages.length > 0) fail(`--out and --lang go with an idl file; without one, gen reads ${CONFIG_FILE}`);
     if (enumText !== undefined) fail(`--enum-text goes with an idl file; without one, gen reads "enumText" of ${CONFIG_FILE}`);
+    if (database !== undefined || sqliteLibrary !== undefined) {
+      fail(`--database goes with an idl file; without one, gen reads "database" of ${CONFIG_FILE}`);
+    }
     return readConfig(path.resolve(config ?? CONFIG_FILE));
   }
   if (config !== undefined) fail('--config and an idl file do not go together');
   if (!out) fail('--out is required');
   if (languages.length === 0) fail('--lang is required');
   const root = out;
+  const targets = languages.map((name) => ({ language: language(name), out: languages.length === 1 ? root : path.join(root, name) }));
   return {
     idl,
-    targets: languages.map((name) => ({ language: language(name), out: languages.length === 1 ? root : path.join(root, name) })),
+    targets,
+    ...databaseOf(database, sqliteLibrary, targets),
     serializer,
     cppAllocator: allocator(cppAllocator),
     ...(enumText ? { enumText } : {}),
@@ -258,6 +299,8 @@ function gen(job: GenJob): void {
       cppAllocator: job.cppAllocator,
       ...(job.pythonBind ? { pythonBind: job.pythonBind } : {}),
       ...(job.pythonNativeObjects ? { pythonNativeObjects: true } : {}),
+      ...(job.database && DATABASE_LANGUAGES.includes(lang) ? { database: job.database } : {}),
+      ...(job.sqliteLibrary !== undefined ? { sqliteLibrary: job.sqliteLibrary } : {}),
     });
     writeOutput(out, lang, files);
     process.stdout.write(`[deukpack] ${lang}: ${files.length} files -> ${out}\n`);
@@ -346,6 +389,7 @@ function main(argv: string[]): void {
     return;
   }
   if (argv[0] === 'init') return init(argv.slice(1));
+  if (argv[0] === 'sql') return (require('../plugin/csharp-sql') as typeof import('../plugin/csharp-sql')).sqlQueries(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
   if (argv[0] === 'native') return nativeWheel(argv.slice(1));
   if (argv[0] === 'schema') return schema(argv.slice(1));

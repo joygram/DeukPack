@@ -1,6 +1,6 @@
 ---
 name: deukpack
-description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust and Go. Binary, protobuf, Thrift.
+description: One IDL to typed objects and serializers for TS, JS, Python, C#, C++, Rust and Go. Binary, protobuf, Thrift. DpSql C# query plug-in, external connection pools and diagnostics.
 ---
 
 # DeukPack
@@ -100,6 +100,56 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 - C++: compile `dp_serializer.cpp` and `<ns>.codec.cpp` with the app
 - Go: package `deukpack`, one model file and a byte-slice runtime. Select a format with `PackFormat(value, format)` and `UnpackFormat(data, &target, format)`. Use `New<Record>()` to apply schema defaults.
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in the crate root
+
+## C# SQL projections
+
+Only C# has a DpSql runtime. Node.js, Python and Go can generate models from inferred IDL but have no generated query API. See docs/public/DPSQL.md.
+- Existing IDL: `deukpack gen app.deuk --lang csharp --database sql --out gen`. Use DpSql.ReadAll<T>, ReadOne<T>, Read<T> or Map<T>.
+- SQL as source: mark constant static string properties with [DpQuery("many")], [DpQuery("one")] or [DpQuery("stream")]. Add a second argument for target-specific SQL.
+- Run `deukpack sql Queries --target sqlite --sqlite schema.db --out obj/queries` or import templates/sql-scan/DeukPack.Sql.targets. For postgres, mysql or mssql, use DPSQL_CONNECTION in the environment and omit --sqlite. Never print connection strings.
+- Give JOIN columns unique AS names. Declare expression types with a SQL line like `-- dp: total int64`. Bind parameters separately. Test generated calls against the chosen provider.
+- Keep query outputs separate from other generated directories. Do not edit inferred queries.deuk.
+
+## DpSql runtime and validation (3.3.1)
+
+- Implement generated IDpSqlPool for a custom ADO.NET pool or use DpSqlPool callbacks. Rent an exclusive open connection. Validate with a bounded ping. State can stay Open after idle expiry.
+- Release on success. Discard failed leases and correlate DpSqlError.TraceId. Never automatically replay writes or transactions. Pass a caller-owned connection and transaction together.
+- DpQueries preserves exceptions (DpSql.ErrorOf). DpTryQueries returns Code, Error and Value. Empty one = Ok plus null. Try buffers streams. Dispose lazy enumerators.
+- Inspect Error.Stage, Code, SqlState, ProviderCode and CleanupErrors. Avoid logging raw exceptions or credentials. Override IsTimeout for SqlException.Number -2 or MySqlErrorCode.CommandTimeoutExpired.
+- Godot 4.8 uses .godot/mono/temp/obj. Test a second build after changing a projection. Check idle expiry, command timeout, interrupted reads and recovery against the target provider.
+- See the package docs/public/DPSQL.md for four-provider fixtures and latency methodology. Use dedicated test databases for session termination.
+
+## Rows in SQLite (C#)
+
+```deuk
+entity Item [table:items] {
+  1> [key] required int64 owner
+  2> [key] int16 slot
+  3> [index] required string kind
+  4> optional string memo
+}
+```
+
+```bash
+deukpack gen shop.deuk --lang csharp --out gen --database sqlite     # deukpack.json: "database": "sqlite"
+```
+
+```csharp
+using var db = DpSqlite.Open("shop.db");
+ItemTable.Create(db);
+db.Transaction(() => { foreach (var item in items) ItemTable.Upsert(db, item); });
+Item? one = ItemTable.Find(db, owner, slot);
+List<Item> swords = ItemTable.ByKind(db, "sword");
+List<Item> rows = ItemTable.Where(db, "slot > ?1", row => row.Bind(1, 3));
+```
+
+- One `entity` = one table. Tags after the field number: `[key]`, `[index]`, `[index:name]`, `[unique]`, `[unique:name]`, `[fk:Entity.field]`
+- A column is named as its field, or by `[column:"items#2"]`
+- `optional` = NULL allowed. Lists, maps, records and `uint64` are not columns: generation stops
+- A stored value of another type, or NULL in a column that is not optional, throws `DpSqliteError` with the column name
+- The driver is generated. The app brings the native library: `SQLitePCLRaw.lib.e_sqlite3`, or `--sqlite-library <name>`
+- `DpSqlite.Attach(handle)` reads through a connection that is already open. One thread per connection
+- No migrations: an existing table is left as it is
 
 ## Messages and dispatch
 

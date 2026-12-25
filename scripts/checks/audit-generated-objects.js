@@ -9,11 +9,7 @@ if (!stageDir) {
   process.exit(1);
 }
 
-const LANGUAGES = fs
-  .readdirSync(path.join(__dirname, '..', '..', 'templates'), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
-  .map((entry) => entry.name)
-  .sort();
+const LANGUAGES = require('../compile-gate/template-languages');
 
 const CLAUSES = [
   { key: 'dpSchema', patterns: [/dpSchema|dp_schema|DpSchema/] },

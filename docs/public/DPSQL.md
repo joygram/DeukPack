@@ -1,0 +1,217 @@
+# DpSql for C#
+
+[한국어 설계와 사용법](DPSQL.ko.md)
+
+Use a query property when SQL determines the result shape. Use an IDL record when you already own the contract. Both paths generate direct C# setters. The optional build plug-in keeps the database drivers out of the standard IDL build.
+
+## Register queries
+
+```csharp
+using Dp.Queries;
+
+static class MonsterSql
+{
+    [DpQuery("many", "sqlite")]
+    public static string Monsters => """
+        SELECT m.cid, m.name, z.name AS zone_name
+        FROM monster m LEFT JOIN zone z ON z.id = m.zone_id
+        WHERE m.level >= @min ORDER BY m.cid LIMIT @take
+        """;
+
+    [DpQuery("one")]
+    public static string CountMonsters { get; } = """
+        -- dp: total int64
+        SELECT COUNT(*) AS total FROM monster
+        """;
+}
+```
+
+Use a static string property with a constant expression, a read-only initializer, or an expression-bodied getter. The scanner parses C# using Roslyn. It does not run the application or resolve project-specific conditional compilation symbols. Keep declarations in a dedicated directory, without runtime interpolation. A single property describes one read query.
+
+```csharp
+var rows = DpQueries.Monsters(db, new Dictionary<string, object?> {
+    ["@min"] = 5, ["@take"] = 10
+});
+foreach (MonstersRow row in rows) Console.WriteLine(row.ZoneName);
+var total = DpQueries.CountMonsters(db)?.Total;
+```
+
+The caller owns the open connection and optional transaction. The generated method disposes the command and reader. The default mode and `many` return a list. `one` reads the first row or returns null. Put limits in SQL to restrict server work. `stream` returns an enumerable that executes on iteration. Bind values separately.
+
+## Run the plug-in
+
+- Available since DeukPack 3.3.0. From a checkout run `npm ci` and `npm run build`.
+- godot-enhanced 4.8.0 baseline with `Godot.NET.Sdk/4.8.0`, net11.0, Node 24.15.0 and .NET 11 SDK.
+- SQLite runtime example uses `Microsoft.Data.Sqlite` 10.0.5.
+
+For an installed package import the target in your C# project and adjust the paths.
+
+```xml
+<PropertyGroup>
+  <DpSqlSource>$(MSBuildProjectDirectory)/Queries</DpSqlSource>
+  <DpSqlTarget>sqlite</DpSqlTarget>
+  <DpSqliteFile>$(MSBuildProjectDirectory)/schema.db</DpSqliteFile>
+  <DpSqlNamespace>dp.queries</DpSqlNamespace>
+</PropertyGroup>
+<Import Project="node_modules/deukpack/templates/sql-scan/DeukPack.Sql.targets" />
+```
+
+## External pools and diagnostics
+
+- Supply an application pool as `connections`. Rent an exclusive open IDbConnection. Ping returns bool.
+- The default check reads State. Supply a driver-specific validate probe for stale idle sockets.
+- Success or early disposal calls release. Validation, query or cleanup failure calls discard. Each defaults to Dispose.
+- Wire discard to physical invalidation in your provider. A throwing return callback is never called twice.
+- Pass transactions directly with their own connection. No automatic retries.
+
+```csharp
+var pool = new DpSqlPool(rent: connections.Rent, release: connections.Return,
+    discard: connections.Invalidate, validate: connections.Ping, commandTimeout: 10);
+var result = DpTryQueries.CountMonsters(pool);
+if (result.Error is { } e)
+    Console.Error.WriteLine($"{e.TraceId} {e.Query} {(int)e.Code} {e.Stage} {e.ProviderCode}");
+else
+    Console.WriteLine(result.Value?.Total);
+```
+
+### DpSqlCode
+
+- 0 Ok · 1001 Rent · 1002 Connection
+- 2001 Bind · 2002 Execute · 2003 Read · 2004 Map
+- 2005 Timeout · 2006 Cancelled · 3001 Release
+
+- Code classifies the failure. Stage locates it. A closed connection during execution gives Connection / Execute.
+- Timeout and Cancelled identify TimeoutException and OperationCanceledException. Inspect ProviderCode (DbException.ErrorCode) and Cause for driver-specific errors.
+- TraceId identifies one failure. Query names the property. Cause and CleanupErrors may contain sensitive data.
+- DpTryQueries and DpSql.TryReadOne/TryReadAll return no value on failure. An empty single result gives Ok and null.
+- DpTryQueries buffers streams into lists. DpQueries streams lazily. Inspect the original exception with DpSql.ErrorOf(ex).
+
+## PostgreSQL failure simulation
+
+- Tested with PostgreSQL 17.11, Npgsql 10.0.2 and Godot.NET.Sdk 4.8.0 over a direct connection.
+- Set DPSQL_CONNECTION to a test database Npgsql connection string. After building run `mise exec -- node scripts/verify-sql-postgres.cjs`.
+- A separate control connection calls pg_terminate_backend only on this run's idle or sleeping session in a dedicated one-slot pool.
+- Covers reuse, disconnect recovery, rent and command timeouts, and division by zero during execution and streaming. No application tables required.
+- On .NET 5+ inspect Error.SqlState for 22012 (division by zero) or 57P01 (admin shutdown). Nested TimeoutException maps to Timeout.
+
+## MySQL and SQL Server failure simulation
+
+- Build DeukPack first. Podman runs a disposable container on a random loopback port and removes it after the run.
+- MySQL 8.4 → `mise exec -- npm install --prefix test-output --no-save mysql2@3` then `mise exec -- node scripts/verify-sql-server.cjs mysql`
+- SQL Server 2022 Developer → after license acceptance set ACCEPT_EULA=Y for the test process and run `mise exec -- node scripts/verify-sql-server.cjs mssql`
+- Covers property discovery, generation, one/many/stream, external pool reuse, idle and active disconnects, SQL errors, timeouts and recovery.
+- Pass a driver predicate as isTimeout to DpSqlPool. Default detection checks TimeoutException throughout the inner exception chain.
+
+```csharp
+// MySqlConnector
+var mysqlPool = new DpSqlPool(rentMySql, isTimeout: ex =>
+    ex is MySqlConnector.MySqlException { ErrorCode: MySqlConnector.MySqlErrorCode.CommandTimeoutExpired });
+// Microsoft.Data.SqlClient
+var sqlPool = new DpSqlPool(rentSqlServer, isTimeout: ex =>
+    ex is Microsoft.Data.SqlClient.SqlException { Number: -2 });
+```
+
+## Custom connections in 3.3.1
+
+- Pass an implementation of the generated IDpSqlPool to DpQueries, DpTryQueries or DpSql.
+- Rent an exclusive open IDbConnection. Validate checks server responsiveness after the state check.
+- Release a healthy connection. Discard invalidates a failed lease with its original TraceId. Rent owns cleanup if it throws.
+- CommandTimeout defaults to null (driver setting). Override IsTimeout for provider codes. It defaults to false.
+- For positional bindings and dictionary rows outside ADO.NET implement IDpSqlSource.Query and call DpQueries.
+
+```csharp
+using System;
+using System.Data;
+using Dp.Queries;
+
+sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
+    Action<IDbConnection, DpSqlError> invalidate) : IDpSqlPool
+{
+    public IDbConnection Rent() => rent();
+    public int? CommandTimeout => 10;
+    public bool Validate(IDbConnection db)
+    {
+        using var ping = db.CreateCommand();
+        ping.CommandText = "SELECT 1";
+        ping.CommandTimeout = 2;
+        return Convert.ToInt32(ping.ExecuteScalar()) == 1;
+    }
+    public void Release(IDbConnection db) => release(db);
+    public void Discard(IDbConnection db, DpSqlError error) => invalidate(db, error);
+}
+```
+
+### Idle session failures
+
+- Client State remained Open after a one-second PostgreSQL idle_session_timeout, MySQL wait_timeout and SQL Server KILL.
+- A failed ping discards the lease before application SQL. The first call returns Connection (1002). The next rents again. Applications decide whether to retry.
+- Dispose stream enumerators with foreach or using. Keep a single explicit connection throughout a transaction.
+
+### Local latency sample
+
+- Windows, Podman loopback, Godot.NET.Sdk 4.8.0 Debug. Result check, 20 warmups and 200 sequential calls.
+- SQLite counts three rows on an open connection. Server samples include rent, SELECT 1, a session ID query and release.
+- One local run. Workloads differ and timings depend on network and load. Avoid ranking databases from these samples.
+
+| DB | p50 µs | p95 µs |
+|---|---:|---:|
+| SQLite | 11.5 | 14.7 |
+| PostgreSQL 17.11 | 467.8 | 709.6 |
+| MySQL 8.4.13 | 354.4 | 553.9 |
+| SQL Server 16.00.4335 | 994.9 | 1302.3 |
+
+## Language feasibility beyond C#
+
+- Reuse candidates include database column analysis, query names, modes and result IDL. The current scanner reads C# properties through Roslyn and emits C# query APIs.
+- Proposed first step → separate SQL and parameter declarations from the host language. Carry executable SQL, modes and bindings alongside result IDL.
+- Model checks and implementation proposals below. No release dates assigned.
+
+| Runtime | Verified in 3.3.1 | Work to support query execution |
+|---|---|---|
+| Node.js | TypeScript type check and JavaScript object construction | Promise and AsyncIterable, bigint and NULL conversion, release on cancellation |
+| Python | Pydantic v2 object construction | Sync and async cursors, parameter styles, context manager cleanup |
+| Go | Generated struct compilation | database/sql, Scan and NULL handling, context cancellation and Rows.Err |
+
+- Proposed gates → bindings, JOIN, NULL, early termination, stale sessions and recovery on four databases, then comparable p50 and p95 samples.
+
+## godot-enhanced
+
+- Keep the Godot SDK. Put query properties in `Queries/` and adjust the import relative to the project file.
+- Debug output → `.godot/mono/temp/obj/Debug/dp-sql/sqlite/`. The target includes these files automatically.
+- The target excludes scanner sources under `obj/deukpack-sql/` from game compilation.
+- Run `node scripts/verify-sql.cjs` after building DeukPack to check SQLite execution and a second build with a changed projection.
+
+## CLI
+
+Run `dotnet build` once before relying on IDE completion. The target runs before CoreCompile. You can also invoke the plug-in directly.
+
+```sh
+deukpack sql Queries --target sqlite --sqlite schema.db --out obj/sqlite
+deukpack sql Queries --target postgres --out obj/postgres
+deukpack sql Queries --target mysql --out obj/mysql
+deukpack sql Queries --target mssql --out obj/mssql
+```
+
+Each build selects one target. A property without a target is shared. To implement different dialects, declare properties with the same name in different classes and specify a different target on each. The scanner rejects duplicate active names. Verify equivalent results across builds. The plug-in does not translate SQL.
+
+| Target | Metadata and prerequisites |
+|---|---|
+| sqlite | Node sqlite prepares the statement on a read-only file and inspects columns. |
+| mysql | Install mysql2 in the consuming project. Set DPSQL_CONNECTION to a MySQL URL. The analyzer uses prepare metadata and replaces @name with ? for analysis. Avoid MySQL user variables. |
+| postgres | Set DPSQL_CONNECTION to an Npgsql connection string. SchemaOnly retrieves the columns. Declare each parameter on its own SQL line, e.g. `-- param: @min bigint`. |
+| mssql | Set DPSQL_CONNECTION to a Microsoft.Data.SqlClient connection string. The analyzer uses sys.sp_describe_first_result_set. Declare variables with lines such as `-- param: @min int`. |
+
+Use a development schema with limited credentials. Server builds need connectivity. Keep secrets in the environment. The SQL itself ships in generated code. The app chooses its own runtime ADO.NET driver.
+
+Give columns distinct identifier aliases. For expressions without a usable type add a line such as `-- dp: total int64`. Hints describe the returned value. Use SQL casts for incompatible values such as dates and high-precision decimals. Inferred fields are optional to accommodate outer joins. The inferred IDL uses result ordinals as field IDs, so keep it local to the query. Use a dedicated generated directory. A changed projection updates the record and a reference to a removed property fails compilation.
+
+## Existing IDL and adapters
+
+Run `deukpack gen app.deuk --lang csharp --database sql --out gen` for scalar record or entity projections. Use separate output directories and namespaces for separate generation runs. The existing `--database sqlite` option generates table CRUD.
+
+- `DpSql.ReadAll<T>(db, sql, parameters)`, `ReadOne<T>` and `Read<T>` also accept an existing IDataReader. The caller owns a supplied reader. Column names bind once per enumeration, case-insensitively, honoring column tags.
+- Unknown columns are ignored. Missing or NULL required columns, duplicate mapped columns, integer overflow and fractional integers fail. Missing or NULL non-required values retain their initializers. Enums accept a numeric value or IDL name.
+- `DpSql.Map<T>(row)` supports string or object key pairs. Implement IDpSqlSource for positional engines such as Godot SQLite. Dictionary rows still incur name lookups. Alias duplicate columns before the engine constructs the dictionary.
+- Keep dynamic projections on a dictionary path or split them into stable named queries. Nested object assembly is outside this version.
+
+Run `node scripts/verify-sql.cjs` after building to exercise SQLite mapping, generation, diagnostics and recompilation.

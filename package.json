@@ -1,6 +1,6 @@
 {
   "name": "deukpack",
-  "version": "3.2.4",
+  "version": "3.3.1",
   "description": "Generate typed models and codecs from one schema for TypeScript, JavaScript, Python, C#, C++, Rust and Go. Supports dppack, protobuf-compatible and Thrift-compatible binary, JSON and CSV.",
   "main": "dist/index.js",
   "exports": {
@@ -101,6 +101,8 @@
     "scripts/build-native-pyodide.sh",
     "README.md",
     "README.ko.md",
+    "docs/public/DPSQL.ko.md",
+    "docs/public/DPSQL.md",
     "docs/public/languages/go.md",
     "docs/public/POINT_STRESS.md",
     "docs/public/assets/go-3.1.1-legacy.csv",

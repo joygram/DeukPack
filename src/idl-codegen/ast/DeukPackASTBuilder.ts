@@ -54,6 +54,7 @@ export class DeukPackASTBuilder {
     'unique',
     'index',
     'fk',
+    'column',
     'schema',
     'deprecated',
     'doc',
@@ -65,6 +66,7 @@ export class DeukPackASTBuilder {
   /**
    * 공식 IDL 스펙에 포함하지 않는 `[]` 이름: 토큰만 소비하고 AST(중립 태그·C# 어트리뷰트)에는 넣지 않음.
    * 레거시/실수 흡수용. 선언 종류(record/entity/message)별 허용 태그 해석은 파서와 별도(코드젠·정책).
+   * `[column:이름]` = 공식 태그. 콜론 없는 `[Column(...)]` 만 여기서 건너뜀.
    */
   private static readonly NON_OFFICIAL_BRACKET_SKIP_FIRST = new Set(['column', 'maxlength']);
 
@@ -774,7 +776,8 @@ export class DeukPackASTBuilder {
     const first = this.parseDeukBracketFirstName();
     const firstLower = first.toLowerCase();
 
-    if (DeukPackASTBuilder.NON_OFFICIAL_BRACKET_SKIP_FIRST.has(firstLower)) {
+    const namesColumn = firstLower === 'column' && this.check(TokenType.COLON);
+    if (DeukPackASTBuilder.NON_OFFICIAL_BRACKET_SKIP_FIRST.has(firstLower) && !namesColumn) {
       this.consumeDeukBracketInnerUntilRightBracket();
       this.expect(TokenType.RIGHT_BRACKET);
       return { languageAttributes, neutral };
@@ -791,22 +794,6 @@ export class DeukPackASTBuilder {
       if (!languageAttributes[lang]) languageAttributes[lang] = [];
       languageAttributes[lang]!.push(`[${inner}]`);
       return { languageAttributes, neutral };
-    }
-
-    if (DeukPackASTBuilder.NON_OFFICIAL_BRACKET_SKIP_FIRST.has(firstLower)) {
-      if (this.check(TokenType.COLON)) {
-        this.advance();
-        this.consumeDeukBracketInnerUntilRightBracket();
-      }
-      if (this.check(TokenType.LEFT_PAREN)) {
-        this.advance();
-        while (!this.check(TokenType.RIGHT_PAREN) && !this.isAtEnd()) {
-          this.advance();
-        }
-        if (this.check(TokenType.RIGHT_PAREN)) this.advance();
-      }
-      this.expect(TokenType.RIGHT_BRACKET);
-      return { languageAttributes: {}, neutral: [] };
     }
 
     let piece = first;

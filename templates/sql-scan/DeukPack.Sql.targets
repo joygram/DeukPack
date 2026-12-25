@@ -1,0 +1,23 @@
+<Project>
+  <!-- Godot redirects BaseIntermediateOutputPath, so its default glob includes the scanner's obj tree. -->
+  <ItemGroup>
+    <Compile Remove="obj/deukpack-sql/**/*.cs" />
+  </ItemGroup>
+  <PropertyGroup>
+    <DpSqlTool Condition="'$(DpSqlTool)' == ''">node &quot;$(MSBuildThisFileDirectory)../../dist/cli/main.js&quot;</DpSqlTool>
+    <DpSqlSource Condition="'$(DpSqlSource)' == ''">$(MSBuildProjectDirectory)</DpSqlSource>
+    <DpSqlNamespace Condition="'$(DpSqlNamespace)' == ''">dp.queries</DpSqlNamespace>
+    <DpSqlTarget Condition="'$(DpSqlTarget)' == ''">sqlite</DpSqlTarget>
+  </PropertyGroup>
+  <Target Name="DeukPackSql" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_DpOut>$(IntermediateOutputPath)dp-sql/$(DpSqlTarget)</_DpOut>
+      <_DpFile Condition="'$(DpSqlTarget)' == 'sqlite'">--sqlite &quot;$(DpSqliteFile)&quot;</_DpFile>
+    </PropertyGroup>
+    <Error Condition="'$(DpSqlTarget)' == 'sqlite' and !Exists('$(DpSqliteFile)')" Text="Set DpSqliteFile to an existing schema database." />
+    <Exec Command="$(DpSqlTool) sql &quot;$(DpSqlSource)&quot; --target &quot;$(DpSqlTarget)&quot; $(_DpFile) --namespace &quot;$(DpSqlNamespace)&quot; --out &quot;$(_DpOut)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(_DpOut)/*.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

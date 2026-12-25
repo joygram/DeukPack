@@ -1,0 +1,46 @@
+#nullable enable
+using System;
+using System.Data;
+using System.Collections.Generic;
+
+namespace {{namespaceName}}
+{
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class DpQueryAttribute : Attribute
+{
+    public DpQueryAttribute(string mode = "many", string? target = null) { }
+}
+
+internal static class DpQueryText
+{
+{{#each methods}}
+    internal const string {{name}} = {{{sql}}};
+{{/each}}
+}
+
+public static class DpQueries
+{
+{{#each methods}}
+    public static {{{result}}} {{name}}(IDbConnection db, IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null)
+        => DpSql.{{method}}<{{row}}>(db, DpQueryText.{{name}}, parameters, transaction, "{{name}}");
+
+    public static {{{result}}} {{name}}(IDpSqlPool pool, IEnumerable<KeyValuePair<string, object?>>? parameters = null)
+        => DpSql.{{method}}<{{row}}>(pool, DpQueryText.{{name}}, parameters, "{{name}}");
+
+    public static {{{result}}} {{name}}(IDpSqlSource db, params object?[] bindings)
+        => DpSql.{{method}}<{{row}}>(db, DpQueryText.{{name}}, bindings);
+
+{{/each}}
+}
+
+public static class DpTryQueries
+{
+{{#each methods}}
+    public static DpSqlResult<{{{tryResult}}}> {{name}}(IDbConnection db, IEnumerable<KeyValuePair<string, object?>>? parameters = null, IDbTransaction? transaction = null)
+        => DpSql.Try{{tryMethod}}<{{row}}>(db, DpQueryText.{{name}}, parameters, transaction, "{{name}}");
+
+    public static DpSqlResult<{{{tryResult}}}> {{name}}(IDpSqlPool pool, IEnumerable<KeyValuePair<string, object?>>? parameters = null)
+        => DpSql.Try{{tryMethod}}<{{row}}>(pool, DpQueryText.{{name}}, parameters, "{{name}}");
+{{/each}}
+}
+}

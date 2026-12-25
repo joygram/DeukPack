@@ -3,7 +3,7 @@
 //   node agent-exec.mjs root <alias>                       → 미러 절대 경로 출력
 //   node agent-exec.mjs exec <alias> <stage> <argv.json> [fresh]  → fresh: 원격 스테이지를 비우고 지금 스테이지를 올림, 없으면 올리지 않음
 // 에이전트 API: GET /exec-root → 미러 경로, POST /exec?root&cwd&argv[&fresh] (본문 tar.gz) → { code, stdout, stderr, changed }
-// 설정: DEUKPACK_AGENTS_FILE (기본 ~/.config/deukpack/agents.json) { "<alias>": { "host", "token" } } — 저장소 밖, 커밋 금지
+// 설정: DEUKPACK_AGENTS_FILE 또는 BUILD_AGENTS_FILE (기본 ~/.config/deuk-build-agent/agents.json) { "<alias>": { "host", "token" } } — 저장소 밖, 커밋 금지
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -12,11 +12,15 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const [mode, alias, stage, argvFile, fresh] = process.argv.slice(2);
-const agentsFile = process.env.DEUKPACK_AGENTS_FILE || join(homedir(), '.config', 'deukpack', 'agents.json');
+const shared = join(homedir(), '.config', 'deuk-build-agent', 'agents.json');
+const legacy = join(homedir(), '.config', 'deukpack', 'agents.json');
+const override = process.env.DEUKPACK_AGENTS_FILE || process.env.BUILD_AGENTS_FILE;
+const agentsFile = override || shared;
 const agents = existsSync(agentsFile) ? JSON.parse(readFileSync(agentsFile, 'utf8')) : {};
 // 파일에 없으면 환경변수 BUILD_AGENT_<ALIAS>_HOST, BUILD_AGENT_<ALIAS>_TOKEN (node --env-file 로 넘김)
 const envKey = `BUILD_AGENT_${String(alias).toUpperCase()}`;
-const entry = agents[alias] ?? (process.env[`${envKey}_HOST`] && process.env[`${envKey}_TOKEN`]
+const fallback = !override && !agents[alias] && existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : {};
+const entry = agents[alias] ?? fallback[alias] ?? (process.env[`${envKey}_HOST`] && process.env[`${envKey}_TOKEN`]
   ? { host: process.env[`${envKey}_HOST`], token: process.env[`${envKey}_TOKEN`] } : undefined);
 if (!entry || typeof entry !== 'object' || !entry.host || !entry.token) {
   console.error(`[agent-exec] no agent "${alias}" in ${agentsFile} or ${envKey}_HOST/_TOKEN`);
