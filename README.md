@@ -15,7 +15,24 @@ Skip the hand-written DTO and column mapping for each JOIN. DpSql generates **C#
 
 [Quick start](#quick-start) · [DpSql example](#sql-query-results-in-c) · [Agent guide](docs/public/AGENT_SKILL.md)
 
+**Node.js SQLite** · [Generate JS queries and TS declarations](docs/public/DPSQL.md)
+
 ## Why use DeukPack?
+
+### Definition inheritance · pack the object directly, skip field-by-field mapping
+
+**Pack the bag item as it is and unpack it with the storage codec.** With `BagItem extends StoreItem`, the codec reads the ID, quantity, upgrade level, lock and owner without five manual assignments.
+
+```js
+const row = StoreItemCodec.unpack(BagItemCodec.pack(bag, 'dppack'), 'dppack');
+const saved = StoreItemCodec.pack(row, 'dppack');
+```
+
+The first line gives you the storage row. Use the second when you need storage-only bytes. The bag's display label stays out of the saved file.
+
+**[Tutorial → Save in JS and restore in C#](docs/public/INHERITANCE.md)** · Complete schema · Mail branch · Field collisions · Persistence
+
+### Preserve 64-bit IDs across languages
 
 > “Switch player IDs to 64 bits. Make sure Node.js receives the exact ID the Python server sent.”
 
@@ -223,16 +240,16 @@ static class World
 - An expired session may still appear Open. Ping in `Validate` to discard a failed connection before executing application SQL.
 - [Pool examples, four database failure tests and latency](docs/public/DPSQL.md). npm installation registers the deukpack skill.
 
-### DpSql language support · 3.4.0
+### DpSql language support · 3.5.2
 
 | Target | Row models¹ | SQL → query API | External pools and diagnostics | Latency | Recovery |
 |---|:---:|:---:|:---:|---|---|
 | C# | ✅ | ✅ | ✅ | 4 databases measured | ✅ Tested |
-| Node.js (TS and JS) | ✅ | — | — | Unmeasured | Untested |
+| Node.js (TS and JS) | ✅ | SQLite | — | Unmeasured | Untested |
 | Python | ✅ | — | — | Unmeasured | Untested |
 | Go | ✅ | — | — | Unmeasured | Untested |
 
-¹ Models generated from the same inferred result IDL. **C# is the first supported DpSql runtime.** A dash means unavailable.
+¹ Models generated from the same inferred result IDL. **Node.js supports synchronous SQLite queries.** A dash means unavailable.
 
 ### C# query latency and recovery
 
@@ -280,6 +297,17 @@ Only cells whose gate (`npm run verify`) passes are listed. An empty cell means 
 | `dpjson` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 <!-- support-matrix:end -->
+
+### Definition inheritance support
+
+| Check | TypeScript | JavaScript | Python | C++ | C# | Rust | Go |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Generate models and codecs for multilevel inheritance | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Run bag → storage row | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Run storage row → bag | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+[Sample schema](docs/public/INHERITANCE.md) · dppack round trip verified · five shared fields preserved, bag label omitted
+
 
 Go reads and writes all six formats. Cross-language checks use each format where the schema supports it.
 

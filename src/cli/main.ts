@@ -40,6 +40,7 @@ usage:
   deukpack sql migration check <schema.deuk> --target sqlite --database <existing.db>
   deukpack sql migration add <name> <schema.deuk> --version <digits> --target <db> --migrator <flyway|liquibase|dbmate|wrangler|native> [--from old.deuk] --out <directory>
   deukpack sql migration <status|validate|apply> --migrator <tool> --target <db> --out <directory> [--database <D1 binding>]
+  deukpack sql node <Name.sql> --sqlite <schema.db> --out <generated-dir>
   deukpack sql <csharp-dir> --target <sqlite|mysql|postgres|mssql> [--sqlite <schema.db>] --out <generated-dir> [--namespace <ns>]
   deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
   deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
@@ -395,6 +396,8 @@ function main(argv: string[]): void {
   }
   if (argv[0] === 'init') return init(argv.slice(1));
   if (argv[0] === 'sql' && ['ddl', 'migration'].includes(argv[1] ?? '') && !argv[2]?.startsWith('--')) return migrationCommand(argv.slice(1));
+  if (argv[0] === 'sql' && argv[1] === 'node' && argv[2]?.endsWith('.sql'))
+    return (require('../plugin/node-sql') as typeof import('../plugin/node-sql')).nodeQueries(argv.slice(2));
   if (argv[0] === 'sql') return (require('../plugin/csharp-sql') as typeof import('../plugin/csharp-sql')).sqlQueries(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
   if (argv[0] === 'native') return nativeWheel(argv.slice(1));

@@ -1,0 +1,28 @@
+'use strict';
+
+function read(value, kind, key) {
+  if (value === null) return null;
+  switch (kind) {
+    case 'int64': if (typeof value === 'bigint') return value; break;
+    case 'uint64': if (typeof value === 'bigint' && value >= 0n) return value; break;
+    case 'int32': if (typeof value === 'bigint' && BigInt.asIntN(32, value) === value) return Number(value); break;
+    case 'uint32': if (typeof value === 'bigint' && BigInt.asUintN(32, value) === value) return Number(value); break;
+    case 'bool': if (value === 0n || value === 1n) return value === 1n; break;
+    case 'float':
+    case 'double': if (typeof value === 'number') return value; break;
+    case 'binary': if (value instanceof Uint8Array) return value; break;
+    case 'string': if (typeof value === 'string') return value; break;
+  }
+  throw new TypeError('{{name}}.' + key + ' expected ' + kind);
+}
+
+exports.{{name}} = function (db, ...args) {
+  if (args.length !== {{count}}) throw new TypeError('{{name}} expects {{count}} parameters');
+  const stmt = db.prepare({{{sql}}});
+  stmt.setReadBigInts(true);
+  return stmt.all(...args).map(row => ({
+{{#each fields}}
+    ['{{key}}']: read(row['{{key}}'], '{{kind}}', '{{key}}'),
+{{/each}}
+  }));
+};

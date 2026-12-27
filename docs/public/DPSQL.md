@@ -1,4 +1,33 @@
-# DpSql for C#
+# DpSql for C# and Node.js
+
+## Node.js · SQLite · 3.5.2
+
+- Tested on Node.js 22.17.0. Use one SELECT per PascalCase file and positional `?` bindings.
+
+```sql
+-- Players.sql
+SELECT p.id, z.title AS zoneName FROM player p
+LEFT JOIN zone z ON p.zone_id = z.id WHERE p.id >= ?
+```
+
+```sh
+deukpack sql node Players.sql --sqlite game.db --out generated
+```
+
+```js
+import { DatabaseSync } from 'node:sqlite';
+import { Players } from './generated/Players.cjs';
+const db = new DatabaseSync('game.db');
+try {
+  console.log(Players(db, 9007199254740993n));
+} finally {
+  db.close();
+}
+```
+
+- Outputs CommonJS `Players.cjs` and TypeScript declarations `Players.d.cts` (Node16 or NodeNext resolution).
+- INTEGER maps to `bigint`, NULL to `null`, aliases to property names. Annotate expressions with SQL comments such as `-- dp: total int64`.
+- Synchronous, all rows, caller-owned connection. Regenerate after alias changes and run `tsc --noEmit` to catch stale references.
 
 ## DpSql 3.5.0 DDL and migrations
 
@@ -209,13 +238,11 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 
 ## Language feasibility beyond C#
 
-- Reuse candidates include database column analysis, query names, modes and result IDL. The current scanner reads C# properties through Roslyn and emits C# query APIs.
-- Proposed first step → separate SQL and parameter declarations from the host language. Carry executable SQL, modes and bindings alongside result IDL.
-- Model checks and implementation proposals below. No release dates assigned.
+- C# properties and Node.js SQL files share SQLite column analysis, type inference and alias validation.
 
-| Runtime | Verified in 3.4.0 | Work to support query execution |
+| Runtime | Verified | Further work |
 |---|---|---|
-| Node.js | TypeScript type check and JavaScript object construction | Promise and AsyncIterable, bigint and NULL conversion, release on cancellation |
+| Node.js | 3.5.2 SQLite JOIN, bigint, NULL and TypeScript alias checks | Promise and AsyncIterable, release on cancellation |
 | Python | Pydantic v2 object construction | Sync and async cursors, parameter styles, context manager cleanup |
 | Go | Generated struct compilation | database/sql, Scan and NULL handling, context cancellation and Rows.Err |
 

@@ -1,4 +1,33 @@
-# DpSql 설계와 C# 프로젝트 연결
+# DpSql · C#과 Node.js
+
+## Node.js · SQLite · 3.5.2
+
+- Node.js 22.17.0에서 검증 · 파일명은 PascalCase · 파일당 SELECT 하나 · 위치 인자 `?`만 지원
+
+```sql
+-- Players.sql
+SELECT p.id, z.title AS zoneName FROM player p
+LEFT JOIN zone z ON p.zone_id = z.id WHERE p.id >= ?
+```
+
+```sh
+deukpack sql node Players.sql --sqlite game.db --out generated
+```
+
+```js
+import { DatabaseSync } from 'node:sqlite';
+import { Players } from './generated/Players.cjs';
+const db = new DatabaseSync('game.db');
+try {
+  console.log(Players(db, 9007199254740993n));
+} finally {
+  db.close();
+}
+```
+
+- 생성물 = CommonJS 실행 모듈 `Players.cjs` + TypeScript 선언 `Players.d.cts` (모듈 해석 Node16 또는 NodeNext)
+- SQLite INTEGER → `bigint`, NULL → `null`, 별칭 → 결과 속성명. 식의 타입은 SQL 주석으로 지정(예: `-- dp: total int64`)
+- 동기 조회로 모든 행 반환. 연결은 호출자가 관리. 별칭 변경 후 재생성하고 `tsc --noEmit`으로 기존 참조 확인
 
 ## DpSql 3.5.0 · DDL과 마이그레이션
 
@@ -226,13 +255,11 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 
 ## C# 이후 언어별 확장 검토
 
-- 공통 재사용 후보 → DB별 열 분석, 쿼리 이름·모드, 결과 IDL. 현재 입력은 Roslyn 기반 C# 프로퍼티, 출력은 C# 전용
-- 첫 단계 후보 → SQL과 파라미터 선언을 언어 독립 입력으로 분리. 결과 IDL과 실행 SQL·모드·바인딩 정보를 함께 전달
-- 아래는 모델 검증 결과와 구현 제안. 출시 일정 미정
+- C# 프로퍼티와 Node.js SQL 파일에서 SQLite 열 분석·타입 추론·별칭 검사 공유
 
-| 언어 | 3.4.0 모델 검증 | 추가 구현과 검증 |
+| 언어 | 검증 범위 | 추가 구현과 검증 |
 |---|---|---|
-| Node.js | TS 타입 검사·JS 객체 생성 | Promise·AsyncIterable, bigint·NULL 변환, 취소 시 풀 반환 |
+| Node.js | 3.5.2 SQLite JOIN·bigint·NULL·TS 별칭 검사 | Promise·AsyncIterable, 취소 시 풀 반환 |
 | Python | Pydantic v2 객체 생성 | 동기·비동기 커서, 파라미터 표기 변환, 컨텍스트 종료 시 정리 |
 | Go | 결과 구조체 컴파일 | database/sql, Scan과 NULL 매핑, context 취소·Rows.Err 처리 |
 

@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
+require('./verify-node-sql.cjs');
 const root = path.resolve(__dirname, '..');
 fs.mkdirSync(path.join(root, 'test-output'), { recursive: true });
 const dir = fs.mkdtempSync(path.join(root, 'test-output', 'sql-check-'));

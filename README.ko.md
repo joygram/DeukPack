@@ -15,7 +15,24 @@ JOIN 쿼리마다 DTO와 매핑 코드 직접 짤 필요 없다. DpSql이 SQL과
 
 [빠른 시작](#빠른-시작) · [DpSql 코드 예제](#c-sql-조회) · [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
 
+**Node.js SQLite** · [JS 조회 함수와 TS 타입 생성](docs/public/DPSQL.ko.md)
+
 ## 왜 득팩인가?
+
+### 정의 상속 · 객체를 그대로 팩하면 필드를 골라 옮길 필요가 없다
+
+**가방 아이템을 그대로 `pack`하고 저장 행 코덱으로 `unpack`한다.** `BagItem extends StoreItem`으로 정의하면 ID·수량·강화·잠금·소유자를 따로 골라 저장 객체에 대입할 필요가 없다.
+
+```js
+const row = StoreItemCodec.unpack(BagItemCodec.pack(bag, 'dppack'), 'dppack');
+const saved = StoreItemCodec.pack(row, 'dppack');
+```
+
+첫 줄에서 저장 행이 완성된다. 두 번째 줄은 저장 행만 바이트로 남길 때 쓴다. 가방 전용 표시명은 저장되지 않는다.
+
+**[실습 → JS에서 저장하고 C#에서 복원하기](docs/public/INHERITANCE.ko.md)** · 전체 정의 · 우편 분기 · 번호 충돌 · 저장 범위
+
+### 언어가 바뀌어도 64비트 ID를 그대로
 
 > 플레이어 ID, 64비트로 바꿔 줘. Python에서 보낸 값과 Node.js에서 받은 값이 정확히 같아야 해.
 
@@ -223,16 +240,16 @@ static class World
 - 만료 세션도 Open으로 보일 수 있음. `Validate`에서 서버 응답 검사 → 실패 시 업무 SQL 실행 전 `Discard`
 - [외부 풀 예제·4종 DB 장애 재현·지연 시간](docs/public/DPSQL.ko.md) · npm 설치 시 deukpack 스킬 등록
 
-### DpSql 언어별 지원 현황 · 3.4.0
+### DpSql 언어별 지원 현황 · 3.5.2
 
 | 대상 | 결과 모델¹ | SQL → 조회 API | 외부 풀·오류 추적 | 지연 시간 | 장애 복구 |
 |---|:---:|:---:|:---:|---|---|
 | C# | ✅ | ✅ | ✅ | 4종 DB 실측 | ✅ 검증 |
-| Node.js (TS·JS) | ✅ | — | — | 미측정 | 미검증 |
+| Node.js (TS·JS) | ✅ | SQLite | — | 미측정 | 미검증 |
 | Python | ✅ | — | — | 미측정 | 미검증 |
 | Go | ✅ | — | — | 미측정 | 미검증 |
 
-¹ 같은 조회에서 추론한 IDL로 모델 생성 확인. **DpSql 실행 플러그인은 C# 우선 지원**. — = 현재 미지원.
+¹ 같은 조회에서 추론한 IDL로 모델 생성 확인. **Node.js는 SQLite 동기 조회 지원**. — = 현재 미지원.
 
 ### C# 조회 지연과 장애 복구
 
@@ -280,6 +297,17 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 | `dpjson` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `dpcsv` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 <!-- support-matrix:end -->
+
+### 정의 상속 지원 표
+
+| 검증 항목 | TypeScript | JavaScript | Python | C++ | C# | Rust | Go |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 다단계 상속 모델·코덱 생성 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 예제의 가방 → 저장 행 변환 실행 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 저장 행 → 가방 복원 실행 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+[실습 스키마](docs/public/INHERITANCE.ko.md) 기준 · dppack 왕복 검증 · 공통 필드 5개 보존, 가방 전용 표시명 제외
+
 
 Go에서 6개 포맷 모두 읽기·쓰기 지원. 교차 검증은 각 스키마로 표현 가능한 포맷에 적용.
 

@@ -1,0 +1,13 @@
+type Input = string | number | bigint | Uint8Array | null;
+interface Connection {
+  prepare(sql: string): {
+    setReadBigInts(enabled: boolean): void;
+    all(...args: Input[]): unknown[];
+  };
+}
+export interface {{name}}Row {
+{{#each fields}}
+  {{key}}: {{type}} | null;
+{{/each}}
+}
+export declare function {{name}}(db: Connection, ...args: [{{{params}}}]): {{name}}Row[];
