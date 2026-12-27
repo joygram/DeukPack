@@ -8,10 +8,10 @@ const root = path.resolve(__dirname, '..');
 const cwd = path.join(root, 'test-output/node-sql');
 fs.mkdirSync(cwd, { recursive: true });
 const db = new DatabaseSync(path.join(cwd, 'game.db'));
-function generate(sql, error) {
+function generate(sql, error, schema = []) {
   fs.writeFileSync(path.join(cwd, 'Players.sql'), sql);
   const result = spawnSync(process.execPath, [path.join(root, 'dist/cli/main.js'),
-    'sql', 'node', 'Players.sql', '--sqlite', 'game.db', '--out', '.'], { cwd, encoding: 'utf8' });
+    'sql', 'node', 'Players.sql', '--sqlite', 'game.db', ...schema, '--out', '.'], { cwd, encoding: 'utf8' });
   if (!error) return assert.equal(result.status, 0, result.stderr);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr + result.stdout, error);
@@ -51,6 +51,13 @@ try {
   const stale = compile();
   assert.notEqual(stale.status, 0);
   assert.match(stale.stdout, /zoneName/);
+  fs.writeFileSync(path.join(cwd,'game.deuk'), 'namespace game\nentity Zone [table:zone] { 1> [key] [column:"id"] required int32 zone_id }\n');
+  generate('SELECT p.id, z.id AS zoneNumber FROM player p LEFT JOIN zone z ON p.zone_id=z.id ORDER BY p.id', null, ['--schema','game.deuk']);
+  delete require.cache[require.resolve(path.join(cwd, 'Players.cjs'))];
+  const typed = require(path.join(cwd, 'Players.cjs')).Players;
+  assert.deepEqual(typed(db), [{id:3n,zoneNumber:null},{id:9007199254740993n,zoneNumber:2}]);
+  db.exec('UPDATE zone SET id = 2147483648; UPDATE player SET zone_id = 2147483648');
+  assert.throws(() => typed(db), /int32/);
   generate('SELECT id, id FROM player', /duplicate/);
   generate('SELECT id FROM player; DELETE FROM player', /one statement/);
   generate('SELECT id FROM player WHERE id=:id', /anonymous/);

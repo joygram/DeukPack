@@ -5,6 +5,7 @@ export const targets = ['sqlite', 'postgres', 'mysql', 'mssql'] as const;
 export type Target = typeof targets[number];
 
 function stop(message: string): never { throw new Error('[DpSql] ' + message); }
+const sameSlot = (a: Column, b: Column) => a.field.id === b.field.id && a.split?.slot === b.split?.slot;
 const ids = (columns: readonly Column[]) => columns.map(c => c.field.id).join(',');
 const literal = (s: string) => "'" + s.replace(/'/g, "''") + "'";
 
@@ -101,9 +102,11 @@ export function migrationSql(db: Target, schema: CanonicalObjectSchema, previous
       if (ids(before.key) !== ids(t.key) || JSON.stringify(before.foreignKeys) !== JSON.stringify(t.foreignKeys))
         stop(t.name + ': key or foreign key change requires manual migration');
       for (const c of before.columns) {
-        const n = t.columns.find(x => x.field.id === c.field.id);
+        const n = t.columns.find(x => sameSlot(x, c));
         if (!n) stop(t.name + ': removed column ' + c.name);
-        if (JSON.stringify(c.field.type) !== JSON.stringify(n.field.type) ||
+        if (JSON.stringify(c.split?.delimiters) !== JSON.stringify(n.split?.delimiters) ||
+            JSON.stringify(c.split?.inner?.fields.map(f => [f.id, f.type])) !== JSON.stringify(n.split?.inner?.fields.map(f => [f.id, f.type])) ||
+            JSON.stringify(c.field.type) !== JSON.stringify(n.field.type) ||
             d.definition(before, c).slice(q(c.name).length) !== d.definition(t, n).slice(q(n.name).length))
           stop(t.name + ': changed type, nullability or default of ' + c.name);
         if (c.name !== n.name) {
@@ -112,7 +115,7 @@ export function migrationSql(db: Target, schema: CanonicalObjectSchema, previous
           changes.push(d.rename(t.name, c.name, n.name));
         }
       }
-      for (const c of t.columns) if (!before.columns.some(x => x.field.id === c.field.id)) {
+      for (const c of t.columns) if (!before.columns.some(x => sameSlot(x, c))) {
         if (!c.nullable && c.field.default.kind !== 'value') stop(t.name + ': missing backfill for ' + c.name);
         changes.push('ALTER TABLE ' + q(t.name) + ' ADD ' + d.definition(t, c));
       }

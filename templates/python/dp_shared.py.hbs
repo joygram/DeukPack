@@ -23,9 +23,10 @@ class DpTypeError(TypeError):
         super().__init__(f"[{record}] {message}")
 
 
-def dp_f(field_id: int, schema_name: str, member_name: str, cardinality: str, has_default: bool, type_: dict) -> dict:
+def dp_f(field_id: int, schema_name: str, member_name: str, cardinality: str, has_default: bool, type_: dict, transfer_key: str) -> dict:
     # a descriptor field in one line
     return {
+        "transfer_key": transfer_key,
         "id": field_id,
         "schema_name": schema_name,
         "member_name": member_name,

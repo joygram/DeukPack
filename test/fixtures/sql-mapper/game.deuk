@@ -18,3 +18,13 @@ record Collision {
   1> optional string name
   2> optional string name_column
 }
+record ItemStack {
+  1> int64 cid
+  2> int64 count
+}
+entity Reward [table:reward] {
+  1> [key] required int64 id
+  2> [split:"*"] optional ItemStack cost
+  3> [split:","] list<int32> weights
+  30> [columns:"reward_item_1, reward_item_2, reward_item_3"] [split:",*"] list<ItemStack> reward_items
+}

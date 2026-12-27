@@ -40,6 +40,7 @@ import { CsharpSerializerBackend } from './serializer/csharp/CsharpSerializerBac
 import { RustIdlBackend, RustSerializerBackend } from './serializer/rust/RustSerializerBackend';
 
 import { goObjects, goSerializer } from './serializer/go/GoBackend';
+import { pythonCells } from './database/PythonCells';
 import { generateCsharpSql } from './database/CsharpSqlBackend';
 import { DEFAULT_SQLITE_LIBRARY, generateCsharpSqlite } from './database/CsharpSqliteBackend';
 
@@ -357,10 +358,14 @@ export function generate(
   const files: OutputFile[] = bound
     ? []
     : [...backends.objects(options.templateRoot, renderer, options).generate({ language, outputRoot: '', schema })];
+  if (language === 'python' && !bound) files.push(...pythonCells(schema, options.templateRoot, renderer));
   if (options.serializer) {
     files.push(...backends.serializer(options.templateRoot, renderer, options).generate(schema));
   }
   if (options.database !== undefined) {
+    if (!options.serializer && schema.records.some(r => r.fields.some(f =>
+        f.attributes.neutral.some(t => /^storage:/i.test(t)))))
+      throw new GeneratorError('Packed SQL columns require codecs. Remove --no-serializer.');
     if (!DATABASE_LANGUAGES.includes(language)) {
       throw new GeneratorError(`${language}: no ${options.database} rows; they are generated for ${DATABASE_LANGUAGES.join(', ')}`);
     }

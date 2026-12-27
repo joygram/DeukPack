@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { generate, loadSchemaFromSource, writeOutput } from '../../idl-codegen/Generator';
+import { generate, loadSchema, loadSchemaFromSource, writeOutput } from '../../idl-codegen/Generator';
 import { StrictTemplateRenderer } from '../../idl-codegen/backend/StrictTemplateRenderer';
 import { projectCsharpRecord } from '../../idl-codegen/backend/csharp/CsharpProjector';
 
@@ -32,14 +32,14 @@ export function sqlQueries(args: string[]) {
   const flags = new Map<string, string>();
   for (let i = 0; i < options.length; i += 2) {
     const k = options[i]!;
-    if (!['--target','--sqlite','--out','--namespace'].includes(k) || !options[i+1] || flags.has(k))
+    if (!['--target','--sqlite','--schema','--out','--namespace'].includes(k) || !options[i+1] || flags.has(k))
       throw new Error('Invalid SQL option ' + k);
     flags.set(k, options[i+1]!);
   }
   const target = flags.get('--target') ?? 'sqlite';
   if (!dir || !flags.get('--out') || !['sqlite','postgres','mssql','mysql'].includes(target) ||
-      (target === 'sqlite') !== flags.has('--sqlite'))
-    throw new Error('sql <dir> --target sqlite|postgres|mysql|mssql [--sqlite <db>] --out <dedicated-dir>');
+      (target === 'sqlite') !== (flags.has('--sqlite') || flags.has('--schema')))
+    throw new Error('sql <dir> --target sqlite|postgres|mysql|mssql [--sqlite <db>] [--schema <schema.deuk>] --out <dedicated-dir>');
   const ns = flags.get('--namespace') ?? 'dp.queries';
   if (!/^[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)*$/.test(ns)) throw new Error('Invalid SQL namespace');
   const out = path.resolve(flags.get('--out')!);
@@ -51,7 +51,8 @@ export function sqlQueries(args: string[]) {
   queries.sort((a,b) => a.name.localeCompare(b.name, 'en'));
   for (let i = 1; i < queries.length; i++)
     if (queries[i-1]!.name === queries[i]!.name) throw new Error('Duplicate query ' + queries[i]!.name + ' at ' + queries[i]!.location);
-  if (target === 'sqlite') sqlite(flags.get('--sqlite')!, queries);
+  if (target === 'sqlite') sqlite(flags.get('--sqlite') ?? '', queries,
+    flags.has('--schema') ? loadSchema(flags.get('--schema')!) : undefined);
   if (target === 'mysql') {
     const columns = JSON.parse(run(process.execPath, [path.join(scan, 'mysql.cjs')], JSON.stringify(queries)));
     queries.forEach((q, i) => { q.columns = columns[i]; });

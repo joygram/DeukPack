@@ -39,6 +39,9 @@ let links = 0;
 for (const file of publicFiles) {
   const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
   lines.forEach((text, index) => {
+    if (/[\u00b7\u318d\u30fb\uff65\u2027\u2219\u22c5]/u.test(text)) {
+      violations.push(`${rel(file)}:${index + 1} rewrite the sentence without middle dots`);
+    }
     if (/docs\/internal\/|(^|[^\w])internal\//.test(text) && /internal\/[\w./-]+/.test(text)) {
       violations.push(`${rel(file)}:${index + 1} public document points at an internal path`);
     }

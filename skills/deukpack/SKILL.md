@@ -1,6 +1,6 @@
 ---
 name: deukpack
-description: Use DeukPack to generate shared DTOs and binary serializers across TypeScript, JavaScript, Python, C#, C++, Rust and Go, preserve int64 IDs across Node.js and Python, or generate typed C# SQL queries with DpSql. Supports protobuf and Thrift interoperability.
+description: Use DeukPack to generate shared DTOs and binary serializers across TypeScript, JavaScript, Python, C#, C++, Rust and Go, preserve int64 IDs across Node.js and Python, or generate typed C#, Python and Node.js SQL queries with DpSql. Supports protobuf and Thrift interoperability.
 ---
 
 # DeukPack
@@ -108,9 +108,11 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 - Go: package `deukpack`, one model file and a byte-slice runtime. Select a format with `PackFormat(value, format)` and `UnpackFormat(data, &target, format)`. Use `New<Record>()` to apply schema defaults.
 - Rust: `mod dp_serializer; mod dp_model; mod dp_codec;` in the crate root
 
-## C# SQL projections
+## SQL projections
 
-Only C# has a DpSql runtime. Node.js, Python and Go can generate models from inferred IDL but have no generated query API. See docs/public/DPSQL.md.
+- Python: `deukpack sql python Queries --schema game.deuk --out generated`. Use generated.queries with Pydantic 2 and a caller-owned connection. For SQLite metadata alone, use --sqlite game.db instead of --schema.
+- Node.js: `deukpack sql node Players.sql --sqlite game.db --out generated` emits CommonJS and TypeScript declarations.
+- Packed records: [storage:dpjson] for JSON text or [storage:dppack] for bytes. Keep serializers enabled. Bind using Python bind_json or bind_pack, or C# ToParameter(). See docs/public/DPSQL.md.
 - Existing IDL: `deukpack gen app.deuk --lang csharp --database sql --out gen`. Use DpSql.ReadAll<T>, ReadOne<T>, Read<T> or Map<T>.
 - SQL as source: mark constant static string properties with [DpQuery("many")], [DpQuery("one")] or [DpQuery("stream")]. Add a second argument for target-specific SQL.
 - Run `deukpack sql Queries --target sqlite --sqlite schema.db --out obj/queries` or import templates/sql-scan/DeukPack.Sql.targets. For postgres, mysql or mssql, use DPSQL_CONNECTION in the environment and omit --sqlite. Never print connection strings.

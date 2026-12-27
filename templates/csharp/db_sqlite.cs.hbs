@@ -38,7 +38,7 @@ public static class {{tableClass}}
         return new {{recordName}}
         {
 {{#each columns}}
-            {{memberName}} = {{#if nullable}}row.IsNull({{index}}) ? default({{{declaredType}}}?) : {{/if}}{{#if isBool}}row.Int64({{index}}) != 0{{/if}}{{#if isEnum}}({{{declaredType}}})checked((int)row.Int64({{index}})){{/if}}{{#if isWhole}}checked(({{{declaredType}}})row.Int64({{index}})){{/if}}{{#if isLong}}row.Int64({{index}}){{/if}}{{#if isFloat}}({{{declaredType}}})row.Double({{index}}){{/if}}{{#if isText}}row.Text({{index}}){{/if}}{{#if isBlob}}row.Blob({{index}}){{/if}},
+            {{memberName}} = {{#if nullable}}row.IsNull({{index}}) ? default({{{declaredType}}}?) : {{/if}}{{#if packed}}{{{declaredType}}}Codec.Unpack({{#if json}}System.Text.Encoding.UTF8.GetBytes(row.Text({{index}})){{else}}row.Blob({{index}}){{/if}}, "{{format}}"){{/if}}{{#if isBool}}row.Int64({{index}}) != 0{{/if}}{{#if isEnum}}({{{declaredType}}})checked((int)row.Int64({{index}})){{/if}}{{#if isWhole}}checked(({{{declaredType}}})row.Int64({{index}})){{/if}}{{#if isLong}}row.Int64({{index}}){{/if}}{{#if isFloat}}({{{declaredType}}})row.Double({{index}}){{/if}}{{#if isText}}row.Text({{index}}){{/if}}{{#if isBlob}}row.Blob({{index}}){{/if}},
 {{/each}}
         };
     }
@@ -104,7 +104,11 @@ public static class {{tableClass}}
     {
         using var write = db.Prepare(sql);
 {{#each columns}}
+{{#if packed}}
+        write.Bind({{bindIndex}}, row.{{memberName}} is null ? null : {{#if json}}System.Text.Encoding.UTF8.GetString({{/if}}{{{declaredType}}}Codec.Pack(row.{{memberName}}, "{{format}}"){{#if json}}){{/if}});
+{{else}}
         write.Bind({{bindIndex}}, {{#if isBool}}{{#if nullable}}row.{{memberName}}.HasValue ? (row.{{memberName}}.Value ? 1L : 0L) : default(long?){{else}}row.{{memberName}} ? 1L : 0L{{/if}}{{else}}{{#if isEnum}}(long{{#if nullable}}?{{/if}})row.{{memberName}}{{else}}row.{{memberName}}{{/if}}{{/if}});
+{{/if}}
 {{/each}}
         write.Step();
     }

@@ -133,6 +133,7 @@ export class DeukPackASTResolver {
       if (!parent) throw new Error(`record ${s.name} extends unknown type '${parentName}'`);
 
       resolve(parent);
+      s.resolvedParent = parent.name;
 
       const childIds = new Set(s.fields.map((f) => f.id));
       for (const pf of parent.fields) {

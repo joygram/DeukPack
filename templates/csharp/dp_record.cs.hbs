@@ -8,7 +8,7 @@ using {{sharedNamespace}};
 {{#each attributes}}
 {{this}}
 {{/each}}
-public sealed class {{recordName}} : IDpObservable
+public sealed class {{recordName}} : IDpObservable, global::{{sharedNamespace}}.IDpFields
 {
     public static readonly DpRecordSchemaDescriptor DpSchemaDescriptor = new(
         "{{recordName}}",
@@ -17,7 +17,7 @@ public sealed class {{recordName}} : IDpObservable
         new List<DpSchemaFieldDescriptor>
         {
 {{#each fields}}
-            new({{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+            new({{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}, "{{transferKey}}"),
 {{/each}}
         });
 {{#each fields}}
@@ -37,11 +37,51 @@ public sealed class {{recordName}} : IDpObservable
     {{#if @root.sqlColumns}}private DpSqlColumn<{{{../columnType}}}> _dpColumn{{../id}} = new({{else}}public {{{../declaredType}}} {{../memberName}} { get; set; } = {{/if}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isList}}new() { {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}, {{/each}} }{{/if}}{{#if isSet}}new() { {{#each values}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}, {{/each}} }{{/if}}{{#if isMap}}new() { {{#each entries}}{ {{#with key}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}}, {{#with value}}{{#if isBool}}{{#if boolValue}}true{{else}}false{{/if}}{{/if}}{{#if isInteger}}{{decimal}}{{/if}}{{#if isFloat}}{{decimal}}{{/if}}{{#if isString}}{{{quoted}}}{{/if}}{{#if isBinary}}System.Convert.FromBase64String({{{quoted}}}){{/if}}{{#if isEnum}}{{enumType}}.{{memberName}}{{/if}}{{/with}} }, {{/each}} }{{/if}}{{#if isRecord}}{{{literal}}}{{/if}}{{#if @root.sqlColumns}}, {{#if ../isRequired}}true{{else}}false{{/if}}){{/if}};
 {{/with}}
 {{else}}
-    {{#if @root.sqlColumns}}private DpSqlColumn<{{{columnType}}}> _dpColumn{{id}} = new({{else}}public {{{declaredType}}}{{#if isOptional}}?{{/if}} {{memberName}} { get; set; } = {{/if}}{{#if isOptional}}null{{else}}{{#if isString}}""{{/if}}{{#if isBinary}}System.Array.Empty<byte>(){{/if}}{{#if isList}}new(){{/if}}{{#if isSet}}new(){{/if}}{{#if isMap}}new(){{/if}}{{#if isEnum}}{{enumType}}Conversion.First{{/if}}{{#unless isString}}{{#unless isBinary}}{{#unless isList}}{{#unless isSet}}{{#unless isMap}}{{#unless isEnum}}default!{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/if}}{{#if @root.sqlColumns}}, {{#if isRequired}}true{{else}}false{{/if}}){{/if}};
+    {{#if @root.sqlColumns}}private DpSqlColumn<{{{columnType}}}> _dpColumn{{id}} = new({{else}}public {{{declaredType}}}{{#if isOptional}}?{{/if}} {{memberName}} { get; set; } = {{/if}}{{#if isOptional}}null{{else}}{{#if isString}}""{{/if}}{{#if isBinary}}System.Array.Empty<byte>(){{/if}}{{#if isList}}new(){{/if}}{{#if isSet}}new(){{/if}}{{#if isMap}}new(){{/if}}{{#if isEnum}}{{enumType}}Conversion.First{{/if}}{{#unless isString}}{{#unless isBinary}}{{#unless isList}}{{#unless isSet}}{{#unless isMap}}{{#unless isEnum}}default!{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/unless}}{{/if}}{{#if @root.sqlColumns}}, {{#if isRequired}}true{{else}}false{{/if}}{{#if packed}}, static record => {{#if json}}System.Text.Encoding.UTF8.GetString({{/if}}{{{declaredType}}}Codec.Pack(record!, "{{format}}"){{#if json}}){{/if}}{{/if}}){{/if}};
 {{/if}}
 
 {{/each}}
     public DpRecordSchemaDescriptor DpSchema() => DpSchemaDescriptor;
+
+    string global::{{sharedNamespace}}.IDpFields.DpTransferRoot => "{{transferRoot}}";
+
+    bool global::{{sharedNamespace}}.IDpFields.TryCopyField(int id, string key, out object? value, out byte? state)
+    {
+        state = null;
+        switch (id)
+        {
+{{#each fields}}
+            case {{id}} when key == "{{transferKey}}":
+{{#if @root.sqlColumns}}
+                state = (byte)_dpColumn{{id}}.State;
+{{/if}}
+                value = {{{cloneExpr}}};
+                return true;
+{{/each}}
+            default: value = null; return false;
+        }
+    }
+
+    /// <summary>Deep-copy shared schema fields into this object. Keep target-only fields.</summary>
+    public void DpAssign(global::{{sharedNamespace}}.IDpFields source)
+    {
+        if (source is {{recordName}} same)
+        {
+            if (!ReferenceEquals(this, same)) same.CopyInto(this);
+            return;
+        }
+        if (source.DpTransferRoot != "{{transferRoot}}") throw new DpTypeError("[{{recordName}}] unrelated record");
+{{#each fields}}
+        if (source.TryCopyField({{id}}, "{{transferKey}}", out var value{{id}}, out {{#if @root.sqlColumns}}var state{{id}}{{else}}_{{/if}}))
+        {
+{{#if @root.sqlColumns}}
+            _dpColumn{{id}}.Restore(({{{columnType}}})value{{id}}!, (DpSqlValueState?)state{{id}});
+{{else}}
+            {{memberName}} = ({{{declaredType}}}{{#if isOptional}}{{#unless hasDefault}}?{{/unless}}{{/if}})value{{id}}!;
+{{/if}}
+        }
+{{/each}}
+    }
 
     public object? DpGet(int fieldId)
     {
@@ -96,14 +136,23 @@ public sealed class {{recordName}} : IDpObservable
         return output;
     }
 
+    private void CopyInto({{recordName}} copy)
+    {
+{{#each fields}}
+{{#if @root.sqlColumns}}
+        copy._dpColumn{{id}}.Restore({{{cloneExpr}}}, _dpColumn{{id}}.State);
+{{else}}
+        copy.{{memberName}} = {{{cloneExpr}}};
+{{/if}}
+{{/each}}
+    }
+
+    /// <summary>Create an independent deep copy of this object.</summary>
     public {{recordName}} DpClone()
     {
-        return new {{recordName}}
-        {
-{{#each fields}}
-            {{memberName}} = {{{cloneExpr}}},
-{{/each}}
-        };
+        var copy = new {{recordName}}();
+        CopyInto(copy);
+        return copy;
     }
 }
 }

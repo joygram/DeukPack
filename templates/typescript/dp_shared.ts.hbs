@@ -11,6 +11,7 @@ export interface DpTypeDescriptor {
 }
 
 export interface DpSchemaFieldDescriptor {
+  readonly transferKey: string;
   readonly id: number;
   readonly schemaName: string;
   readonly memberName: string;
@@ -20,6 +21,7 @@ export interface DpSchemaFieldDescriptor {
 }
 
 export interface DpRecordSchemaDescriptor {
+  readonly transferRoot: string;
   readonly recordName: string;
   readonly qualifiedName: string;
   readonly declarationKind: string;
@@ -41,8 +43,9 @@ export function dpF(
   cardinality: 'required' | 'optional' | 'implicit',
   hasDefault: boolean,
   type: DpTypeDescriptor,
+  transferKey: string,
 ): DpSchemaFieldDescriptor {
-  return { id, schemaName, memberName, cardinality, hasDefault, type };
+  return { id, schemaName, memberName, cardinality, hasDefault, type, transferKey };
 }
 
 export const dpT = {
@@ -109,12 +112,22 @@ export function dpDumpEnum(value: unknown, dumpName: (wire: number) => string): 
   return value === null || value === undefined ? '<absent>' : dumpName(value as number);
 }
 
+const transferCache = new WeakMap<DpRecordSchemaDescriptor, ReadonlySet<string>>();
+export function dpTransferKeys(schema: DpRecordSchemaDescriptor) {
+  let keys = transferCache.get(schema);
+  if (!keys) {
+    keys = new Set(schema.fields.map(field => field.transferKey));
+    transferCache.set(schema, keys);
+  }
+  return keys;
+}
+
 export function dpCloneAny(value: unknown): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value === 'object') {
     const record = value as { dpClone?: () => unknown };
     if (typeof record.dpClone === 'function') return record.dpClone();
-    if (value instanceof Uint8Array) return value.slice();
+    if (value instanceof Uint8Array) return new Uint8Array(value);
     if (Array.isArray(value)) return value.map(dpCloneAny);
     if (value instanceof Set) return new Set([...value].map(dpCloneAny));
     if (value instanceof Map) {

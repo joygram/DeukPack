@@ -55,6 +55,8 @@ export class DeukPackASTBuilder {
     'index',
     'fk',
     'column',
+    'columns',
+    'split',
     'schema',
     'deprecated',
     'doc',

@@ -12,9 +12,10 @@
   <Target Name="DeukPackSql" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <_DpOut>$(IntermediateOutputPath)dp-sql/$(DpSqlTarget)</_DpOut>
-      <_DpFile Condition="'$(DpSqlTarget)' == 'sqlite'">--sqlite &quot;$(DpSqliteFile)&quot;</_DpFile>
+      <_DpFile Condition="'$(DpSqlTarget)' == 'sqlite' and '$(DpSqliteFile)' != ''">--sqlite &quot;$(DpSqliteFile)&quot;</_DpFile>
+      <_DpFile Condition="'$(DpSqlTarget)' == 'sqlite' and '$(DpSqliteSchema)' != ''">$(_DpFile) --schema &quot;$(DpSqliteSchema)&quot;</_DpFile>
     </PropertyGroup>
-    <Error Condition="'$(DpSqlTarget)' == 'sqlite' and !Exists('$(DpSqliteFile)')" Text="Set DpSqliteFile to an existing schema database." />
+    <Error Condition="'$(DpSqlTarget)' == 'sqlite' and '$(DpSqliteSchema)' == '' and !Exists('$(DpSqliteFile)')" Text="Set DpSqliteFile or DpSqliteSchema." />
     <Exec Command="$(DpSqlTool) sql &quot;$(DpSqlSource)&quot; --target &quot;$(DpSqlTarget)&quot; $(_DpFile) --namespace &quot;$(DpSqlNamespace)&quot; --out &quot;$(_DpOut)&quot;" />
     <ItemGroup>
       <Compile Include="$(_DpOut)/*.cs" />

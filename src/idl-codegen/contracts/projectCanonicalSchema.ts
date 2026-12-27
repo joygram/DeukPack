@@ -304,7 +304,13 @@ export function projectCanonicalSchema(ast: DeukPackAST, options: ProjectSchemaO
       },
     };
   };
-  const records = ast.records.map((record) => projectRecord(record, lookupFor(record)));
+  const records = ast.records.map((record) => {
+    const projected = projectRecord(record, lookupFor(record));
+    if (!record.resolvedParent) return projected;
+    const parent = byName.get(record.resolvedParent)!;
+    const namespace = projectNamespace(parent.namespace, parent.name, 'parent ' + parent.name);
+    return Object.freeze({ ...projected, parent: buildQualifiedName(parent.name, namespace) });
+  });
   const enums = ast.enums.map((source) => projectEnum(source, options.enumText ?? DEFAULT_ENUM_TEXT));
   // two namespaces, one module name (a.b_c and a_b.c) → their files would overwrite each other
   const owner = new Map<string, string>();

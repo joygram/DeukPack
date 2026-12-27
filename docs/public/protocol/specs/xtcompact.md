@@ -87,9 +87,9 @@ delta header를 풀어 field id 복원 → 스키마로 타입 확정. compactTy
 
 Apache Thrift TCompactProtocol 바이트와 byte-identity + cross-read.
 
-## 리스크 · 특장점 · 설계 목표
+## 설계 목표와 장단점
 
 - **리스크**: delta 복원이 스키마 대신 wire를 역산하면 경계 상실(과거 `xt_compact:442 Stop panic`). nibble delta 오프바이원. varint 무한루프(종결비트 누락) → 최대 바이트수 제한. bool nibble 확정을 header 작성 이후로 미루면(사후 수정 방식) 스트리밍 writer에서 재현 불가능한 미결함이 생긴다 — 반드시 header 작성 **이전** 시점에 값을 받아 결정한다.
 - **특장점**: delta+varint+nibble로 최소 크기. Thrift Compact 완전 호환.
 - **설계 목표**: cross-read body를 Thrift Compact 정본(list `[(count<<4)|elemType]`, map/set 헤더, zigzag)에 맞춰 thrift-write 파일을 DeukPack reader로 왕복 읽는다.
-- **재귀/스택**: 원소·nested 재귀 + delta 기준점 스택 push/pop. 경계·depth 검사 필수.
+- **재귀/스택**: 원소, nested 재귀 + delta 기준점 스택 push/pop. 경계, depth 검사 필수.

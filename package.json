@@ -1,7 +1,7 @@
 {
   "name": "deukpack",
-  "version": "3.5.2",
-  "description": "Code generation CLI and skill for shared DTOs, binary codecs, typed C# and Node.js SQL queries, entity DDL and database migration scripts with DpSql.",
+  "version": "3.5.3",
+  "description": "Code generation CLI and skill for shared DTOs, binary codecs, typed C#, Python and Node.js SQL queries, entity DDL and database migration scripts with DpSql.",
   "main": "dist/index.js",
   "exports": {
     ".": {

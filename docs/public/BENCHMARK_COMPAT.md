@@ -1,6 +1,6 @@
 # 호환 코덱과 외부 프로토콜 구현의 성능 비교
 
-[7개 언어 호환 코덱 재측정 — 공식 라이브러리 및 dppack 대비 인코딩·디코딩](BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
+[7개 언어 호환 코덱 재측정 — 공식 라이브러리 및 dppack 대비 인코딩과 디코딩](BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
 
 [스키마 기반 필드 입출력 변경 전후 및 언어별 외부 구현 대비 성능](BENCHMARK_SCHEMA_FIELDS.md)
 
@@ -8,10 +8,10 @@
 
 [3.2.1 릴리스의 7개 언어 호환성 검증과 외부 구현 대비 처리량](BENCHMARK_COMPAT_3_2_1.md)
 
-[6개 언어의 최신 동일 모델 실측과 반복 필드 할당 실험](BENCHMARK_COMPAT_LANGUAGES.md) · [dppack 100점 기준 호환 코덱 실측](BENCHMARK_DP_SCORES.md)
+[6개 언어의 최신 동일 모델 실측과 반복 필드 할당 실험](BENCHMARK_COMPAT_LANGUAGES.md)    [dppack 100점 기준 호환 코덱 실측](BENCHMARK_DP_SCORES.md)
 
 
-각 행은 **같은 언어·레코드·와이어 포맷**에서 측정했다. 처리량 배수는 DeukPack 호환 코덱 / 외부 구현이다. 1보다 크면 DeukPack이 빠르다. 셀의 순서는 **인코딩 / 디코딩**이다. 언어별 실행 환경과 입력이 다르므로 배수는 같은 행 안에서 해석한다.
+각 행은 **같은 언어, 레코드, 와이어 포맷**에서 측정했다. 처리량 배수는 DeukPack 호환 코덱 / 외부 구현이다. 1보다 크면 DeukPack이 빠르다. 셀의 순서는 **인코딩 / 디코딩**이다. 언어별 실행 환경과 입력이 다르므로 배수는 같은 행 안에서 해석한다.
 
 3.2.0 생성 코드, Windows x64, Intel Core i7-13700K. Node.js의 비교 라이브러리는 protobufjs, Rust는 prost이다. Go를 제외한 표의 배수는 실행기가 출력한 반올림된 ops/s에서 계산한 근삿값이다. 여러 실행이 일부 겹쳤으므로 작은 차이는 재측정이 필요하다.
 
@@ -102,7 +102,7 @@ rustc 1.96.0 (ac68faa20 2026-05-25), prost 0.14.6 (libprotoc 35.1), thrift 0.17.
 | Rust | `npx tsx scripts/bench/official-rust.ts` |
 | Go | `npm run bench:go:compare` |
 
-[Go 원시 측정값](assets/go-3.2.0-codecs.csv) · [네이티브 dppack과 외부 구현 비교](BENCHMARK_OFFICIAL.md)
+[Go 원시 측정값](assets/go-3.2.0-codecs.csv)    [네이티브 dppack과 외부 구현 비교](BENCHMARK_OFFICIAL.md)
 
 [언어별 실행기 출력값 CSV](assets/compat-3.2.0.csv). Node의 Thrift 0.23 생성물이 요구하는 uuid는 비교용 경로에 `npm install --prefix test-output/bench/serializer-deuk/official --no-save uuid@9`로 설치했다.
 
@@ -150,7 +150,7 @@ rustc 1.96.0 (ac68faa20 2026-05-25), prost 0.14.6 (libprotoc 35.1), thrift 0.17.
 | Batch | xtcompact | 4,861 / 14,944 | 5,500 / 15,387 |
 | Batch | dpjson | 49,837 / 88,862 | 39,568 / 80,144 |
 
-[언어별 변경 후 측정 CSV](assets/compat-improved.csv) · [Go 변경 후 원시 표본](assets/go-compat-improved.csv)
+[언어별 변경 후 측정 CSV](assets/compat-improved.csv)    [Go 변경 후 원시 표본](assets/go-compat-improved.csv)
 
 ## Go 바이너리 호환 코덱
 
@@ -168,11 +168,11 @@ rustc 1.96.0 (ac68faa20 2026-05-25), prost 0.14.6 (libprotoc 35.1), thrift 0.17.
 | Batch | xtbinary | 6,095 / 15,736 | 5,046 / 7,950 | 0.65× / 0.65× |
 | Batch | xtcompact | 5,500 / 15,387 | 4,886 / 7,562 | 0.67× / 0.51× |
 
-[현재 Go 원시 표본](assets/go-typed-binary.csv) · [변경 전 표본](assets/go-compat-improved.csv)
+[현재 Go 원시 표본](assets/go-typed-binary.csv)    [변경 전 표본](assets/go-compat-improved.csv)
 
 ## 수정 전 다른 언어의 중첩 메시지 비용 점검
 
-Go와 같은 비용이 발생하는지 확인하기 위해 각 생성 런타임의 중첩 메시지 쓰기와 반복 필드 읽기를 확인했다. 아래 값은 기존 Tree 벤치마크의 동일 언어·동일 포맷에서 DeukPack / 외부 구현의 힙 바이트 비율이다. 순서는 pack / unpack이다. 1보다 크면 DeukPack 쪽 측정값이 크다. 이번 점검에서 새 벤치마크는 실행하지 않았다.
+Go와 같은 비용이 발생하는지 확인하기 위해 각 생성 런타임의 중첩 메시지 쓰기와 반복 필드 읽기를 확인했다. 아래 값은 기존 Tree 벤치마크의 동일 언어, 동일 포맷에서 DeukPack / 외부 구현의 힙 바이트 비율이다. 순서는 pack / unpack이다. 1보다 크면 DeukPack 쪽 측정값이 크다. 이번 점검에서 새 벤치마크는 실행하지 않았다.
 
 | 생성 런타임 | xpb 자식 메시지 쓰기 | xpb 힙 비율 | Thrift Binary 힙 비율 | Thrift Compact 힙 비율 |
 |---|---|---:|---:|---:|
@@ -187,11 +187,11 @@ TS/JS는 생성 배열에 원소를 추가한다. Python 생성 코덱은 리스
 
 Python 값은 tracemalloc 최대 점유량이다. 공식 protobuf의 C 확장 내부 할당을 포함하지 않아 특히 unpack 비율을 전체 메모리 격차로 해석할 수 없다. Python native 객체의 동일 포맷 비교 수치는 이 표에 없다. Node 값은 V8 힙 표본 추정치다. 언어 간 비율 비교나 Go의 호출당 할당 횟수와의 직접 비교는 적절하지 않다. Thrift serializer/transport를 호출 사이에 재사용하는지도 각 언어의 벤치마크에 따라 다르다.
 
-C#·C++·Rust는 미채택 실험을 제외한 [3.2.0 원시값](assets/compat-3.2.0.csv), 나머지는 [변경 후 측정값](assets/compat-improved.csv)을 사용했다.
+C#, C++, Rust는 미채택 실험을 제외한 [3.2.0 원시값](assets/compat-3.2.0.csv), 나머지는 [변경 후 측정값](assets/compat-improved.csv)을 사용했다.
 
 ## 중첩 xpb 인코딩 수정 결과
 
-같은 호스트에서 중첩 Tree를 인코딩한 결과다. Go는 5회 측정한 중앙 시간의 역수, TypeScript·JavaScript는 전후 교대 9회, Python은 교대 7회의 처리량 중앙값이다. C#은 스트레스 벤치가 출력한 반올림 값이다. [측정값 CSV](assets/xpb-nested-tree.csv)
+같은 호스트에서 중첩 Tree를 인코딩한 결과다. Go는 5회 측정한 중앙 시간의 역수, TypeScript, JavaScript는 전후 교대 9회, Python은 교대 7회의 처리량 중앙값이다. C#은 스트레스 벤치가 출력한 반올림 값이다. [측정값 CSV](assets/xpb-nested-tree.csv)
 
 | 언어 | 수정 전 pack/s | 수정 후 pack/s | 처리량 배수 | 메모리 지표 | 수정 전 → 후 |
 |---|---:|---:|---:|---|---:|
@@ -201,9 +201,9 @@ C#·C++·Rust는 미채택 실험을 제외한 [3.2.0 원시값](assets/compat-3
 | Python | 2,264 | 2,574 | 1.14× | tracemalloc peak B | 6,111 → 6,010 |
 | C# | 78,000 | 104,000 | 1.33× | managed B/op | 3,048 → 3,040 |
 
-중첩 레코드, packed 필드와 맵 항목은 부모 출력 버퍼에 쓰고 길이를 채운다. 길이 접두사가 넓어지면 같은 버퍼 안에서 본문을 이동한다. Go Tree 할당은 532회에서 189회로 줄었다. Go Batch pack은 130회에서 18회로 줄었고 공식 protobuf 대비 처리량은 0.43배였다. C++·Rust는 기존에도 부모 버퍼에 직접 기록했다.
+중첩 레코드, packed 필드와 맵 항목은 부모 출력 버퍼에 쓰고 길이를 채운다. 길이 접두사가 넓어지면 같은 버퍼 안에서 본문을 이동한다. Go Tree 할당은 532회에서 189회로 줄었다. Go Batch pack은 130회에서 18회로 줄었고 공식 protobuf 대비 처리량은 0.43배였다. C++, Rust는 기존에도 부모 버퍼에 직접 기록했다.
 
-7개 언어 교차 검증은 42개 방향에서 통과했다. Go는 자식 본문 길이 127·128·16383·16384바이트에서 공식 protowire로 생성한 바이트열과 일치했다.
+7개 언어 교차 검증은 42개 방향에서 통과했다. Go는 자식 본문 길이 127, 128, 16383, 16384바이트에서 공식 protowire로 생성한 바이트열과 일치했다.
 
 ### Go 중첩 레코드의 타입 직접 호출
 
@@ -211,7 +211,7 @@ C#·C++·Rust는 미채택 실험을 제외한 [3.2.0 원시값](assets/compat-3
 
 ### Go xpb 생성 필드 경로
 
-스칼라, enum, 선택 필드, 반복 필드, 맵과 자식 메시지의 인코딩·디코딩을 IDL 타입으로 생성한다. 아래 값은 형상별 30회 중앙값이다. 공식 대비 배수는 각 표본에서 공식 처리 시간 / xpb 처리 시간을 구한 뒤 중앙값을 취했다. [전후 표본 CSV](assets/go-xpb-generated-fields.csv)
+스칼라, enum, 선택 필드, 반복 필드, 맵과 자식 메시지의 인코딩과 디코딩을 IDL 타입으로 생성한다. 아래 값은 형상별 30회 중앙값이다. 공식 대비 배수는 각 표본에서 공식 처리 시간 / xpb 처리 시간을 구한 뒤 중앙값을 취했다. [전후 표본 CSV](assets/go-xpb-generated-fields.csv)
 
 | 형상 | 연산 | 수정 전 ns/op | 수정 후 ns/op | 공식 대비 처리량 |
 |---|---|---:|---:|---:|
@@ -222,7 +222,7 @@ C#·C++·Rust는 미채택 실험을 제외한 [3.2.0 원시값](assets/compat-3
 | Batch | pack | 3,997 | 2,199 | 0.90× |
 | Batch | unpack | 9,400 | 5,013 | 0.66× |
 
-### Go xtbinary·xtcompact 생성 필드 경로
+### Go xtbinary와 xtcompact 생성 필드 경로
 
 같은 Go 모델을 Apache Thrift와 양방향 검증한 뒤 각 형상을 30회 측정했다. 시간은 ns/op 중앙값이고, 공식 대비 처리량은 같은 회차의 시간 비율 중앙값이다. [전후 측정값 CSV](assets/go-xt-generated-fields.csv)
 

@@ -1,3 +1,4 @@
+import { objectTransfers } from '../../contracts/ObjectTransfer';
 import * as path from 'path';
 import type { GeneratedFile, IdlGenerationRequest } from '../../contracts/GeneratedFile';
 import type { IdlBackend } from '../IdlBackendRegistry';
@@ -40,6 +41,7 @@ export class CppIdlBackend implements IdlBackend {
   ) {}
 
   generate(request: IdlGenerationRequest): readonly GeneratedFile[] {
+    const transfer = objectTransfers(request.schema);
     const recordEntry = requireManifestEntry(this.manifest, 'deukpack-record');
     const enumEntry = requireManifestEntry(this.manifest, 'deukpack-enum');
     const sharedEntry = requireManifestEntry(this.manifest, 'deukpack-shared');
@@ -81,7 +83,7 @@ export class CppIdlBackend implements IdlBackend {
         header: `${context.outputModule}.hpp`,
         // a record in the shared namespace itself needs no using of it (MSVC C4515 on every source that includes it)
         content: this.renderer.render(this.manifest, recordEntry, {
-          ...context,
+          ...transfer.project(context),
           sharedNamespace: firstContext.namespaceName,
           usesSharedNamespace: context.namespaceName !== firstContext.namespaceName,
         }),

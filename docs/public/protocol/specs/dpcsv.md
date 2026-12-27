@@ -13,8 +13,8 @@
 
 ## 대상
 
-- 스칼라 · enum 필드만 가진 평면 record
-- list · set · map · 중첩 record 필드 = 오류
+- 스칼라, enum 필드만 가진 평면 record
+- list, set, map, 중첩 record 필드 = 오류
 
 ## 셀 표현
 
@@ -22,7 +22,7 @@
 |---|---|
 | bool | `true` / `false` |
 | 정수 | 10진 |
-| float · double | 10진. 비유한값 = `NaN` `Infinity` `-Infinity` |
+| float, double | 10진. 비유한값 = `NaN` `Infinity` `-Infinity` |
 | string | 항상 `"…"`. 내부 `"` = `""` |
 | binary | base64. 빈 값 = `""` |
 | enum | 정수값 |

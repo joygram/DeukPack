@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 from typing import Any, ClassVar, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,10 +21,11 @@ class {{recordName}}(BaseModel):
     dp_schema: ClassVar[dict] = {
         "record_name": "{{recordName}}",
         "qualified_name": "{{qualifiedName}}",
+        "transfer_root": "{{transferRoot}}",
         "declaration_kind": "{{declarationKind}}",
         "fields": (
 {{#each fields}}
-            dp_f({{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}True{{else}}False{{/if}}, {{{descriptorExpr}}}),
+            dp_f({{id}}, "{{schemaName}}", "{{memberName}}", "{{cardinality}}", {{#if hasDefault}}True{{else}}False{{/if}}, {{{descriptorExpr}}}, "{{transferKey}}"),
 {{/each}}
         ),
     }
@@ -44,6 +46,8 @@ class {{recordName}}(BaseModel):
 {{/if}}
 {{/if}}
 {{/each}}
+
+    _dp_transfer_keys: ClassVar[frozenset[str]] = frozenset(f["transfer_key"] for f in dp_schema["fields"])
 
     def dp_get(self, field_id: int) -> Any:
         match field_id:
@@ -77,6 +81,19 @@ class {{recordName}}(BaseModel):
             out["<dump error>"] = str(error)
         visited.discard(id(self))
         return out
+
+    def dp_assign(self, source: Any) -> "{{recordName}}":
+        """Deep-copy shared schema fields into this object. Keep target-only fields."""
+        if source is self:
+            return self
+        if source.dp_schema["transfer_root"] != "{{transferRoot}}":
+            raise DpTypeError("{{recordName}}", "unrelated record")
+        keys = source._dp_transfer_keys
+{{#each fields}}
+        if "{{transferKey}}" in keys:
+            self.{{memberName}} = deepcopy(source.dp_get({{id}}))
+{{/each}}
+        return self
 
     def dp_clone(self) -> "{{recordName}}":
         return self.model_copy(deep=True)

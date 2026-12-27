@@ -1,7 +1,7 @@
 {{#each imports}}
 import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
 {{/each}}
-import { DpTypeError, dpF, dpT, dpExpect, dpDumpAny, dpDumpEnum, dpCloneAny } from './dp_shared.js';
+import { DpTypeError, dpF, dpT, dpExpect, dpDumpAny, dpDumpEnum, dpCloneAny, dpTransferKeys } from './dp_shared.js';
 
 {{#each attributes}}
 // {{this}}
@@ -13,10 +13,11 @@ export class {{recordName}} {
     return ({{recordName}}_SCHEMA ??= Object.freeze({
       recordName: '{{recordName}}',
       qualifiedName: '{{qualifiedName}}',
+      transferRoot: '{{transferRoot}}',
       declarationKind: '{{declarationKind}}',
       fields: Object.freeze([
 {{#each fields}}
-        dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+        dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}, '{{transferKey}}'),
 {{/each}}
       ]),
     }));
@@ -79,11 +80,26 @@ export class {{recordName}} {
     return out;
   }
 
-  dpClone() {
-    const copy = new {{recordName}}();
+  /** Deep-copy shared schema fields into this object. Keep target-only fields. */
+  dpAssign(source) {
+    if (source === this) return this;
+    if (source instanceof {{recordName}}) {
 {{#each fields}}
-    copy.{{memberName}} = dpCloneAny(this.{{memberName}});
+      this.{{memberName}} = dpCloneAny(source.{{memberName}});
 {{/each}}
-    return copy;
+      return this;
+    }
+    const schema = source.dpSchema();
+    if (schema.transferRoot !== '{{transferRoot}}') throw new DpTypeError('{{recordName}}', 'unrelated record');
+    const keys = dpTransferKeys(schema);
+{{#each fields}}
+    if (keys.has('{{transferKey}}')) this.{{memberName}} = dpCloneAny(source.dpGet({{id}}));
+{{/each}}
+    return this;
+  }
+
+  /** Create an independent deep copy. */
+  dpClone() {
+    return new {{recordName}}().dpAssign(this);
   }
 }

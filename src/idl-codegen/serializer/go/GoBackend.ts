@@ -1,3 +1,4 @@
+import { objectTransfers } from '../../contracts/ObjectTransfer';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import type { CanonicalObjectSchema, CanonicalType, CanonicalValue } from '../../contracts/CanonicalObjectSchema';
@@ -53,6 +54,22 @@ function literal(value: CanonicalValue, type: CanonicalType): string {
   throw new Error('invalid Go field default');
 }
 
+function cloneValue(t: CanonicalType, value: string, optional = false): string {
+  const type = project(t)[0];
+  if (optional) return 'dpCopyPtr(' + value + ', func(x ' + type + ') ' + type + ' { return ' + cloneValue(t, 'x') + ' })';
+  switch (t.kind) {
+    case 'record': return value + '.DpClone()';
+    case 'scalar': return t.scalar === 'binary' ? 'dpCopySlice(' + value + ', func(x byte) byte { return x })' : value;
+    case 'list': case 'set': case 'map': {
+      const child = t.kind === 'map' ? t.value : t.element;
+      const item = project(child)[0];
+      const fn = t.kind === 'map' ? 'dpCopyMap' : 'dpCopySlice';
+      return fn + '(' + value + ', func(x ' + item + ') ' + item + ' { return ' + cloneValue(child, 'x') + ' })';
+    }
+    default: return value;
+  }
+}
+
 export const goObjects: IdlBackend = {
   language: 'go',
   generate({ schema }) {
@@ -67,6 +84,11 @@ export const goObjects: IdlBackend = {
       if (values.length) lines.push('\tcase ' + values.join(', ') + ':', '\t\treturn true');
       lines.push('\t}', '\treturn false', '}', '');
     }
+    const transfer = objectTransfers(schema);
+    lines.push(
+      'func dpCopyPtr[T any](src *T, copyItem func(T) T) *T { if src == nil { return nil }; v := copyItem(*src); return &v }',
+      'func dpCopySlice[T any](src []T, copyItem func(T) T) []T { if src == nil { return nil }; dst := make([]T, len(src)); for i, v := range src { dst[i] = copyItem(v) }; return dst }',
+      'func dpCopyMap[K comparable, T any](src map[K]T, copyItem func(T) T) map[K]T { if src == nil { return nil }; dst := make(map[K]T, len(src)); for k, v := range src { dst[k] = copyItem(v) }; return dst }', '');
     for (const r of schema.records) {
       const name = scopedTypeName(r.qualifiedName);
       const defaults: string[] = [];
@@ -90,6 +112,18 @@ export const goObjects: IdlBackend = {
           ' `dp:"' + f.id + ',' + wire + ',' + f.cardinality + '" json:"' + f.schemaName + (optional ? ',omitempty' : '') + '"' + (f.unpacked ? ' pbUnpacked:"1"' : '') + (f.default.kind === 'value' ? ' dpDefault:"1"' : '') + '`');
       }
       lines.push('}', '');
+      lines.push('func (dst *' + name + ') DpAssign(source any) bool {', '\tswitch src := source.(type) {');
+      for (const { record, fields } of transfer.sources(r.qualifiedName)) {
+        lines.push('\tcase *' + scopedTypeName(record.qualifiedName) + ':', '\t\tif src == nil { return false }');
+        for (const f of fields) {
+          const member = toPascalCase(f.schemaName);
+          const optional = f.cardinality === 'optional' && ['enum', 'scalar', 'logical'].includes(f.type.kind);
+          lines.push('\t\tdst.' + member + ' = ' + cloneValue(f.type, 'src.' + member, optional));
+        }
+        lines.push('\t\treturn true');
+      }
+      lines.push('\t}', '\treturn false', '}', '',
+        'func (src *' + name + ') DpClone() *' + name + ' { if src == nil { return nil }; dst := &' + name + '{}; dst.DpAssign(src); return dst }', '');
       lines.push('func New' + name + '() *' + name + ' {', '\trecord := &' + name + '{}',
         '\trecord.dpDefaults()', '\treturn record', '}', '',
         'func (record *' + name + ') dpDefaults() {', ...defaults, '}', '');

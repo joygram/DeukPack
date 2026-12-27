@@ -1,8 +1,8 @@
 # dppack 대비 호환 코덱 처리량
 
-같은 언어·모델의 기본 dppack 처리량을 100으로 두었다. 각 칸은 **인코딩 / 디코딩**이고, 50점이면 같은 시간에 절반을 처리한다. JS·TS·Python·C#·C++·Rust는 각 언어 공식 비교 러너가 표시한 단위(K/M)를 이용해 계산했다. 따라서 표시 정밀도가 낮은 Python 값은 근사치다. Go는 동일 프로세스 30회 시간 중앙값의 역수로 계산했다. 모델과 실행 환경이 다른 행끼리 절대 성능을 비교할 수 없다.
+같은 언어, 모델의 기본 dppack 처리량을 100으로 두었다. 각 칸은 **인코딩 / 디코딩**이고, 50점이면 같은 시간에 절반을 처리한다. JS, TS, Python, C#, C++, Rust는 각 언어 공식 비교 러너가 표시한 단위(K/M)를 이용해 계산했다. 따라서 표시 정밀도가 낮은 Python 값은 근사치다. Go는 동일 프로세스 30회 시간 중앙값의 역수로 계산했다. 모델과 실행 환경이 다른 행끼리 절대 성능을 비교할 수 없다.
 
-[처리량과 소수점 점수 75행](assets/compat-dp-scores.csv) · [공식 구현을 포함한 언어별 러너 측정값](assets/compat-measurements-dp-scores.csv)
+[처리량과 소수점 점수 75행](assets/compat-dp-scores.csv)    [공식 구현을 포함한 언어별 러너 측정값](assets/compat-measurements-dp-scores.csv)
 
 | 언어 | 모델 | xpb | xtbinary | xtcompact |
 |---|---|---:|---:|---:|
@@ -38,8 +38,8 @@ Bundles에 포함된 중첩 컬렉션은 Protobuf에 직접 대응하지 않아 
 
 ## 이번 변경
 
-- JS·TS는 xpb·Thrift Binary·Thrift Compact의 문자열을 최종 출력 버퍼에서 UTF-8로 인코딩한다. xpb·Compact의 바이트 길이는 본문을 쓴 뒤 채우며, Binary는 고정 길이 헤더에 기록한다.
-- JS·TS·Python의 생성된 xpb 리스트 디코더는 먼저 와이어를 훑어 원소 수를 구하던 단계를 제거했다. C#·C++·Rust는 기존 개수 기반 리더에서 한 바이트 태그를 두 번 해석하던 부분을 줄였다.
+- JS, TS는 xpb, Thrift Binary, Thrift Compact의 문자열을 최종 출력 버퍼에서 UTF-8로 인코딩한다. xpb, Compact의 바이트 길이는 본문을 쓴 뒤 채우며, Binary는 고정 길이 헤더에 기록한다.
+- JS, TS, Python의 생성된 xpb 리스트 디코더는 먼저 와이어를 훑어 원소 수를 구하던 단계를 제거했다. C#, C++, Rust는 기존 개수 기반 리더에서 한 바이트 태그를 두 번 해석하던 부분을 줄였다.
 - 여섯 언어 모두 같은 Protobuf 리스트 필드가 나중에 다시 등장하면 앞의 원소를 보존한다. 회귀 테스트는 unpacked 원소, 알 수 없는 필드, packed 구간, 마지막 빈 packed 구간을 섞고 논리적 결과를 참조 구현과 비교한다.
 
 ## Tree 변경 전후 처리량

@@ -1,0 +1,49 @@
+"""Convert declared source cells into typed record values without choosing a database layout."""
+{{#each imports}}
+from . import {{this}} as _{{this}}
+{{/each}}
+
+
+def _scalar(value, kind):
+    if kind == "string":
+        return value
+    if kind == "bool":
+        if value.lower() not in ("1", "0", "true", "false"):
+            raise ValueError("Invalid boolean")
+        return value.lower() in ("1", "true")
+    return float(value) if kind in ("float", "double") else int(value)
+
+
+def _read(row, names, many, required, sep, sub, kinds, inner, members):
+    items = []
+    for name in names:
+        cell = row[name]
+        if cell is None:
+            continue
+        for item in (str(cell).split(sep) if many else [str(cell)]):
+            if not item.strip():
+                continue
+            parts = item.split(sub) if inner else [item]
+            try:
+                values = [_scalar(v.strip(), k) for v, k in zip(parts, kinds, strict=True)]
+                items.append(inner(**dict(zip(members, values, strict=True))) if inner else values[0])
+            except ValueError as exc:
+                raise ValueError(f"Invalid cell {name}: {exc}") from exc
+    if many:
+        return items
+    if not items and required:
+        raise ValueError(f"Empty required cell {names[0]}")
+    return items[0] if items else None
+
+
+def read_cells(model, row, **fields):
+    """Pass a csv.DictReader row and the ordinary fields already converted by the caller."""
+{{#each readers}}
+    if model is {{model}}:
+        return {{model}}(**fields,
+{{#each fields}}
+            {{member}}=_read(row, {{names}}, {{#if list}}True{{else}}False{{/if}}, {{#if required}}True{{else}}False{{/if}}, {{sep}}, {{sub}}, {{kinds}}, {{inner}}, {{members}}),
+{{/each}}
+        )
+{{/each}}
+    raise TypeError("No split fields for this record")

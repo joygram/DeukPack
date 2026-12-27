@@ -13,7 +13,7 @@
 1. SQL 프로퍼티에 LEFT JOIN과 열 별칭 추가 후 빌드. 생성된 C# 파일 직접 수정 금지.
 2. 지역명 있는 행, DB NULL인 행, 검색 결과 0행 각각 확인. 추론한 열 누락 시 0행에서도 `SchemaMismatch(2007)` 확인.
 3. 기존 풀은 `IDpSqlPool`로 연결. 비동기 실행과 취소는 [외부 어댑터 예제](../../examples/csharp/DpAsyncAdapter.cs) 참고.
-4. [DpSql 가이드](DPSQL.ko.md)에 따라 테스트 DB 종류와 실행 결과 기록. 실패 시 오류 코드·단계·추적 ID 첨부.
+4. [DpSql 가이드](DPSQL.ko.md)에 따라 테스트 DB 종류와 실행 결과 기록. 실패 시 오류 코드, 단계, 추적 ID 첨부.
 
 ## Python → Node.js 64비트 ID 검증
 
@@ -83,7 +83,7 @@ assert.equal(PlayerCodec.unpack(bytes, 'dppack').id, 9007199254740993n);
 | pydantic | `python.models`, `python.native` |
 | 포맷 | `dppack` `xpb` `xtbinary` `xtcompact` `dpjson` `dpcsv` 중 선택 |
 | 주의 규칙 | 필드 번호, 생성 파일, `xpb` 와 `dpcsv` 제약 |
-| DpSql | [C# 조회 코드 생성](DPSQL.ko.md) · SQLite, PostgreSQL, MySQL, SQL Server |
+| DpSql | [C# 조회 코드 생성](DPSQL.ko.md), SQLite, PostgreSQL, MySQL, SQL Server |
 
 ## 에이전트에게 이렇게 말하기
 

@@ -67,8 +67,9 @@ public readonly struct DpSchemaFieldDescriptor
         string memberName,
         string cardinality,
         bool hasDefault,
-        DpTypeDescriptor type)
+        DpTypeDescriptor type, string transferKey = "")
     {
+        TransferKey = transferKey;
         Id = id;
         SchemaName = schemaName;
         MemberName = memberName;
@@ -77,6 +78,7 @@ public readonly struct DpSchemaFieldDescriptor
         Type = type;
     }
 
+    public string TransferKey { get; }
     public int Id { get; }
 
     public string SchemaName { get; }
@@ -113,6 +115,13 @@ public readonly struct DpRecordSchemaDescriptor
     public string DeclarationKind { get; }
 
     public IReadOnlyList<DpSchemaFieldDescriptor> Fields { get; }
+}
+
+public interface IDpFields
+{
+    string DpTransferRoot { get; }
+    bool TryCopyField(int id, string key, out object? value, out byte? state);
+    void DpAssign(IDpFields source);
 }
 
 public interface IDpObservable

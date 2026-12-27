@@ -1,0 +1,115 @@
+"""Generated DpSql SELECT functions. The caller owns the connection and transaction."""
+from __future__ import annotations
+
+import json
+from importlib import import_module
+from . import dp_queries as _models
+{{#each imports}}
+from . import {{this}} as _{{this}}_models
+from . import {{this}}_codec as _{{this}}_codec
+{{/each}}
+
+_Input = int | float | str | bytes | None
+
+
+{{#if packed}}
+def _pack(record, fmt):
+{{#each binders}}
+    if isinstance(record, _{{sourceModule}}_models.{{recordName}}):
+        return _{{sourceModule}}_codec.{{recordName}}Codec.pack(record, fmt)
+{{/each}}
+    raise TypeError("Expected a record declared in a packed SQL column")
+
+
+def bind_json(record) -> str | None:
+    return None if record is None else _pack(record, "dpjson").decode("utf-8")
+
+
+def bind_pack(record) -> bytes | None:
+    return None if record is None else _pack(record, "dppack")
+
+
+{{/if}}
+def _statement(db, parts, values):
+    if hasattr(db, "exec_driver_sql"):
+        style = db.dialect.paramstyle
+    else:
+        module = type(db).__module__.split(".")[0]
+        style = "qmark" if module == "aiosqlite" else getattr(import_module(module), "paramstyle", None)
+    if style in ("format", "pyformat"):
+        return "%s".join(part.replace("%", "%%") for part in parts), values
+    if style == "qmark":
+        return "?".join(parts), values
+    raise TypeError(f"Unsupported DB-API paramstyle {style!r}")
+
+
+def _convert(value, kind, codec):
+    if value is None:
+        return None
+    if codec is not None:
+        if kind == "dpjson" and isinstance(value, dict):
+            # Some drivers decode native JSON columns before returning the row.
+            value = json.dumps(value, allow_nan=False)
+        if kind == "dpjson" and isinstance(value, str):
+            value = value.encode("utf-8")
+        if not isinstance(value, (bytes, bytearray, memoryview)):
+            raise TypeError(f"Expected {kind} text or bytes")
+        return codec.unpack(bytes(value), kind)
+    if kind == "bool" and type(value) is int and value in (0, 1):
+        return bool(value)
+    if kind == "binary" and isinstance(value, (memoryview, bytearray)):
+        return bytes(value)
+    return value
+
+
+def _rows(result, columns, model, rows=None):
+    keys = list(result.keys()) if hasattr(result, "keys") else [col[0] for col in result.description]
+    expected = [col[0] for col in columns]
+    if keys != expected:
+        raise ValueError(f"{model.__name__}: expected {expected}, received {keys}. Regenerate after migration.")
+    mapped = []
+    for row in (result if rows is None else rows):
+        values = [row[k] for k in keys] if isinstance(row, dict) else row
+        data = {member: _convert(value, kind, codec)
+                for (_, member, kind, codec), value in zip(columns, values, strict=True)}
+        mapped.append(model.model_validate(data))
+    return mapped
+
+
+def _run(db, parts, values, columns, model):
+    sql, params = _statement(db, parts, values)
+    if hasattr(db, "exec_driver_sql"):
+        with db.exec_driver_sql(sql, params) as result:
+            return _rows(result, columns, model)
+    cursor = db.cursor()
+    try:
+        cursor.execute(sql, params)
+        return _rows(cursor, columns, model)
+    finally:
+        cursor.close()
+
+
+async def _async_run(db, parts, values, columns, model):
+    sql, params = _statement(db, parts, values)
+    if hasattr(db, "exec_driver_sql"):
+        with await db.exec_driver_sql(sql, params) as result:
+            return _rows(result, columns, model)
+    cursor = await db.execute(sql, params)
+    try:
+        rows = await cursor.fetchall()
+        return _rows(cursor, columns, model, rows)
+    finally:
+        await cursor.close()
+{{#each methods}}
+
+
+_{{name}} = ({{parts}}, {{columns}}, _models.{{model}})
+
+
+def {{name}}(db{{params}}) -> list[_models.{{model}}]:
+    return _run(db, _{{name}}[0], ({{values}}), *_{{name}}[1:])
+
+
+async def {{name}}_async(db{{params}}) -> list[_models.{{model}}]:
+    return await _async_run(db, _{{name}}[0], ({{values}}), *_{{name}}[1:])
+{{/each}}

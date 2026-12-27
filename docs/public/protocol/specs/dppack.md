@@ -1,6 +1,6 @@
 # dppack — 설계 문서
 
-> **목표**: DeukPack 네이티브 tag 기반 바이너리(고성능·소형). 외부 스펙 없음 — 자체 규약.
+> **목표**: DeukPack 네이티브 tag 기반 바이너리(고성능, 소형). 외부 스펙 없음 — 자체 규약.
 > **차별점**: 스키마 드리븐의 네이티브 최적 표현.
 
 ## 배리언트 축
@@ -11,7 +11,7 @@
 | fieldHeader | typed: `[wireType:1][varint id]`(DpWireType 원값, Thrift 매핑 없음), 종료 STOP `0x00` |
 | scalar | fixedLE |
 | length | varint |
-| collection | A(length-prefix): list·set `[elemType:1][varint count]`, map `[keyType:1][valType:1][varint count]` |
+| collection | A(length-prefix): list, set `[elemType:1][varint count]`, map `[keyType:1][valType:1][varint count]` |
 
 ## write 흐름
 
@@ -65,7 +65,7 @@ readRecord(record):
     # id 반환 후 fieldsById에서 null일 수도 있으나 결과는 동일: 공용 루프가 skipField 라우팅).
     record[field] = readFieldValue(field):
       scalar        → readXxxLE()
-      list/set/map  → 타입 바이트 소비·스키마 대조; count=readVarint(); repeat count: readFieldValue(elem/entry)
+      list/set/map  → 타입 바이트 소비, 스키마 대조; count=readVarint(); repeat count: readFieldValue(elem/entry)
       struct        → readRecord(field.recordCtor())
 ```
 
@@ -77,9 +77,9 @@ field header가 DpWireType 원값이라 TType 매핑 없이 곧장 dispatch. col
 
 self-round-trip byte-identity(write=read).
 
-## 리스크 · 특장점 · 설계 목표
+## 설계 목표와 장단점
 
 - **리스크**: varint count/len 오독 시 overrun. nested magic 오삽입 금지(top-level만).
 - **특장점**: TType 매핑 없이 직행 dispatch, LE 고정폭 native 일치, 미지 필드를 타입 무관하게 skip.
 - **설계 목표**: 언어별 record 값 접근은 해당 언어의 생성 객체 계약으로 정합한다.
-- **재귀/스택**: 원소·nested 재귀, count≤1M·len≤10MB·depth≤64 검사.
+- **재귀/스택**: 원소, nested 재귀, count≤1M, len≤10MB, depth≤64 검사.

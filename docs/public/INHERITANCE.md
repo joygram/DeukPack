@@ -2,11 +2,11 @@
 
 # Save inventory items with definition inheritance
 
-**Pack the child as it is and unpack with the parent codec you need.** No shared fields need manual assignment. For mail, go through the common parent and set only the new mail ID.
+Consider a game inventory that displays a sword as “Sword +7”. The game can rebuild the label from the upgrade level when it loads the saved item.
 
-A bag needs six fields. Storage needs five. A mail attachment shares only the item ID and quantity. Define each shared field once, then **choose the codec that writes the saved bytes** to control which fields persist.
+**Pack the bag item directly and unpack it with the storage codec.** The codec reads the item ID, quantity, upgrade level, lock flag and owner without five manual assignments. For a mail attachment, read the ID and quantity through the common parent and set only the mail ID.
 
-This example simplifies the RPG2D inventory model. Start in an empty directory. Tested with DeukPack 3.5.2, Node.js 22.17 and .NET SDK 11. The C# step is optional.
+Start in an empty directory. Tested with DeukPack 3.5.3, Node.js 22.17 and .NET SDK 11. The C# step is optional.
 
 ## 1. Choose the shared fields and branches
 
@@ -139,6 +139,34 @@ dotnet run --project Reader
 
 Expect the same output as JavaScript. JS `bigint` and C# `long` preserve every digit of the 64-bit ID.
 
+## Copy fields directly between objects
+
+**Both `DpClone()` and `DpAssign(source)` perform a deep copy.** Clone creates a new object of the same type. Assign updates the receiver. Both work in memory without serialization or an adapter.
+
+Run this after reading `bag` in the C# example.
+
+```csharp
+var backup = bag.DpClone();
+var row = new StoreItem();
+row.DpAssign(bag);
+var mail = new MailItem { MailId = 501 };
+mail.DpAssign(bag);
+if (row.Owner != bag.Owner || mail.MailId != 501 || mail.Cid != bag.Cid)
+    throw new InvalidDataException();
+```
+
+A field must match by **declaring record, field type and field ID**. Both objects inherit fields 1 and 2 from `ItemStack`. Field 20 has the same type and number but different owners, `StoreItem` and `MailItem`. The mail ID stays 501. Destination-only fields retain their values. Lists and nested records can be edited independently.
+
+| Language | New object | Update existing object |
+|---|---|---|
+| C# | `bag.DpClone()` | `mail.DpAssign(bag)` |
+| JavaScript, TypeScript | `bag.dpClone()` | `mail.dpAssign(bag)` |
+| Python, C++ | `bag.dp_clone()` | `mail.dp_assign(bag)` |
+| Go | `bag.DpClone()` | `mail.DpAssign(bag)` |
+| Rust | `bag.clone()` | `mail.dp_assign(&bag)` (`use crate::dp_model::DpAssign;`) |
+
+Unrelated records fail to compile in C++ and Rust. Go returns `false`. The other languages raise an exception. Existing byte codecs are unchanged.
+
 ## 5. Where should a new field go?
 
 - All items → choose an unused number in `ItemStack` and regenerate both languages.
@@ -152,4 +180,4 @@ Expect the same output as JavaScript. JS `bigint` and C# `long` preserve every d
 - Separate branches use 20 for both `owner` and `mailId`. Reading a stored item directly with the mail codec could interpret an owner ID as a mail ID.
 - Reading a parent leaves the original child bytes intact. Before sharing data, repack a model containing only the allowed fields and verify the outgoing bytes.
 
-[IDL](IDL.md) · [JavaScript](languages/javascript.md) · [C#](languages/csharp.md)
+[IDL](IDL.md)    [JavaScript](languages/javascript.md)    [C#](languages/csharp.md)

@@ -4,24 +4,26 @@
 
 <h1 align="center">DeukPack</h1>
 
-**[3.5.0 · Entity 기반 DDL과 마이그레이션](docs/public/DPSQL.ko.md)** · Flyway · Liquibase · dbmate · Wrangler D1 · C# SQLite
+**[3.5.0 Entity 기반 DDL과 마이그레이션](docs/public/DPSQL.ko.md)** Flyway, Liquibase, dbmate, Wrangler D1, C# SQLite
 
-<p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI · 공유 DTO · 바이너리 직렬화 · C# SQL 매핑</b><br>
-Codex · Claude Code · Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
+<p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI, 공유 DTO, 바이너리 직렬화, C# SQL 매핑</b><br>
+Codex, Claude Code, Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
 
-## DpSql · SELECT 한 번 쓰면 C# 조회 코드까지
+## DpSql로 SELECT 한 번 쓰면 C# 조회 코드까지
 
 JOIN 쿼리마다 DTO와 매핑 코드 직접 짤 필요 없다. DpSql이 SQL과 DB 스키마에서 **C# 결과 타입과 조회 메서드**까지 생성한다. 컬럼 별칭 바꾸면 컴파일러가 수정할 곳까지 짚어 준다.
 
-[빠른 시작](#빠른-시작) · [DpSql 코드 예제](#c-sql-조회) · [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
+[빠른 시작](#빠른-시작)    [DpSql 코드 예제](#c-sql-조회)    [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
 
-**Node.js SQLite** · [JS 조회 함수와 TS 타입 생성](docs/public/DPSQL.ko.md)
+**Python과 C#** [가변 목록을 JSON 칼럼 하나에 저장하고 레코드로 조회하기](docs/public/DPSQL.ko.md)
+
+**Node.js SQLite** [JS 조회 함수와 TS 타입 생성](docs/public/DPSQL.ko.md)
 
 ## 왜 득팩인가?
 
-### 정의 상속 · 객체를 그대로 팩하면 필드를 골라 옮길 필요가 없다
+### 정의 상속으로 게임 아이템을 그대로 저장하기
 
-**가방 아이템을 그대로 `pack`하고 저장 행 코덱으로 `unpack`한다.** `BagItem extends StoreItem`으로 정의하면 ID·수량·강화·잠금·소유자를 따로 골라 저장 객체에 대입할 필요가 없다.
+**가방 아이템을 그대로 `pack`하고 저장 행 코덱으로 `unpack`한다.** `BagItem extends StoreItem`으로 정의하면 ID, 수량, 강화, 잠금, 소유자를 따로 골라 저장 객체에 대입할 필요가 없다.
 
 ```js
 const row = StoreItemCodec.unpack(BagItemCodec.pack(bag, 'dppack'), 'dppack');
@@ -30,7 +32,7 @@ const saved = StoreItemCodec.pack(row, 'dppack');
 
 첫 줄에서 저장 행이 완성된다. 두 번째 줄은 저장 행만 바이트로 남길 때 쓴다. 가방 전용 표시명은 저장되지 않는다.
 
-**[실습 → JS에서 저장하고 C#에서 복원하기](docs/public/INHERITANCE.ko.md)** · 전체 정의 · 우편 분기 · 번호 충돌 · 저장 범위
+**[실습 → JS에서 저장하고 C#에서 복원하기](docs/public/INHERITANCE.ko.md)** 전체 정의, 우편 분기, 번호 충돌, 저장 범위
 
 ### 언어가 바뀌어도 64비트 ID를 그대로
 
@@ -50,9 +52,9 @@ JavaScript `Number`의 안전한 정수 범위 초과. 득팩 스키마에 `int6
 
 | 맡긴 작업 | 입력과 도구 | 완료 기준 |
 |---|---|---|
-| 여러 언어의 DTO 동기화 | TypeScript 타입·JSON Schema·Pydantic → `deukpack schema` | 필드 번호·타입·선택 여부 검토 |
+| 여러 언어의 DTO 동기화 | TypeScript 타입, JSON Schema, Pydantic → `deukpack schema` | 필드 번호, 타입, 선택 여부 검토 |
 | 서버와 클라이언트 간 바이너리 통신 | 공유 IDL → `deukpack gen` | 송신 측 인코딩 → 수신 측 디코딩 → 원본 대조 |
-| C# JOIN 결과 매핑 | SQL 프로퍼티와 DB 스키마 → [DpSql](docs/public/DPSQL.ko.md) | 빌드 후 실제 DB에서 NULL·별칭·바인딩 확인 |
+| C# JOIN 결과 매핑 | SQL 프로퍼티와 DB 스키마 → [DpSql](docs/public/DPSQL.ko.md) | 빌드 후 실제 DB에서 NULL, 별칭, 바인딩 확인 |
 
 **SQL 별칭 하나 바꾸면 C#에서 어디까지 고쳐야 할까?**
 
@@ -69,9 +71,9 @@ JavaScript `Number`의 안전한 정수 범위 초과. 득팩 스키마에 `int6
 npm i -D deukpack
 ```
 
-> deukpack 스킬로 player.deuk에 Player 정의해 줘. id는 필수 int64. Python·JavaScript 코드 생성 후 Python에서 id=9007199254740993으로 dppack 파일 만들어 줘. Node.js에서 읽어도 같은 값인지 확인해 줘.
+> deukpack 스킬로 player.deuk에 Player 정의해 줘. id는 필수 int64. Python, JavaScript 코드 생성 후 Python에서 id=9007199254740993으로 dppack 파일 만들어 줘. Node.js에서 읽어도 같은 값인지 확인해 줘.
 
-[빠른 시작](#빠른-시작) · [에이전트 실행 절차](docs/public/AGENT_SKILL.ko.md) · [7개 언어 지원 표](#지원-표) · [직렬화 성능](#성능)
+[빠른 시작](#빠른-시작)    [에이전트 실행 절차](docs/public/AGENT_SKILL.ko.md)    [7개 언어 지원 표](#지원-표)    [직렬화 성능](#성능)
 
 [![DeukPack 스킬의 타입과 코덱 생성, 스키마 입력, 포맷 호환성과 dppack 성능](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
 
@@ -211,7 +213,7 @@ back = HeroCodec.unpack(data, "dppack")       # Hero
 
 ## C# SQL 조회
 
-**[3.4.0 호환성 변경](docs/public/DPSQL.ko.md)** · C# 코드 재생성 필요. SQL NULL은 `DBNull.Value`로 명시. C# `null` 직접 전달 시 바인딩 실패.
+**[3.4.0 호환성 변경](docs/public/DPSQL.ko.md)** C# 코드 재생성 필요. SQL NULL은 `DBNull.Value`로 명시. C# `null` 직접 전달 시 바인딩 실패.
 
 - [DpSql 빌드 플러그인 연결](docs/public/DPSQL.ko.md) → 대상 DB 스키마와 ADO.NET 드라이버 준비
 - 아래 SQL 프로퍼티 하나에서 `MonstersRow`, `DpQueries.Monsters`, `DpTryQueries.Monsters` 생성
@@ -230,23 +232,23 @@ static class World
     public static void Show(IDpSqlPool pool)
     {
         foreach (var row in DpQueries.Monsters(pool))
-            System.Console.WriteLine($"{row.Name} · {row.ZoneName ?? "—"}");
+            System.Console.WriteLine($"{row.Name}, {row.ZoneName ?? "—"}");
     }
 }
 ```
 
-- `one` 단건 · `many` 목록 · `stream` 지연 열거. 기존 IDL에 매핑할 때는 `--database sql`
-- `DpQueries` → 원본 예외 유지. `DpTryQueries` → 오류 코드·단계·추적 ID 반환, 스트림은 목록으로 수집
+- `one` 단건, `many` 목록, `stream` 지연 열거. 기존 IDL에 매핑할 때는 `--database sql`
+- `DpQueries` → 원본 예외 유지. `DpTryQueries` → 오류 코드, 단계, 추적 ID 반환, 스트림은 목록으로 수집
 - 만료 세션도 Open으로 보일 수 있음. `Validate`에서 서버 응답 검사 → 실패 시 업무 SQL 실행 전 `Discard`
-- [외부 풀 예제·4종 DB 장애 재현·지연 시간](docs/public/DPSQL.ko.md) · npm 설치 시 deukpack 스킬 등록
+- [외부 풀 예제, 4종 DB 장애 재현, 지연 시간](docs/public/DPSQL.ko.md), npm 설치 시 deukpack 스킬 등록
 
-### DpSql 언어별 지원 현황 · 3.5.2
+### DpSql 언어별 지원 현황 (3.5.3)
 
-| 대상 | 결과 모델¹ | SQL → 조회 API | 외부 풀·오류 추적 | 지연 시간 | 장애 복구 |
+| 대상 | 결과 모델¹ | SQL → 조회 API | 외부 풀, 오류 추적 | 지연 시간 | 장애 복구 |
 |---|:---:|:---:|:---:|---|---|
 | C# | ✅ | ✅ | ✅ | 4종 DB 실측 | ✅ 검증 |
-| Node.js (TS·JS) | ✅ | SQLite | — | 미측정 | 미검증 |
-| Python | ✅ | — | — | 미측정 | 미검증 |
+| Node.js (TS, JS) | ✅ | SQLite | — | 미측정 | 미검증 |
+| Python | ✅ | SQLite, PostgreSQL, MySQL, SQL Server | — | 미측정 | 미검증 |
 | Go | ✅ | — | — | 미측정 | 미검증 |
 
 ¹ 같은 조회에서 추론한 IDL로 모델 생성 확인. **Node.js는 SQLite 동기 조회 지원**. — = 현재 미지원.
@@ -256,11 +258,11 @@ static class World
 | DB | p50 / p95 (µs) | 연결 장애 재현 | 폐기 후 다음 조회 |
 |---|---:|---|:---:|
 | SQLite | 12.2 / 18.0 | 닫힌 연결 대여 | ✅ |
-| PostgreSQL | 742.1 / 1046.8 | 유휴 만료·실행 중 단절 | ✅ |
-| MySQL | 661.4 / 932.3 | 유휴 만료·실행 중 단절 | ✅ |
-| SQL Server | 930.0 / 1364.9 | 유휴·실행 중 강제 종료 | ✅ |
+| PostgreSQL | 742.1 / 1046.8 | 유휴 만료, 실행 중 단절 | ✅ |
+| MySQL | 661.4 / 932.3 | 유휴 만료, 실행 중 단절 | ✅ |
+| SQL Server | 930.0 / 1364.9 | 유휴, 실행 중 강제 종료 | ✅ |
 
-3.4.0 로컬 측정 · DB별 200회. SQLite는 열린 연결의 COUNT, 서버는 풀 대여·응답 검사·세션 ID 조회·반환 포함. [측정 조건과 언어별 확장 검토](docs/public/DPSQL.ko.md)
+3.4.0 로컬 측정, DB별 200회. SQLite는 열린 연결의 COUNT, 서버는 풀 대여, 응답 검사, 세션 ID 조회, 반환 포함. [측정 조건과 언어별 확장 검토](docs/public/DPSQL.ko.md)
 
 ## 업데이트
 
@@ -276,11 +278,11 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 
 ## 범위
 
-- 입력 IDL: `.deuk` · `.proto` · `.thrift`
-- 출력 언어: C# · Python · JavaScript · TypeScript · C++
-- 출력 언어: Rust · Go (바이트 슬라이스)
-- 포맷: DeukPack 고유(`dppack`) · protobuf 호환(`xpb`) · Thrift 호환(`xtbinary` `xtcompact`) · JSON(`dpjson`) · CSV(`dpcsv`)
-- 입출력: 바이트 · 스트림 · 파일
+- 입력 IDL: `.deuk`, `.proto`, `.thrift`
+- 출력 언어: C#, Python, JavaScript, TypeScript, C++
+- 출력 언어: Rust, Go (바이트 슬라이스)
+- 포맷: DeukPack 고유(`dppack`), protobuf 호환(`xpb`), Thrift 호환(`xtbinary` `xtcompact`), JSON(`dpjson`), CSV(`dpcsv`)
+- 입출력: 바이트, 스트림, 파일
 - 정본: [docs/public/architecture/TARGET_SCOPE.md](docs/public/architecture/TARGET_SCOPE.md)
 
 ## 지원 표
@@ -302,14 +304,14 @@ npx deukpack gen                   # 재생성: deukpack.json, 또는 이전과 
 
 | 검증 항목 | TypeScript | JavaScript | Python | C++ | C# | Rust | Go |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| 다단계 상속 모델·코덱 생성 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 다단계 상속 모델, 코덱 생성 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 예제의 가방 → 저장 행 변환 실행 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 저장 행 → 가방 복원 실행 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-[실습 스키마](docs/public/INHERITANCE.ko.md) 기준 · dppack 왕복 검증 · 공통 필드 5개 보존, 가방 전용 표시명 제외
+[실습 스키마](docs/public/INHERITANCE.ko.md)로 dppack 왕복을 검증했다. 공통 필드 5개가 유지되고 가방 전용 표시명은 제외됐다.
 
 
-Go에서 6개 포맷 모두 읽기·쓰기 지원. 교차 검증은 각 스키마로 표현 가능한 포맷에 적용.
+Go에서 6개 포맷 모두 읽기와 쓰기 지원. 교차 검증은 각 스키마로 표현 가능한 포맷에 적용.
 
 - Go = 바이트 슬라이스. 나머지 6언어 = 바이트 / 스트림 / 파일. `xpb` 만 입력 하나에 record 하나, proto3로 표현 가능한 record 대상
 - 판정 1 = 공식 구현과 양방향 대조: Apache Thrift, protobufjs, `JSON.parse`, `csv-parse`, 스펙에서 따로 짠 dppack 디코더
@@ -321,7 +323,7 @@ Go에서 6개 포맷 모두 읽기·쓰기 지원. 교차 검증은 각 스키�
 
 ## 7언어 dppack 스트레스 테스트
 
-Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256) 10만 회 예열 후 배치당 10만 회씩 5회 측정. 매회 두 필드 검증. 시간은 배치 단위, 처리량은 중앙 배치 기준.
+Windows x64, i7-13700K, 단일 작업자. Point(x = −1, y = 256) 10만 회 예열 후 배치당 10만 회씩 5회 측정. 매회 두 필드 검증. 시간은 배치 단위, 처리량은 중앙 배치 기준.
 
 | 언어 | 최소 ms | 중앙 ms | 최대 ms | 왕복/초 | 오류 / 왕복 |
 |---|---|---|---|---|---|
@@ -335,13 +337,13 @@ Windows x64 · i7-13700K · 단일 작업자. Point(x = −1, y = 256) 10만 회
 
 ### Go 프로토콜별 성능
 
-[언어별 호환 코덱과 공식 구현의 동일 포맷 성능 비교](docs/public/BENCHMARK_COMPAT.md) · [Go 외 6개 언어의 dppack·호환 코덱·공식 구현 실측](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [dppack 100점 기준 호환 코덱 실측](docs/public/BENCHMARK_DP_SCORES.md) · [7개 언어 호환 코덱 개선 전후 처리량과 힙 할당](docs/public/BENCHMARK_SCHEMA_FIELDS.md) · [7개 언어 호환 코덱의 공식 구현·dppack 대비 최신 실측](docs/public/BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
+[언어별 호환 코덱과 공식 구현의 동일 포맷 성능 비교](docs/public/BENCHMARK_COMPAT.md)    [Go 외 6개 언어의 dppack, 호환 코덱, 공식 구현 실측](docs/public/BENCHMARK_COMPAT_LANGUAGES.md)    [dppack 100점 기준 호환 코덱 실측](docs/public/BENCHMARK_DP_SCORES.md)    [7개 언어 호환 코덱 개선 전후 처리량과 힙 할당](docs/public/BENCHMARK_SCHEMA_FIELDS.md)    [7개 언어 호환 코덱의 공식 구현, dppack 대비 최신 실측](docs/public/BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
 
-7개 언어 측정 결과, xtbinary와 xtcompact 각각 27개 언어·모델 조합 모두 인코딩·디코딩 처리량이 비교 구현 이상. xpb는 21개 조합 중 인코딩 5개, 디코딩 9개에서 비교 구현보다 느림. Go는 직전 측정값 사용.
+7개 언어 측정 결과, xtbinary와 xtcompact 각각 27개 언어, 모델 조합 모두 인코딩과 디코딩 처리량이 비교 구현 이상. xpb는 21개 조합 중 인코딩 5개, 디코딩 9개에서 비교 구현보다 느림. Go는 직전 측정값 사용.
 
 Go 코덱과 공식 구현 비교 → `npm run bench:go:compare`. [3.2.0 호환 코덱 성능표와 원시 측정값](docs/public/languages/go.md#go-benchmarks)
 
-같은 두 int32 값으로 비교. 쌍으로 표시한 값의 순서는 pack / unpack. 지연·힙 할당은 별도 Go benchmark로 측정함. protobuf·Thrift·JSON은 비교용 외부 구현이며 이 표의 측정 대상은 3.1.1의 dppack 코덱.
+같은 두 int32 값으로 비교. 쌍으로 표시한 값의 순서는 pack / unpack. 지연, 힙 할당은 별도 Go benchmark로 측정함. protobuf, Thrift, JSON은 비교용 외부 구현이며 이 표의 측정 대상은 3.1.1의 dppack 코덱.
 
 | Go 구현 | 바이트 | 왕복/초 | ns/op | 할당 B/op | 할당 횟수/op |
 |---|---|---|---|---|---|
@@ -364,7 +366,7 @@ Go 코덱과 공식 구현 비교 → `npm run bench:go:compare`. [3.2.0 호환 
 
 판정 24/24 통과. 모든 비교에서 3회 각각의 중앙값과 30개 배율의 하위 사분위가 1 초과. 가장 작은 하위 사분위는 Batch의 protobuf 디코딩 1.12배.
 
-Go 작업자 8개 · 중첩 Bundles 100,000회 왕복 및 잘린 입력 100,000건 거부 · 총 114.6368ms. [측정 방법과 Go 구현 진단](docs/public/POINT_STRESS.md)
+Go 작업자 8개, 중첩 Bundles 100,000회 왕복 및 잘린 입력 100,000건 거부, 총 114.6368ms. [측정 방법과 Go 구현 진단](docs/public/POINT_STRESS.md)
 
 ## 성능
 
@@ -443,7 +445,7 @@ Go 작업자 8개 · 중첩 Bundles 100,000회 왕복 및 잘린 입력 100,000�
 
 ## AI 에이전트
 
-- `npm i deukpack` → 프로젝트·전역 설치 시 득팩 스킬 자동 등록
+- `npm i deukpack` → 프로젝트, 전역 설치 시 득팩 스킬 자동 등록
 - Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
 - 대상 = 홈에 있는 에이전트. 하나도 없으면 셋 모두
 - 스킬 내용 → IDL 작성, 타입 생성, 언어별 코덱 호출법
@@ -529,17 +531,17 @@ deukpack gen --config <파일>       # 다른 설정 파일
 
 ### 공통
 
-- 입력 = `.deuk` · `.proto` · `.thrift` 파일 하나
+- 입력 = `.deuk`, `.proto`, `.thrift` 파일 하나
 - `--lang` = `typescript` `javascript` `python` `cpp` `csharp` `rust` `go`. 여럿이면 `<out>/<언어>/`
 - Go 생성 패키지 = `deukpack`. 스키마 기본값 초기화는 `New<레코드>()`, dppack 인코딩은 `Pack(record)`, 디코딩은 `Unpack(data, &record)`. 포맷 선택은 `PackFormat(record, "xpb")`와 `UnpackFormat(data, &record, "xpb")`. 6개 포맷 모두 Go 표준 라이브러리 사용.
 - 산출 = 객체 + 코덱 + 포맷 런타임. `--no-serializer` = 객체만
-- C++ 아레나 → `--cpp-allocator pmr`. 생성 객체에 `std::pmr` 컨테이너 사용, 중첩 객체까지 동일한 메모리 자원 전달. 기본값은 표준 컨테이너. 아레나는 스레드·메시지별로 분리
+- C++ 아레나 → `--cpp-allocator pmr`. 생성 객체에 `std::pmr` 컨테이너 사용, 중첩 객체까지 동일한 메모리 자원 전달. 기본값은 표준 컨테이너. 아레나는 스레드, 메시지별로 분리
 - C# 생성물 = netstandard2.1 과 설치된 .NET 런타임 양쪽으로 빌드, C# 9 문법
 - Python 객체 = pydantic v2 모델 (`pip install "pydantic>=2"`). strict, 대입 시 검증, 정수 폭 범위 검사
-- `deukpack.json`의 `python.models` → 기존 Pydantic 모델 직접 읽기·쓰기. 별도 객체 모듈 생성 없음
+- `deukpack.json`의 `python.models` → 기존 Pydantic 모델 직접 읽기와 쓰기. 별도 객체 모듈 생성 없음
 - `python.scalarChoice` = `bool | int | float | str` 필드 ↔ record 하나
-- `python.native: true` → pyo3 크레이트(`native/`) + `dp_native.py`. 같은 스키마 기반 Rust 코덱으로 모델 직접 읽기·쓰기
-- `python.models` 없이 `python.native: true` → pyo3 크레이트만 출력 (모듈 `dp_native_obj`). Rust 레코드 기반 클래스 → `Point(x=1)`, `p.x`, `p.pack()`, `Point.unpack(data)`. Pydantic·Python 코덱 없음
+- `python.native: true` → pyo3 크레이트(`native/`) + `dp_native.py`. 같은 스키마 기반 Rust 코덱으로 모델 직접 읽기와 쓰기
+- `python.models` 없이 `python.native: true` → pyo3 크레이트만 출력 (모듈 `dp_native_obj`). Rust 레코드 기반 클래스 → `Point(x=1)`, `p.x`, `p.pack()`, `Point.unpack(data)`. Pydantic, Python 코덱 없음
 - `python.native` 빌드 = Python 이 도는 머신에서 cargo
 
 ## 개발
@@ -576,7 +578,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <언어> [--idl <파일>] [--fuz
 
 ## 보류
 
-- Excel 연동 · Unity(UPM) · VS Code 확장
+- Excel 연동, Unity(UPM), VS Code 확장
 - 언어: Java, Elixir
 
 ## 작업별 검색 키워드와 에이전트 실행 가이드
@@ -584,13 +586,13 @@ npx tsx scripts/compile-gate/serializer-gate.ts <언어> [--idl <파일>] [--fuz
 | 찾는 기능 | 득팩으로 시작할 곳 | 검증할 결과 |
 |---|---|---|
 | Python → Node.js 64비트 정수 정밀도 손실 | [int64와 BigInt 실습](docs/public/AGENT_SKILL.ko.md) | `9007199254740993n` 일치 |
-| TypeScript · JSON Schema · Pydantic DTO 자동 생성 | [기존 타입에서 IDL 추출](#쓰기) | 필드 번호·선택 필드 확인 후 대상 언어 빌드 |
+| TypeScript, JSON Schema, Pydantic DTO 자동 생성 | [기존 타입에서 IDL 추출](#쓰기) | 필드 번호, 선택 필드 확인 후 대상 언어 빌드 |
 | 게임 서버 패킷 바이너리 직렬화 | [7개 언어 호환 표](#지원-표) | 송신 언어와 수신 언어 간 값 대조 |
-| Protobuf · Apache Thrift 호환 코덱 | [포맷별 검증](#지원-표) | 상대 구현에서 같은 바이트 해석 |
-| C# SQL 코드 생성 · JOIN 결과 매핑 | [DpSql 예제](#c-sql-조회) | 별칭 변경 후 이전 속성 참조 검출 |
+| Protobuf, Apache Thrift 호환 코덱 | [포맷별 검증](#지원-표) | 상대 구현에서 같은 바이트 해석 |
+| C# SQL 코드 생성, JOIN 결과 매핑 | [DpSql 예제](#c-sql-조회) | 별칭 변경 후 이전 속성 참조 검출 |
 | DB 커넥션 풀 유휴 세션 만료 | [IDpSqlPool 장애 재현](docs/public/DPSQL.ko.md) | 연결 폐기와 호출 오류의 TraceId 일치 |
 
-**Codex · Claude Code · Gemini CLI에 맡길 때**
+**Codex, Claude Code, Gemini CLI에 맡길 때**
 
 `npm i -D deukpack` 설치 후 [deukpack 스킬](skills/deukpack/SKILL.md) 지정. 설치 스크립트 생략 시 `npx deukpack skill`로 등록.
 
@@ -598,7 +600,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <언어> [--idl <파일>] [--fuz
 
 ## 라이선스
 
-Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Apache Thrift의 서브프로젝트가 아님.
+Apache License 2.0 — [LICENSE](LICENSE)    [NOTICE](NOTICE). Apache Thrift의 서브프로젝트가 아님.
 
 ---
 

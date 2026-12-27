@@ -16,13 +16,13 @@
 | 타입 | JSON |
 |---|---|
 | bool | `true` / `false` |
-| 8 · 16 · 32bit 정수 | number |
-| int64 · uint64 | 10진 string |
-| float · double | number. 비유한값 = `"NaN"` `"Infinity"` `"-Infinity"` |
+| 8, 16, 32bit 정수 | number |
+| int64, uint64 | 10진 string |
+| float, double | number. 비유한값 = `"NaN"` `"Infinity"` `"-Infinity"` |
 | string | string |
 | binary | base64 string (표준 알파벳, 패딩 있음) |
 | enum | number (정수값) |
-| list · set | array |
+| list, set | array |
 | map | object. key = 스칼라의 문자열 표기 |
 | record | object |
 
@@ -37,7 +37,7 @@
 - 키 순서 무관
 - 미지 키 = 값째로 skip
 - `null` = 미등장으로 취급
-- int64 · uint64 = string · number 둘 다 수용
+- int64, uint64 = string, number 둘 다 수용
 - 타입 불일치 = 오류
 
 ## 검증 기준

@@ -91,6 +91,7 @@ export interface CanonicalField {
 
 export interface CanonicalRecord {
   readonly kind: 'record';
+  readonly parent?: string;
   readonly declarationKind: CanonicalDeclarationKind;
   readonly name: string;
   readonly qualifiedName: string;

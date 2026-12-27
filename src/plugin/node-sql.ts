@@ -1,3 +1,4 @@
+import { loadSchema } from '../idl-codegen/Generator';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StrictTemplateRenderer } from '../idl-codegen/backend/StrictTemplateRenderer';
@@ -13,12 +14,13 @@ export function nodeQueries(args: string[]) {
   const options = new Map<string, string>();
   for (let i = 0; i < flags.length; i += 2) options.set(flags[i]!, flags[i+1]!);
   const db = options.get('--sqlite'), out = options.get('--out');
-  if (!file || !db || !out || flags.length !== 4)
-    throw new Error('expected Name.sql --sqlite schema.db --out directory');
+  const source = options.get('--schema');
+  if (!file || !(db || source) || !out || flags.length !== (db && source ? 6 : 4))
+    throw new Error('expected Name.sql [--sqlite schema.db] [--schema schema.deuk] --out directory');
   const name = path.basename(file, '.sql');
   const sql = fs.readFileSync(file, 'utf8');
   const query: Query = { name, mode: 'many', sql, location: file, columns: null };
-  sqlite(db, [query]);
+  sqlite(db ?? '', [query], source ? loadSchema(source) : undefined);
   // Ignore quoted identifiers, strings and comments when counting positional bindings.
   const tokens = sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g, ' ');
   if (!/^\s*select\b/i.test(tokens) || /[:@$]|\?\d/.test(tokens))

@@ -9,6 +9,7 @@
 {{/if}}
 {{/each}}
 
+#include <string_view>
 #include "dp_shared.hpp"
 
 {{#each forwardDeclarations}}
@@ -103,6 +104,35 @@ public:
 {{#each fields}}
         if constexpr (FieldId == {{id}}) return {{memberName}};
 {{/each}}
+    }
+
+    static constexpr std::string_view dp_transfer_root = "{{transferRoot}}";
+    static constexpr std::string_view dp_transfer_key(std::int32_t id) {
+        switch (id) {
+{{#each fields}}
+            case {{id}}: return "{{transferKey}}";
+{{/each}}
+            default: return {};
+        }
+    }
+
+    template <std::int32_t FieldId>
+    const auto& dp_get() const {
+        static_assert(dp_has_field<FieldId>(), "dp_get: unknown field id");
+{{#each fields}}
+        if constexpr (FieldId == {{id}}) return {{memberName}};
+{{/each}}
+    }
+
+    template <typename Source>
+    {{recordName}}& dp_assign(const Source& source) {
+        if constexpr (std::is_same_v<Source, {{recordName}}>) return *this = source;
+        static_assert(Source::dp_transfer_root == dp_transfer_root, "unrelated record");
+{{#each fields}}
+        if constexpr (Source::dp_transfer_key({{id}}) == "{{transferKey}}")
+            {{memberName}} = source.template dp_get<{{id}}>();
+{{/each}}
+        return *this;
     }
 
     template <std::int32_t FieldId, typename Value>

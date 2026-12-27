@@ -34,9 +34,9 @@ protoWireCode(tag 하위 3비트): 0=VARINT, 1=I64, 2=LEN, 5=I32. 3=SGROUP/4=EGR
 
 - 필드 = 스키마 순서. 미설정 값 = 미기록
 - 설정된 값은 zero라도 기록 (proto3 reader는 명시된 zero를 그대로 수용)
-- 스칼라 · string · bytes = `tag + 값`
-- 반복 스칼라(numeric · bool · enum) = 필드의 packed가 참이면 `tag(LEN) + varint(payloadLen) + 값…`, 거짓이면 원소마다 `tag + 값`
-- 반복 string · bytes · record = 원소마다 `tag(LEN)`
+- 스칼라, string, bytes = `tag + 값`
+- 반복 스칼라(numeric, bool, enum) = 필드의 packed가 참이면 `tag(LEN) + varint(payloadLen) + 값…`, 거짓이면 원소마다 `tag + 값`
+- 반복 string, bytes, record = 원소마다 `tag(LEN)`
 - map = 엔트리마다 `tag(LEN) + { field1=key, field2=value }`
 - 중첩 record = `tag(LEN) + varint(len) + payload`
 - 빈 컬렉션 = 미기록
@@ -44,11 +44,11 @@ protoWireCode(tag 하위 3비트): 0=VARINT, 1=I64, 2=LEN, 5=I32. 3=SGROUP/4=EGR
 ## read
 
 - tag = `(id<<3)|protoWireCode`. id로 스키마 필드 확정
-- 미지 필드 = protoWireCode로 skip. group(3 · 4) = 오류
-- 반복 스칼라 = packed · unpacked 둘 다 수용
-- 반복 필드 · map = 같은 tag가 연달아 오는 만큼이 한 묶음
+- 미지 필드 = protoWireCode로 skip. group(3, 4) = 오류
+- 반복 스칼라 = packed, unpacked 둘 다 수용
+- 반복 필드, map = 같은 tag가 연달아 오는 만큼이 한 묶음
 - 같은 반복 필드가 떨어져서 다시 나오면 마지막 묶음이 남음
-- map 엔트리의 key · value = 순서 무관, 빠지면 zero
+- map 엔트리의 key, value = 순서 무관, 빠지면 zero
 - `required` 미등장 = 오류가 아니라 zero (proto3는 zero를 wire에서 뺌)
 - `optional` 미등장 = 미설정 유지
 
@@ -91,8 +91,8 @@ map은 `repeated Entry submessage`로 인코딩되고, Entry 내부에서 key는
 
 | 스키마 타입 | proto 타입 |
 |---|---|
-| sbyte · int16 · int32 · enum | int32 |
-| byte · uint16 · uint32 | uint32 |
+| sbyte, int16, int32, enum | int32 |
+| byte, uint16, uint32 | uint32 |
 | int64 / uint64 | int64 / uint64 |
 | float / double | float(I32) / double(I64) |
 
@@ -101,7 +101,7 @@ map은 `repeated Entry submessage`로 인코딩되고, Entry 내부에서 key는
 
 ## 표현 가능 범위
 
-- 컬렉션 바로 안의 컬렉션 = proto3에 없음 → 그 record는 `xpb` 대상 밖 (write · read 오류)
+- 컬렉션 바로 안의 컬렉션 = proto3에 없음 → 그 record는 `xpb` 대상 밖 (write, read 오류)
 - 첫 멤버가 0이 아닌 enum = proto3에 없음 → 그 record는 `xpb` 대상 밖
 
 ## 구현 위치

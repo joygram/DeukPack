@@ -298,10 +298,22 @@ function rejectNestedCollection(type: CsharpTypeContext, where: string): void {
   }
 }
 
+// Check the emitted identifier so snake_case and camelCase cannot hide object.GetType().
+const RESERVED_FIELD_MEMBERS = new Set(['GetType']);
+
+export function validateCsharpName(schemaName: string, recordName: string, member = toPascalCase(schemaName)): void {
+  if (RESERVED_FIELD_MEMBERS.has(member)) {
+    throw new CsharpProjectionError(
+      `${recordName}.${schemaName}: reserved C# member object.${member}(). Rename the field or column.`,
+    );
+  }
+}
+
 // A member may not carry its class's name (CS0542): `message arena_state { ArenaState arena_state }` gives the
 // member a trailing underscore, as protoc's C# output does.
 function csharpFieldMember(schemaName: string, recordName: string): string {
   const member = toPascalCase(schemaName);
+  validateCsharpName(schemaName, recordName, member);
   const owner = toPascalCase(recordName.split(/::|\./).pop()!);
   return member === owner ? `${member}_` : member;
 }
@@ -353,6 +365,7 @@ function cloneOf(type: CsharpTypeContext, member: string, depth: number): string
 
 function projectField(field: CanonicalField, recordName: string): CsharpFieldContext {
   const where = `record ${recordName} field ${field.schemaName}`;
+  const memberName = csharpFieldMember(field.schemaName, recordName);
   const type = projectType(field.type, where);
   rejectNestedCollection(type, where);
   const hasDefault = field.default.kind === 'value';
@@ -367,7 +380,7 @@ function projectField(field: CanonicalField, recordName: string): CsharpFieldCon
     ...kindFlags(type.schemaKind),
     id: field.id,
     schemaName: field.schemaName,
-    memberName: csharpFieldMember(field.schemaName, recordName),
+    memberName,
     schemaKind: type.schemaKind,
     declaredType: type.declaredType,
     cardinality: field.cardinality,
@@ -376,7 +389,7 @@ function projectField(field: CanonicalField, recordName: string): CsharpFieldCon
     defaultValue,
     guardName: guardNameFor(type),
     descriptorExpr: descriptorOf(type),
-    cloneExpr: cloneOf(type, csharpFieldMember(field.schemaName, recordName), 0),
+    cloneExpr: cloneOf(type, memberName, 0),
     recordType: type.recordType,
     enumType: type.enumType,
     element: type.element,

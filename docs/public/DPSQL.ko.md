@@ -1,8 +1,122 @@
-# DpSql · C#과 Node.js
+# DpSql로 Python, C#, Node.js에서 조회하기
 
-## Node.js · SQLite · 3.5.2
+## 테이블 한 행과 JSON 칼럼에 각각 스키마 적용하기 (3.5.3)
 
-- Node.js 22.17.0에서 검증 · 파일명은 PascalCase · 파일당 SELECT 하나 · 위치 인자 `?`만 지원
+보상 ID로 검색하고 아이템 목록은 통째로 읽는 예제다. `Reward`는 테이블 한 행, `Payload`는 가변 길이 목록을 담는 레코드다. `payload` 하나에 저장하므로 아이템 수에 따라 열을 추가할 필요가 없다. `packed_copy`는 바이너리 방식도 비교하기 위한 선택 필드다.
+
+아래 정의를 `game.deuk`로 저장한다.
+
+```deuk
+namespace game
+record ItemStack {
+  1> int64 cid
+  2> int64 count
+}
+record Payload {
+  1> [columns:"item1, item2, item3"] [split:",*"] list<ItemStack> items
+}
+entity Reward [table:reward] {
+  1> [key] required int64 id
+  2> [storage:dpjson] required Payload payload
+  3> [storage:dppack] optional Payload packed_copy
+}
+```
+
+아래 조회를 `Rewards.sql`로 저장한다.
+
+```sql
+SELECT id, payload AS detail, packed_copy FROM reward WHERE id=:id
+```
+
+### Python에서 바인딩하고 읽기
+
+빈 디렉터리에서 한 번 실행한다. Python 3.10 이상과 Pydantic 2가 필요하다. 기존 DB에서는 DDL을 다시 실행하지 않는다.
+
+```sh
+deukpack sql ddl game.deuk --target sqlite --out initial.sql
+deukpack sql python Rewards.sql --schema game.deuk --out generated
+```
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from generated.game import ItemStack, Payload
+from generated.queries import Rewards, bind_json, bind_pack
+
+value = Payload(items=[ItemStack(cid=600, count=1), ItemStack(cid=603, count=2)])
+with closing(sqlite3.connect("game.db")) as db, db:
+    db.executescript(Path("initial.sql").read_text(encoding="utf-8"))
+    db.execute("INSERT INTO reward(id, payload, packed_copy) VALUES(?,?,?)",
+               (1, bind_json(value), bind_pack(value)))
+    row, = Rewards(db, id=1)
+    assert row.detail == value == row.packed_copy
+    print(row.detail.items[1].cid)
+```
+
+- `dpjson`은 필드명이 일치하는 일반 JSON 텍스트를 읽는다. `int64`는 숫자와 문자열을 모두 읽고 문자열로 쓴다. `dppack`은 바이너리 열에 바인딩한다.
+- `None`은 SQL NULL이다. `Payload(items=[])`는 아이템이 없는 레코드다. 두 값은 다르다.
+- `--schema`는 DDL로 만든 임시 메모리 SQLite에서 SELECT를 분석한다. 원본 열을 직접 조회하면 별칭을 붙여도 코덱을 찾는다. 계산식은 원본 열 정보를 잃을 수 있다.
+- `--sqlite game.db`는 기존 파일을 읽기 전용으로 분석한다. 스키마가 없으면 TEXT와 BLOB을 각각 문자열과 바이트로 돌려준다. 드라이버가 JSON 객체를 사전으로 반환해도 같은 코덱으로 검증한다.
+- SQL 파일이 여러 개면 디렉터리를 한 번에 지정한다. 파일 하나당 SELECT 하나, 파일명은 PascalCase, 인자는 `:name` 또는 `?` 중 한 방식만 사용한다.
+
+### CSV와 저장 방식 분리
+
+`csv.DictReader`로 읽은 행을 어댑터에 전달한다. 앱별 표기 정리는 호출 전에 한다. 아래 예제는 빈 칸을 건너뛰고 선언 순서로 목록을 만든다.
+
+```python
+from generated.dp_cells import read_cells
+value = read_cells(Payload, {"item1": "600*1,603*2", "item2": "", "item3": "701*3"})
+assert [item.cid for item in value.items] == [600, 603, 701]
+```
+
+- 항목 검색과 조인이 필요하면 `value.items`를 순회해 자식 테이블에 저장한다. 전체를 읽는 경우에는 `bind_json(value)`를 사용한다.
+- 기존 DB의 여러 TEXT 열을 그대로 읽을 때는 원본 필드의 `columns`와 `split`을 조회 행에 직접 선언한다. C# `--database sql`과 DDL이 같은 선언을 사용한다. 이 방식은 읽기 전용이다.
+- 목록 구분자 하나, 레코드 내부 구분자 하나를 순서대로 지정한다. 예를 들어 `[split:",*"]`는 쉼표로 항목을 나누고 각 항목을 별표로 나눈다. 재귀 구조나 이스케이프가 필요하면 레코드 코덱을 쓴다.
+
+### C# 레코드 파라미터
+
+- C# 생성 시 필드명이나 SQL 열 이름이 `GetType`으로 변환되면 오류가 발생한다. `get_type`은 기존 DB에서도 이름을 변경해야 한다.
+- C# `--database sql`은 다른 필드의 타입으로 참조되지 않은 최종 레코드를 조회 행으로 선택한다. 목록 원소와 JSON 내부 레코드는 일반 DTO로 생성한다. 같은 타입을 단독으로도 조회하려면 해당 조회의 입력을 분리한다.
+
+`deukpack gen game.deuk --lang csharp --database sql --out cs`로 생성한다. 레코드 저장에는 코덱이 필요하다. SQLite 자체 테이블 API는 `--database sqlite`로 생성한다.
+
+```csharp
+var reward = new Reward { Payload = value };
+cmd.CommandText = "UPDATE reward SET payload=@json WHERE id=1";
+cmd.Parameters.AddWithValue("@json", reward.PayloadColumn.ToParameter());
+cmd.ExecuteNonQuery();
+```
+
+### Python 드라이버와 마이그레이션 검증
+
+| DB | Python 연결 | 검증한 마이그레이션 |
+|---|---|---|
+| SQLite | sqlite3, aiosqlite, SQLAlchemy 동기와 비동기 | Flyway, Liquibase, dbmate, Wrangler 로컬 D1 |
+| PostgreSQL | psycopg, SQLAlchemy | Flyway |
+| MySQL | PyMySQL, SQLAlchemy | Flyway |
+| SQL Server | pyodbc, SQLAlchemy | Flyway |
+
+- 연결, 트랜잭션, 커밋은 호출자가 관리한다. SQLAlchemy는 Connection을 전달한다. 비동기는 `await Rewards_async(conn, id=1)`로 호출한다.
+- 서버에는 SQLite에서도 분석 가능한 공통 SELECT를 사용한다. 마이그레이션 적용 후 스키마 변경에 맞춰 다시 생성한다. SQL 식별자, 별칭, 반환 타입은 대상 DB에서 검증한다.
+- 검증 명령은 `node scripts/verify-sql.cjs --python`과 `node scripts/verify-ddl.cjs --tools --python`이다. 후자는 설치된 도구로 별도 SQLite 파일을 만든다.
+- 서버별 재현은 `python scripts/verify-python-server.py postgres`로 실행한다. MySQL은 `mysql`, SQL Server는 `mssql`을 지정한다. Podman 로컬 이미지, Flyway, SQLAlchemy, 대상 드라이버가 필요하다. SQL Server는 사용자가 약관에 동의한 환경에서만 실행한다.
+
+## SQLite 조회 레코드의 정수 타입 (3.5.3)
+
+`[DpQuery]`가 붙은 C# 프로퍼티에서 SQL을 추출한다. SQLite가 제공하는 원본 테이블명과 열 이름으로 `.deuk`의 선언을 찾아 조회 레코드와 매퍼를 생성한다. `item.cid`가 `int32`라면 `SELECT i.cid AS item_id FROM item i`의 `item_id`도 `int32`다. 타입 주석을 반복할 필요가 없다. C#은 드라이버가 반환한 64비트 정수를 범위 검사 후 변환한다.
+
+```sh
+deukpack sql Queries --sqlite game.db --schema tables.deuk --out generated
+deukpack sql node Items.sql --sqlite game.db --schema tables.deuk --out generated-node
+deukpack sql python Items.sql --sqlite game.db --schema tables.deuk --out generated-python
+```
+
+MSBuild에서는 `DpSqliteFile`과 `DpSqliteSchema`를 지정한다. `--schema`만 쓰면 메모리 DB에 테이블을 구성한다. 조회문은 실행하지 않고 준비 단계에서 열 정보를 읽는다. `--sqlite`만 쓰면 SQLite의 `INTEGER`는 기본적으로 `int64`다. 원본 열이 없는 계산식에는 `-- dp: total int64`처럼 결과 타입을 지정한다. 명시한 주석이 스키마보다 우선한다.
+
+## SQLite on Node.js (3.5.2)
+
+- Node.js 22.17.0에서 검증, 파일명은 PascalCase, 파일당 SELECT 하나, 위치 인자 `?`만 지원
 
 ```sql
 -- Players.sql
@@ -29,7 +143,7 @@ try {
 - SQLite INTEGER → `bigint`, NULL → `null`, 별칭 → 결과 속성명. 식의 타입은 SQL 주석으로 지정(예: `-- dp: total int64`)
 - 동기 조회로 모든 행 반환. 연결은 호출자가 관리. 별칭 변경 후 재생성하고 `tsc --noEmit`으로 기존 참조 확인
 
-## DpSql 3.5.0 · DDL과 마이그레이션
+## DpSql 3.5.0 DDL과 마이그레이션
 
 - 원천은 `entity`와 고정 필드 번호. 이전 버전 IDL과 import 의존성 함께 보관
 - `ddl` 단독 실행 시 최초 DDL, `--from` 사용 시 변경 SQL만 출력. 기존 파일 덮어쓰기 차단
@@ -47,34 +161,34 @@ deukpack sql migration validate --target postgres --migrator flyway --out migrat
 
 | Adapter | Targets | Output | Runner |
 |---|---|---|---|
-| flyway | sqlite, postgres, mysql, mssql | V0001__Init.sql | FLYWAY_URL · info/migrate/validate |
-| liquibase | sqlite, postgres, mysql, mssql | changelog.xml + changes/0001_Init.sql | LIQUIBASE_COMMAND_URL · status/update/validate |
-| dbmate | sqlite, postgres, mysql | 0001_Init.sql · up/down | DATABASE_URL · status/migrate --strict |
-| wrangler | sqlite (D1) | 0001_Init.sql | --database DB · list/apply --local |
+| flyway | sqlite, postgres, mysql, mssql | V0001__Init.sql | FLYWAY_URL, info/migrate/validate |
+| liquibase | sqlite, postgres, mysql, mssql | changelog.xml + changes/0001_Init.sql | LIQUIBASE_COMMAND_URL, status/update/validate |
+| dbmate | sqlite, postgres, mysql | 0001_Init.sql, up/down | DATABASE_URL, status/migrate --strict |
+| wrangler | sqlite (D1) | 0001_Init.sql | --database DB, list/apply --local |
 | native | sqlite | 0001_Init.cs | Migration0001.Apply(db) |
 
 ### 운영 조건
 
-- DB·도구별 전용 폴더, 고정 자릿수 증가 버전, 도구 CLI는 PATH에 설치. 연결 정보는 도구별 환경 설정 사용
+- DB, 도구별 전용 폴더, 고정 자릿수 증가 버전, 도구 CLI는 PATH에 설치. 연결 정보는 도구별 환경 설정 사용
 - 기존 DB는 관리 대상 스키마 대조 후 해당 도구에서 기준선 등록. 자동 기준선 등록 없음
-- SQLite `check`는 Node 22.13+ 권장. 테이블 옵션·컬럼·PK·FK·인덱스 대조. 트리거·CHECK 식 제외
+- SQLite `check`는 Node 22.13+ 권장. 테이블 옵션, 컬럼, PK, FK, 인덱스 대조. 트리거, CHECK 식 제외
 - Wrangler는 Worker 루트에서 `--out migrations --database DB` 사용. 원격 적용은 Wrangler에서 별도 수행
-- 내장 SQLite는 같은 네임스페이스의 생성 드라이버와 함께 컴파일. 최초 버전부터 순서대로 Apply 호출. 트랜잭션·체크섬·이력 내장
+- 내장 SQLite는 같은 네임스페이스의 생성 드라이버와 함께 컴파일. 최초 버전부터 순서대로 Apply 호출. 트랜잭션, 체크섬, 이력 내장
 
 ### 변경 범위
 
 - 신규 테이블, 선택 또는 기본값 있는 컬럼 추가, 같은 번호의 컬럼 이름 변경, 인덱스 변경
-- 테이블·컬럼 삭제, 타입·기본값·키·FK 변경은 직접 작성 필요. 기존 적용 파일 수정 금지
+- 테이블, 컬럼 삭제, 타입, 기본값, 키, FK 변경은 직접 작성 필요. 기존 적용 파일 수정 금지
 - 이전 생성 파일의 스키마 해시와 `--from` 대조. 외부 작성 파일의 스키마는 별도 확인
 - MySQL 8.0.13+ 기준. 인덱스 문자열은 MySQL VARCHAR(191), SQL Server NVARCHAR(450). 복합키 길이 확인 필요
 - 전진 전용. dbmate down은 이력 삭제 전 중단. MySQL DDL 중간 실패 시 실제 상태 대조 필요
 
-## DpSql 3.4.0 · 호환성 변경
+## DpSql 3.4.0 호환성 변경
 
-- **재생성 필수** · 패키지 업데이트 후 C# 프로젝트 재빌드. 기존 IDL 방식은 `deukpack gen` 재실행
-- **파라미터 규칙 변경** · C# `null` 직접 전달 시 `Bind(2001)`. SQL NULL은 `DBNull.Value` 또는 `SetNull()` 후 `ToParameter()`
-- **결과 열 검사** · 추론한 열과 실제 열 불일치 시 `SchemaMismatch(2007)`. 정상 0행과 구분
-- **비동기 호출** · 앱에서 [공용 어댑터](../../examples/csharp/DpAsyncAdapter.cs) 사용. 연결·취소·트랜잭션 정책은 앱에서 관리
+- **재생성 필수** 패키지 업데이트 후 C# 프로젝트 재빌드. 기존 IDL 방식은 `deukpack gen` 재실행
+- **파라미터 규칙 변경** C# `null` 직접 전달 시 `Bind(2001)`. SQL NULL은 `DBNull.Value` 또는 `SetNull()` 후 `ToParameter()`
+- **결과 열 검사** 추론한 열과 실제 열 불일치 시 `SchemaMismatch(2007)`. 정상 0행과 구분
+- **비동기 호출** 앱에서 [공용 어댑터](../../examples/csharp/DpAsyncAdapter.cs) 사용. 연결, 취소, 트랜잭션 정책은 앱에서 관리
 
 ## SQL을 한 번만 관리하기
 
@@ -153,7 +267,7 @@ C# 프로젝트에 설치된 패키지의 상대 경로를 맞춰 아래 구문�
 
 - 예시의 `connections` = 앱 소유 풀. Rent → 열린 IDbConnection 독점 대여, Ping → bool
 - 기본 검사 = Open 상태. 유휴 연결 단절 검출은 드라이버별 validate 지정
-- 정상·조기 종료 → release, 검사·쿼리·정리 실패 → discard. 각각 생략 시 Dispose
+- 정상, 조기 종료 → release, 검사, 쿼리, 정리 실패 → discard. 각각 생략 시 Dispose
 - 드라이버 풀의 물리 연결 폐기는 discard에 직접 연결. 반환 콜백 실패 시 이중 반환 방지로 재호출 없음
 - 트랜잭션은 동일한 연결과 함께 직접 전달. 자동 재시도 없음
 
@@ -169,13 +283,13 @@ else
 
 ### DpSqlCode
 
-- 0 Ok · 1001 Rent · 1002 Connection
-- 2001 Bind · 2002 Execute · 2003 Read · 2004 Map
-- 2005 Timeout · 2006 Cancelled · 2007 SchemaMismatch · 3001 Release
+- 0 Ok, 1001 Rent, 1002 Connection
+- 2001 Bind, 2002 Execute, 2003 Read, 2004 Map
+- 2005 Timeout, 2006 Cancelled, 2007 SchemaMismatch, 3001 Release
 
 - Code = 오류 분류, Stage = 실패 지점. 실행 중 연결 닫힘 → Connection / Execute
-- Timeout·Cancelled = TimeoutException·OperationCanceledException. 드라이버 고유 오류는 ProviderCode(DbException.ErrorCode)와 Cause 확인
-- TraceId = 실패별 ID, Query = 프로퍼티명. Cause·CleanupErrors 원문에 민감 정보 포함 가능
+- Timeout, Cancelled = TimeoutException, OperationCanceledException. 드라이버 고유 오류는 ProviderCode(DbException.ErrorCode)와 Cause 확인
+- TraceId = 실패별 ID, Query = 프로퍼티명. Cause, CleanupErrors 원문에 민감 정보 포함 가능
 - DpTryQueries 및 DpSql.TryReadOne/TryReadAll → 실패 시 Value 없음. 단건 0행은 Ok + null
 - stream → DpTryQueries는 전체 목록으로 수집, DpQueries는 지연 열거. 원본 예외에서 DpSql.ErrorOf(ex) 조회
 
@@ -183,16 +297,16 @@ else
 
 - 검증 환경 → PostgreSQL 17.11, Npgsql 10.0.2, Godot.NET.Sdk 4.8.0, 직접 연결
 - 테스트 DB의 Npgsql 연결 문자열을 DPSQL_CONNECTION에 설정 → 빌드 후 `mise exec -- node scripts/verify-sql-postgres.cjs`
-- 전용 풀 크기 1, 별도 제어 연결. pg_terminate_backend로 이번 실행의 유휴·조회 중 세션만 종료
-- 연결 재사용·단절 복구, 대여·명령 시간 초과, 실행·열거 중 0 나누기 검사. 업무 테이블 접근 없음
+- 전용 풀 크기 1, 별도 제어 연결. pg_terminate_backend로 이번 실행의 유휴, 조회 중 세션만 종료
+- 연결 재사용, 단절 복구, 대여, 명령 시간 초과, 실행, 열거 중 0 나누기 검사. 업무 테이블 접근 없음
 - .NET 5 이상 → Error.SqlState로 22012(0 나누기), 57P01(관리자 종료) 확인. 내부 TimeoutException도 Timeout으로 분류
 
-## MySQL·SQL Server 장애 시뮬레이션
+## MySQL과 SQL Server 장애 시뮬레이션
 
 - Podman 및 DeukPack 빌드 필요. 루프백 임시 포트, 전용 컨테이너, 종료 시 해당 컨테이너 정리
 - MySQL 8.4 → `mise exec -- npm install --prefix test-output --no-save mysql2@3` 후 `mise exec -- node scripts/verify-sql-server.cjs mysql`
 - SQL Server 2022 Developer → 사용권 동의 후 해당 프로세스에 ACCEPT_EULA=Y 설정, `mise exec -- node scripts/verify-sql-server.cjs mssql`
-- 검사 범위 → 프로퍼티 분석·생성, one/many/stream, 외부 풀 재사용, 유휴·실행 중 단절, SQL 오류, 시간 초과, 후속 조회
+- 검사 범위 → 프로퍼티 분석, 생성, one/many/stream, 외부 풀 재사용, 유휴, 실행 중 단절, SQL 오류, 시간 초과, 후속 조회
 - DpSqlPool의 isTimeout에 드라이버 판별 함수 전달. 기본 분류는 .NET TimeoutException 및 내부 예외 기준
 
 ```csharp
@@ -210,7 +324,7 @@ var sqlPool = new DpSqlPool(rentSqlServer, isTimeout: ex =>
 - Rent → 열린 IDbConnection 독점 대여, Validate → 상태 확인 후 실제 서버 응답 검사
 - Release → 정상 반환, Discard → 실패 연결 폐기 및 동일 TraceId 기록. 대여 자체 실패 시 풀에서 정리
 - CommandTimeout 기본값 null → 드라이버 설정 유지. IsTimeout 기본값 false → 드라이버별 판별 필요 시 재정의
-- ADO.NET 외부 엔진의 위치 인수·사전 행 → IDpSqlSource.Query 구현 후 DpQueries 사용
+- ADO.NET 외부 엔진의 위치 인수, 사전 행 → IDpSqlSource.Query 구현 후 DpQueries 사용
 
 ```csharp
 using System;
@@ -236,15 +350,15 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 
 ### 유휴 세션 장애
 
-- PostgreSQL idle_session_timeout·MySQL wait_timeout 1초 만료, SQL Server KILL 후에도 클라이언트 상태 Open 관찰
+- PostgreSQL idle_session_timeout, MySQL wait_timeout 1초 만료, SQL Server KILL 후에도 클라이언트 상태 Open 관찰
 - 검증 쿼리 실패 시 업무 SQL 전 폐기, 첫 호출 Connection(1002), 다음 호출 새 연결. 재시도 여부는 앱에서 결정
 - stream 중단 시 foreach 또는 using으로 열거자 해제. 단일 트랜잭션은 직접 대여한 연결을 끝까지 유지
 
-### 로컬 지연 시간 표본 · 3.4.0
+### 로컬 지연 시간 표본 (3.4.0)
 
-- Windows·Podman 루프백, Godot.NET.Sdk 4.8.0 Debug, 결과 확인 후 20회 예열·200회 순차 측정
-- SQLite → 열린 연결에서 3행 COUNT. 서버 → 풀 대여·SELECT 1·세션 ID 조회·반환 포함
-- DB별 검사 동시 실행 중 측정. 네트워크·쿼리·부하에 따라 변동. DB 간 순위 비교용 아님
+- Windows, Podman 루프백, Godot.NET.Sdk 4.8.0 Debug, 결과 확인 후 20회 예열, 200회 순차 측정
+- SQLite → 열린 연결에서 3행 COUNT. 서버 → 풀 대여, SELECT 1, 세션 ID 조회, 반환 포함
+- DB별 검사 동시 실행 중 측정. 네트워크, 쿼리, 부하에 따라 변동. DB 간 순위 비교용 아님
 
 | DB | p50 µs | p95 µs |
 |---|---:|---:|
@@ -255,15 +369,15 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 
 ## C# 이후 언어별 확장 검토
 
-- C# 프로퍼티와 Node.js SQL 파일에서 SQLite 열 분석·타입 추론·별칭 검사 공유
+- C# 프로퍼티와 Node.js, Python SQL 파일에서 SQLite 열 분석, 타입 추론, 별칭 검사 공유
 
 | 언어 | 검증 범위 | 추가 구현과 검증 |
 |---|---|---|
-| Node.js | 3.5.2 SQLite JOIN·bigint·NULL·TS 별칭 검사 | Promise·AsyncIterable, 취소 시 풀 반환 |
-| Python | Pydantic v2 객체 생성 | 동기·비동기 커서, 파라미터 표기 변환, 컨텍스트 종료 시 정리 |
-| Go | 결과 구조체 컴파일 | database/sql, Scan과 NULL 매핑, context 취소·Rows.Err 처리 |
+| Node.js | 3.5.2 SQLite JOIN, bigint, NULL, TS 별칭 검사 | Promise, AsyncIterable, 취소 시 풀 반환 |
+| Python | DB 4종 동기 조회, SQLite 비동기 조회, 레코드 바인딩 | 서버 비동기 드라이버와 장애 복구 |
+| Go | 결과 구조체 컴파일 | database/sql, Scan과 NULL 매핑, context 취소, Rows.Err 처리 |
 
-- 공통 통과 조건 → 4종 DB에서 바인딩·JOIN·NULL·중도 종료·유휴 만료·복구 검증 후 동일 조건의 p50·p95 측정
+- 공통 통과 조건 → 4종 DB에서 바인딩, JOIN, NULL, 중도 종료, 유휴 만료, 복구 검증 후 동일 조건의 p50, p95 측정
 
 ## godot-enhanced
 
@@ -305,7 +419,7 @@ MySQL 사용자 변수와 @파라미터를 섞지 않는다.
 3. 공통 규칙으로 임시 `queries.deuk`를 작성하고 기존 C# 생성기에 전달한다.
    LEFT JOIN을 고려해 추론한 필드는 모두 optional이다. 열 이름은 영문 식별자로 지정한다.
    중복되거나 식별자로 쓸 수 없는 열에는 AS를 붙인다. 정수는 int64, 실수는 double로 정규화한다.
-   bool, string, binary도 지원한다. 날짜·정밀 소수·전용 타입은 SQL에서 명시적으로 변환한다.
+   bool, string, binary도 지원한다. 날짜, 정밀 소수, 전용 타입은 SQL에서 명시적으로 변환한다.
    `-- dp: total int64`는 반환 타입을 지정한다. 실제 값의 형태를 바꾸지는 않는다.
 4. `DpQueries.g.cs`에 SQL과 메서드를, `dp_sql.cs`에 매퍼를 출력한다.
    소스와 스키마는 매 빌드 검사하고 산출물이 같으면 다시 쓰지 않는다.
@@ -331,17 +445,17 @@ row.ZoneName = null;    // Null
 row.ZoneNameColumn.Unset();
 ```
 
-- 미지정·C# null 상태에서 `ToParameter()` 호출 시 `InvalidOperationException` 발생
+- 미지정, C# null 상태에서 `ToParameter()` 호출 시 `InvalidOperationException` 발생
 - 필수 열의 SetNull() → DataException. 명시적 기본값이 있는 열은 초기값 유지, 상태는 Column.State로 확인
 - 컬럼 접근자는 ref 반환. 직접 호출하거나 ref 지역 변수 사용. 이름 충돌 시 접근자 끝에 밑줄 추가
-- 쿼리 추론 결과에서 누락·추가·중복 열 → SchemaMismatch(2007). 열 순서 변경 허용. 정상 단건 조회 0행 → Ok + null
+- 쿼리 추론 결과에서 누락, 추가, 중복 열 → SchemaMismatch(2007). 열 순서 변경 허용. 정상 단건 조회 0행 → Ok + null
 - 열 이름과 존재 여부는 첫 행 전에 검사. 값 변환 오류는 Map 단계에서 판정
 
 ## 외부 비동기 어댑터
 
 - [DpAsyncAdapter.cs](../../examples/csharp/DpAsyncAdapter.cs) → 애플리케이션 코드. 기본 네임스페이스 Dp.Queries, .NET 7 이상
 - 생성 코드 → DpQueryText의 SQL과 DpSql.BindRow의 현재 행 매퍼 제공. 결과 집합마다 한 번 바인딩
-- 호출자 → 연결·명령·파라미터·트랜잭션 관리. 어댑터 → 드라이버 비동기 호출, 토큰 전달, 리더 정리, 쿼리별 시간 기록
+- 호출자 → 연결, 명령, 파라미터, 트랜잭션 관리. 어댑터 → 드라이버 비동기 호출, 토큰 전달, 리더 정리, 쿼리별 시간 기록
 - 시간 범위 → 열거 시작부터 종료까지, 소비자 처리 시간 포함. 드라이버 예외와 취소는 호출자에게 전달
 
 ```csharp
@@ -355,12 +469,12 @@ await foreach (var row in DpAsyncAdapter.Read<CountMonstersRow>(
 ```
 
 - 공용 검증 → 실제 연결 2개, 대기 요청 16개, 대여 대기 취소, NULL 왕복, 중복 키 실패 후 롤백 및 재조회
-- PostgreSQL·MySQL·SQL Server → 실행 도중 취소. SQLite → 실행 직전 취소만 검증
+- PostgreSQL, MySQL과 SQL Server → 실행 도중 취소. SQLite → 실행 직전 취소만 검증
 
 ## 기존 IDL과 Godot
 
 계약을 직접 관리할 경우 `deukpack gen models.deuk --lang csharp --database sql --out gen`으로
-일반 record와 entity에 매퍼를 생성한다. 기존 `--database sqlite`는 표·인덱스·CRUD용이다.
+일반 record와 entity에 매퍼를 생성한다. 기존 `--database sqlite`는 표, 인덱스, CRUD용이다.
 두 경로를 함께 쓰면 출력 폴더와 네임스페이스를 구분한다.
 
 `DpSql.ReadAll<T>(db, sql, parameters)`, `ReadOne<T>`, `Read<T>`는 연결 또는 이미 연 리더를 받는다.
@@ -371,7 +485,7 @@ await foreach (var row in DpAsyncAdapter.Read<CountMonstersRow>(
 enum은 IDL 이름 또는 정수, binary는 byte[]를 받는다. 중첩 객체 자동 조립은 지원하지 않는다.
 
 Godot SQLite처럼 사전 행을 반환하는 환경은 `DpSql.Map<T>(row)` 또는 `IDpSqlSource`를 사용한다.
-`Query(string sql, IReadOnlyList<object?> bindings)`에서 기존 query_with_bindings를 실행하고 각 행의 키·값 쌍을 반환한다.
+`Query(string sql, IReadOnlyList<object?> bindings)`에서 기존 query_with_bindings를 실행하고 각 행의 키, 값 쌍을 반환한다.
 이 경로는 기존 사전 생성 비용과 행별 이름 조회가 남는다. 중복 열이 사전에서 이미 덮인 경우 복구할 수 없다.
 숫자의 빈 문자열은 NULL과 다르다. 기존 데이터가 이 규칙을 쓰면 해당 숫자 열에만
 `NULLIF(hp, '') AS hp`와 `-- dp: hp int64`를 적용한다.
@@ -379,6 +493,6 @@ Godot SQLite처럼 사전 행을 반환하는 환경은 `DpSql.Map<T>(row)` 또�
 
 ## 검증
 
-`node scripts/verify-sql.cjs`가 새 SQLite DB에서 프로퍼티 등록, JOIN, NULL, 필터·정렬·페이징,
+`node scripts/verify-sql.cjs`가 새 SQLite DB에서 프로퍼티 등록, JOIN, NULL, 필터, 정렬, 페이징,
 집계, 트랜잭션, 사전 입력, 오류 진단, 열 추가 후 재빌드를 검사한다.
 서버 타깃은 연결 환경에서 `deukpack sql`을 별도로 실행하고 생성 IDL과 실제 호출 결과를 대조한다.

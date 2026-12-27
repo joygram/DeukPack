@@ -13,6 +13,8 @@ export type SqliteStorage = 'INTEGER' | 'REAL' | 'TEXT' | 'BLOB';
 export interface SqliteColumn {
   readonly field: CanonicalField;
   readonly name: string;
+  readonly packed?: PackedColumn;
+  readonly split?: SplitColumn;
   readonly storage: SqliteStorage;
   readonly nullable: boolean;
 }
@@ -130,13 +132,72 @@ function tableName(record: CanonicalRecord): string {
   return named[0]?.argument ?? record.name;
 }
 
-const FIELD_TAGS = ['key', 'index', 'unique', 'fk', 'column'];
+const FIELD_TAGS = ['key', 'index', 'unique', 'fk', 'column', 'columns', 'split', 'storage'];
 
 export function columnName(field: CanonicalField, where: string): string {
   const named = tagsOf(field.attributes.neutral, FIELD_TAGS, where).filter((tag) => tag.name === 'column');
   if (named.length > 1) throw new SqlitePlanError(`${where}: more than one [column:...]`);
   if (named.length === 1 && named[0]!.argument === '') throw new SqlitePlanError(`${where}: [column] needs a name`);
   return named[0]?.argument ?? field.schemaName;
+}
+
+export interface PackedColumn {
+  readonly format: 'dpjson' | 'dppack';
+  readonly record: CanonicalRecord;
+}
+
+export function packedColumn(field: CanonicalField, records: readonly CanonicalRecord[], owner: string): PackedColumn | undefined {
+  const where = owner + '.' + field.schemaName;
+  const tags = tagsOf(field.attributes.neutral, FIELD_TAGS, where);
+  const storage = tags.filter(t => t.name === 'storage');
+  if (!storage.length) return;
+  const format = storage[0]!.argument;
+  const type = field.type;
+  if (storage.length !== 1 || (format !== 'dpjson' && format !== 'dppack') || type.kind !== 'record')
+    throw new SqlitePlanError(where + ': [storage:dpjson] or [storage:dppack] requires one record');
+  if (tags.some(t => !['storage','column'].includes(t.name)) || field.default.kind === 'value')
+    throw new SqlitePlanError(where + ': packed records only support [column] and no default');
+  const record = records.find(r => dotted(r.qualifiedName) === dotted(type.typeName));
+  if (!record || record.declarationKind !== 'record') throw new SqlitePlanError(where + ': expected a record payload');
+  return {format, record};
+}
+
+export interface SplitColumn {
+  readonly names: string[];
+  readonly delimiters: string[];
+  readonly inner?: CanonicalRecord;
+  readonly slot: number;
+}
+
+export function splitColumn(field: CanonicalField, records: readonly CanonicalRecord[], owner: string) {
+  const where = owner + '.' + field.schemaName;
+  const tags = tagsOf(field.attributes.neutral, FIELD_TAGS, where);
+  const splits = tags.filter(t => t.name === 'split');
+  const groups = tags.filter(t => t.name === 'columns');
+  const list = field.type.kind === 'list';
+  const element = field.type.kind === 'list' ? field.type.element : field.type;
+  if (!list && element.kind !== 'record') {
+    if (splits.length || groups.length) throw new SqlitePlanError(where + ': split requires a list or record');
+    return undefined;
+  }
+  if (splits.length !== 1 || !splits[0]!.argument)
+    throw new SqlitePlanError(where + ': a ' + field.type.kind + ' is not a column without [split]');
+  if (groups.length > 1 || (groups.length && (!list || tags.some(t => t.name === 'column'))))
+    throw new SqlitePlanError(where + ': [columns] requires one list without [column]');
+  if (tags.some(t => ['key','fk','index','unique'].includes(t.name)) || field.default.kind === 'value')
+    throw new SqlitePlanError(where + ': split fields cannot have keys, indexes or defaults');
+  const names = groups.length ? groups[0]!.argument.split(',').map(n => n.trim()) : [columnName(field, where)];
+  if (names.some(n => !n || /[\0\r\n]/.test(n)) || new Set(names.map(n => n.toLowerCase())).size !== names.length)
+    throw new SqlitePlanError(where + ': invalid or duplicate column');
+  const delimiters = Array.from(splits[0]!.argument);
+  if (delimiters.length !== (list && element.kind === 'record' ? 2 : 1) ||
+      new Set(delimiters).size !== delimiters.length || delimiters.some(d => /[\s\0]/.test(d)))
+    throw new SqlitePlanError(where + ': use one distinct non-space delimiter per level');
+  const inner = element.kind === 'record' ? records.find(r => dotted(r.qualifiedName) === dotted(element.typeName)) : undefined;
+  const types = inner ? inner.fields.map(f => f.type) : [element];
+  if (!types.length || types.some(t => t.kind !== 'scalar' || t.scalar === 'binary'))
+    throw new SqlitePlanError(where + ': split supports scalar values and flat scalar records only');
+  return { names, delimiters, ...(inner ? {inner} : {}) };
 }
 
 function keyNames(record: CanonicalRecord): readonly string[] {
@@ -153,18 +214,24 @@ function keyNames(record: CanonicalRecord): readonly string[] {
 }
 
 function planTable(
+  records: readonly CanonicalRecord[],
   record: CanonicalRecord,
   entities: ReadonlyMap<string, CanonicalRecord>,
   enums: ReadonlyMap<string, CanonicalEnum>,
 ): SqliteTable {
   const where = `entity ${record.name}`;
   const name = tableName(record);
-  const columns = record.fields.map((field): SqliteColumn => ({
-    field,
-    name: columnName(field, `${where} field ${field.schemaName}`),
-    storage: storageOf(field, `${where} field ${field.schemaName}`),
-    nullable: field.cardinality === 'optional',
-  }));
+  const columns = record.fields.flatMap((field): SqliteColumn[] => {
+    const packed = packedColumn(field, records, where);
+    if (packed) return [{field, packed, name: columnName(field, where),
+      storage: packed.format === 'dpjson' ? 'TEXT' : 'BLOB', nullable: field.cardinality === 'optional'}];
+    const split = splitColumn(field, records, where);
+    if (split) return split.names.map((name, slot) => ({
+      field, name, split: {...split, slot}, storage: 'TEXT', nullable: split.names.length > 1 || field.cardinality === 'optional',
+    }));
+    return [{field, name: columnName(field, where), storage: storageOf(field, where),
+      nullable: field.cardinality === 'optional'}];
+  });
   const folded = new Set<string>();
   for (const column of columns) {
     // SQLite column names ignore case
@@ -173,6 +240,7 @@ function planTable(
   }
   const key = keyNames(record).map((one) => columns.find((column) => column.field.schemaName === one)!);
   for (const column of key) {
+    if (column.split || column.packed) throw new SqlitePlanError(where + ': a structured field cannot be a key');
     if (column.nullable) throw new SqlitePlanError(`${where} field ${column.name}: a key is not optional`);
     if (column.storage === 'REAL' || column.storage === 'BLOB') {
       throw new SqlitePlanError(`${where} field ${column.name}: a key is an integer, an enum or a string`);
@@ -278,7 +346,7 @@ export function planSqlite(schema: CanonicalObjectSchema): readonly SqliteTable[
   if (records.length === 0) throw new SqlitePlanError('the schema declares no entity');
   const entities = new Map(records.map((record) => [record.qualifiedName, record] as const));
   const enums = new Map(schema.enums.map((one) => [one.qualifiedName, one] as const));
-  const tables = records.map((record) => planTable(record, entities, enums));
+  const tables = records.map((record) => planTable(schema.records, record, entities, enums));
   const owner = new Map<string, string>();
   for (const table of tables) {
     const id = table.name.toLowerCase();

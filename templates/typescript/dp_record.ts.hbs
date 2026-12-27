@@ -1,7 +1,7 @@
 {{#each imports}}
 import { {{#each names}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} } from '{{module}}';
 {{/each}}
-import { DpTypeError, dpF, dpT, dpExpect, dpDumpAny, dpDumpEnum, dpCloneAny } from './dp_shared';
+import { DpTypeError, dpF, dpT, dpExpect, dpDumpAny, dpDumpEnum, dpCloneAny, dpTransferKeys } from './dp_shared';
 import type { DpRecordSchemaDescriptor, DpDumpValue } from './dp_shared';
 
 {{#each attributes}}
@@ -15,10 +15,11 @@ export class {{recordName}} {
     return {{recordName}}_SCHEMA ??= {
       recordName: '{{recordName}}',
       qualifiedName: '{{qualifiedName}}',
+      transferRoot: '{{transferRoot}}',
       declarationKind: '{{declarationKind}}',
       fields: [
 {{#each fields}}
-        dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}),
+        dpF({{id}}, '{{schemaName}}', '{{memberName}}', '{{cardinality}}', {{#if hasDefault}}true{{else}}false{{/if}}, {{{descriptorExpr}}}, '{{transferKey}}'),
 {{/each}}
       ],
     };
@@ -83,11 +84,26 @@ export class {{recordName}} {
     return out;
   }
 
-  dpClone(): {{recordName}} {
-    const copy = new {{recordName}}();
+  /** Deep-copy shared schema fields into this object. Keep target-only fields. */
+  dpAssign(source: { dpSchema(): DpRecordSchemaDescriptor; dpGet(id: number): unknown }) {
+    if (source === this) return this;
+    if (source instanceof {{recordName}}) {
 {{#each fields}}
-    copy.{{memberName}} = dpCloneAny(this.{{memberName}}) as {{{declaredType}}};
+      this.{{memberName}} = dpCloneAny(source.{{memberName}}) as {{{declaredType}}};
 {{/each}}
-    return copy;
+      return this;
+    }
+    const schema = source.dpSchema();
+    if (schema.transferRoot !== '{{transferRoot}}') throw new DpTypeError('{{recordName}}', 'unrelated record');
+    const keys = dpTransferKeys(schema);
+{{#each fields}}
+    if (keys.has('{{transferKey}}')) this.{{memberName}} = dpCloneAny(source.dpGet({{id}})) as {{{declaredType}}};
+{{/each}}
+    return this;
+  }
+
+  /** Create an independent deep copy. */
+  dpClone(): {{recordName}} {
+    return new {{recordName}}().dpAssign(this);
   }
 }

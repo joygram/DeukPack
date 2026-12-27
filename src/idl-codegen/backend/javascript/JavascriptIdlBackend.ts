@@ -1,3 +1,4 @@
+import { objectTransfers } from '../../contracts/ObjectTransfer';
 import * as path from 'path';
 import type { GeneratedFile, IdlGenerationRequest } from '../../contracts/GeneratedFile';
 import type { IdlBackend } from '../IdlBackendRegistry';
@@ -37,6 +38,7 @@ export class JavascriptIdlBackend implements IdlBackend {
   ) {}
 
   generate(request: IdlGenerationRequest): readonly GeneratedFile[] {
+    const transfer = objectTransfers(request.schema);
     const recordEntry = requireManifestEntry(this.manifest, 'deukpack-record');
     const enumEntry = requireManifestEntry(this.manifest, 'deukpack-enum');
     const files: GeneratedFile[] = [];
@@ -59,7 +61,7 @@ export class JavascriptIdlBackend implements IdlBackend {
       parts.set(module, [...(parts.get(module) ?? []), content]);
     };
     for (const context of enumContexts) add(context.sourceModule, this.renderer.render(this.manifest, enumEntry, context));
-    for (const context of recordContexts) add(context.sourceModule, this.renderer.render(this.manifest, recordEntry, context));
+    for (const context of recordContexts) add(context.sourceModule, this.renderer.render(this.manifest, recordEntry, transfer.project(context)));
     for (const [module, contents] of parts) {
       files.push({ artifact: 'deukpack-record', path: `${module}.js`, content: joinModuleFiles(module, contents, moduleOf) });
     }

@@ -1,6 +1,120 @@
-# DpSql for C# and Node.js
+# Query data with DpSql in Python, C# and Node.js
 
-## Node.js · SQLite · 3.5.2
+## Apply schemas to a table row and a JSON column (3.5.3)
+
+Look up a reward by ID and load its items together. The `Reward` entity describes a row. The `Payload` record holds a variable number of items in a single column. The optional `packed_copy` field demonstrates binary storage.
+
+Save this schema as `game.deuk`.
+
+```deuk
+namespace game
+record ItemStack {
+  1> int64 cid
+  2> int64 count
+}
+record Payload {
+  1> [columns:"item1, item2, item3"] [split:",*"] list<ItemStack> items
+}
+entity Reward [table:reward] {
+  1> [key] required int64 id
+  2> [storage:dpjson] required Payload payload
+  3> [storage:dppack] optional Payload packed_copy
+}
+```
+
+Save this query as `Rewards.sql`.
+
+```sql
+SELECT id, payload AS detail, packed_copy FROM reward WHERE id=:id
+```
+
+### Bind and read in Python
+
+Run once in an empty directory with Python 3.10+ and Pydantic 2. Skip the DDL step on an existing database.
+
+```sh
+deukpack sql ddl game.deuk --target sqlite --out initial.sql
+deukpack sql python Rewards.sql --schema game.deuk --out generated
+```
+
+```python
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from generated.game import ItemStack, Payload
+from generated.queries import Rewards, bind_json, bind_pack
+
+value = Payload(items=[ItemStack(cid=600, count=1), ItemStack(cid=603, count=2)])
+with closing(sqlite3.connect("game.db")) as db, db:
+    db.executescript(Path("initial.sql").read_text(encoding="utf-8"))
+    db.execute("INSERT INTO reward(id, payload, packed_copy) VALUES(?,?,?)",
+               (1, bind_json(value), bind_pack(value)))
+    row, = Rewards(db, id=1)
+    assert row.detail == value == row.packed_copy
+    print(row.detail.items[1].cid)
+```
+
+- `dpjson` accepts ordinary JSON text with matching field names. It reads numeric or quoted int64 values and writes them as strings. `dppack` binds bytes.
+- `None` means SQL NULL. `Payload(items=[])` represents a present record with no items.
+- `--schema` analyzes the SELECT against an in-memory SQLite schema. Direct columns retain their codec through aliases. Expressions can lose origin metadata.
+- `--sqlite game.db` inspects an existing file read-only. Without the schema, TEXT and BLOB return strings and bytes. A driver may also return a decoded JSON dictionary. The same codec validates its contents.
+- Pass a directory for multiple SQL files. Use one SELECT per PascalCase filename, with either `:name` or anonymous `?` bindings.
+
+### Keep CSV input independent of storage
+
+Pass a parsed `csv.DictReader` row after any application-specific normalization. The adapter skips empty cells and follows declaration order.
+
+```python
+from generated.dp_cells import read_cells
+value = read_cells(Payload, {"item1": "600*1,603*2", "item2": "", "item3": "701*3"})
+assert [item.cid for item in value.items] == [600, 603, 701]
+```
+
+- For joins, insert one child row per entry in `value.items`. To load all items together, pass `bind_json(value)`.
+- For legacy TEXT columns, declare `columns` and `split` directly on the projected row. C# `--database sql` and DDL share these declarations. This mapping is read-only.
+- Specify the list separator first and the record separator second. For example, `[split:",*"]` separates items with commas and members with asterisks. Use a packed record when nesting or escaping is necessary.
+
+### C# record parameters
+
+- C# generation rejects fields and SQL column names that normalize to `GetType`. Rename existing `get_type` columns before generating bindings.
+- C# `--database sql` treats records that no field references as result rows. List elements and nested payloads remain plain DTOs. Use a separate generation input to query an inner type independently.
+
+Run `deukpack gen game.deuk --lang csharp --database sql --out cs`. Keep codecs enabled. For the native SQLite table API use `--database sqlite`.
+
+```csharp
+var reward = new Reward { Payload = value };
+cmd.CommandText = "UPDATE reward SET payload=@json WHERE id=1";
+cmd.Parameters.AddWithValue("@json", reward.PayloadColumn.ToParameter());
+cmd.ExecuteNonQuery();
+```
+
+### Python drivers and migration checks
+
+| Database | Python connections | Verified migrations |
+|---|---|---|
+| SQLite | sqlite3, aiosqlite, SQLAlchemy sync and async | Flyway, Liquibase, dbmate, Wrangler local D1 |
+| PostgreSQL | psycopg, SQLAlchemy | Flyway |
+| MySQL | PyMySQL, SQLAlchemy | Flyway |
+| SQL Server | pyodbc, SQLAlchemy | Flyway |
+
+- Callers own connections and transaction boundaries. Pass a SQLAlchemy Connection. Use `await Rewards_async(conn, id=1)` on async SQLite.
+- Server queries must also prepare in SQLite. Regenerate after schema changes and verify aliases, identifiers and returned types on the target database.
+- Run `node scripts/verify-sql.cjs --python` and `node scripts/verify-ddl.cjs --tools --python`. The latter uses installed tools to migrate dedicated SQLite files.
+- Run `python scripts/verify-python-server.py postgres`, substituting `mysql` or `mssql` for the other servers. Tests use local Podman images, Flyway, SQLAlchemy and the target driver. SQL Server requires prior license acceptance.
+
+## SQLite integer widths in query records (3.5.3)
+
+The scanner reads SQL from C# properties marked with `[DpQuery]`. SQLite identifies the original table and column. The generator matches them to the entity schema before generating the result record and mapper. If `item.cid` is `int32`, `SELECT i.cid AS item_id FROM item i` also yields an `int32` field named `item_id`. No duplicate type hint is needed. The C# mapper checks the range when converting a 64-bit driver value.
+
+```sh
+deukpack sql Queries --sqlite game.db --schema tables.deuk --out generated
+deukpack sql node Items.sql --sqlite game.db --schema tables.deuk --out generated-node
+deukpack sql python Items.sql --sqlite game.db --schema tables.deuk --out generated-python
+```
+
+For MSBuild, set `DpSqliteFile` and `DpSqliteSchema`. With only `--schema`, the tool builds the tables in memory. It prepares queries to inspect columns without fetching rows. With only `--sqlite`, SQLite `INTEGER` defaults to `int64`. For expressions without a source column, provide a result hint such as `-- dp: total int64`. Explicit hints take priority over the schema.
+
+## SQLite on Node.js (3.5.2)
 
 - Tested on Node.js 22.17.0. Use one SELECT per PascalCase file and positional `?` bindings.
 
@@ -47,10 +161,10 @@ deukpack sql migration validate --target postgres --migrator flyway --out migrat
 
 | Adapter | Targets | Output | Runner |
 |---|---|---|---|
-| flyway | sqlite, postgres, mysql, mssql | V0001__Init.sql | FLYWAY_URL · info/migrate/validate |
-| liquibase | sqlite, postgres, mysql, mssql | changelog.xml + changes/0001_Init.sql | LIQUIBASE_COMMAND_URL · status/update/validate |
-| dbmate | sqlite, postgres, mysql | 0001_Init.sql · up/down | DATABASE_URL · status/migrate --strict |
-| wrangler | sqlite (D1) | 0001_Init.sql | --database DB · list/apply --local |
+| flyway | sqlite, postgres, mysql, mssql | V0001__Init.sql | FLYWAY_URL, info/migrate/validate |
+| liquibase | sqlite, postgres, mysql, mssql | changelog.xml + changes/0001_Init.sql | LIQUIBASE_COMMAND_URL, status/update/validate |
+| dbmate | sqlite, postgres, mysql | 0001_Init.sql, up/down | DATABASE_URL, status/migrate --strict |
+| wrangler | sqlite (D1) | 0001_Init.sql | --database DB, list/apply --local |
 | native | sqlite | 0001_Init.cs | Migration0001.Apply(db) |
 
 ### Running tools
@@ -152,9 +266,9 @@ else
 
 ### DpSqlCode
 
-- 0 Ok · 1001 Rent · 1002 Connection
-- 2001 Bind · 2002 Execute · 2003 Read · 2004 Map
-- 2005 Timeout · 2006 Cancelled · 2007 SchemaMismatch · 3001 Release
+- 0 Ok, 1001 Rent, 1002 Connection
+- 2001 Bind, 2002 Execute, 2003 Read, 2004 Map
+- 2005 Timeout, 2006 Cancelled, 2007 SchemaMismatch, 3001 Release
 
 - Code classifies the failure. Stage locates it. A closed connection during execution gives Connection / Execute.
 - Timeout and Cancelled identify TimeoutException and OperationCanceledException. Inspect ProviderCode (DbException.ErrorCode) and Cause for driver-specific errors.
@@ -223,7 +337,7 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 - A failed ping discards the lease before application SQL. The first call returns Connection (1002). The next rents again. Applications decide whether to retry.
 - Dispose stream enumerators with foreach or using. Keep a single explicit connection throughout a transaction.
 
-### Local latency sample · 3.4.0
+### Local latency sample (3.4.0)
 
 - Windows, Podman loopback, Godot.NET.Sdk 4.8.0 Debug. Result check, 20 warmups and 200 sequential calls.
 - SQLite counts three rows on an open connection. Server samples include rent, SELECT 1, a session ID query and release.
@@ -238,12 +352,12 @@ sealed class AppPool(Func<IDbConnection> rent, Action<IDbConnection> release,
 
 ## Language feasibility beyond C#
 
-- C# properties and Node.js SQL files share SQLite column analysis, type inference and alias validation.
+- C# properties and SQL files for Node.js and Python share SQLite column analysis, type inference and alias validation.
 
 | Runtime | Verified | Further work |
 |---|---|---|
 | Node.js | 3.5.2 SQLite JOIN, bigint, NULL and TypeScript alias checks | Promise and AsyncIterable, release on cancellation |
-| Python | Pydantic v2 object construction | Sync and async cursors, parameter styles, context manager cleanup |
+| Python | Four sync databases, async SQLite, record parameters | Async server drivers and recovery |
 | Go | Generated struct compilation | database/sql, Scan and NULL handling, context cancellation and Rows.Err |
 
 - Proposed gates → bindings, JOIN, NULL, early termination, stale sessions and recovery on four databases, then comparable p50 and p95 samples.

@@ -51,9 +51,9 @@ read:  loop: TType=readByte(); if STOP break; id=readI16BE();
 
 read는 wire의 TType으로 타입을 역산하지 않고 **field id로 스키마 field를 찾아 그 타입대로** 값을 읽는다. 컬렉션도 wire의 elemTType은 소비만 하고 실제 해석은 스키마 `elementType` 기준.
 
-## 성능 · 호환성
+## 성능과 호환성
 
-- **성능**: read가 `fieldsById[id]` O(1)로 field 확정 후 스키마 타입대로 고정폭 BE를 그대로 읽음 — TType 역산·조건 분기 없음. 고정폭이라 길이 계산 불필요.
+- **성능**: read가 `fieldsById[id]` O(1)로 field 확정 후 스키마 타입대로 고정폭 BE를 그대로 읽음 — TType 역산, 조건 분기 없음. 고정폭이라 길이 계산 불필요.
 - **호환성**: Apache Thrift와 완전 호환(순정 struct wire). 미지 필드는 TType 기반 skip으로 안전 흡수. TType↔DpWireType은 경계 매핑(폴백 없음).
 - 저수준 알고리즘은 이 문서의 프레이밍과 fixed-endian 규칙을 따른다.
 
@@ -61,9 +61,9 @@ read는 wire의 TType으로 타입을 역산하지 않고 **field id로 스키�
 
 write byte-identity: DeukPack `dp/xtbinary.bin` ≡ 순정 Thrift `xt/xtbinary.bin`. 첫 바이트 `0b 00 01`(magic 없는 순정 field). cross-read: thrift-write 파일을 DeukPack reader로 왕복.
 
-## 리스크 · 특장점 · 설계 목표
+## 설계 목표와 장단점
 
 - **리스크**: 고정폭 i32 count/len 오독 시 buffer overrun(경계검사 필수). nested struct 깊이 = 스택 위험이므로 depth를 방어한다.
-- **특장점**: 단순·빠름(고정폭, 분기 적음), Thrift 생태계 완전 호환.
+- **특장점**: 단순, 빠름(고정폭, 분기 적음), Thrift 생태계 완전 호환.
 - **설계 목표**: cross-read body(list/map) 인코딩을 Thrift 정본(list `[elemTType][count:i32 BE]`, map 헤더)에 맞춰 thrift-write 파일을 DeukPack reader로 왕복 읽는다.
-- **재귀/스택**: list/map 원소·nested struct 재귀. read 루프는 count≤1M·len≤10MB·depth≤64 검사 후 진행.
+- **재귀/스택**: list/map 원소, nested struct 재귀. read 루프는 count≤1M, len≤10MB, depth≤64 검사 후 진행.

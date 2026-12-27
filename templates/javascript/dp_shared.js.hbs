@@ -9,8 +9,8 @@ export class DpTypeError extends Error {
 }
 
 // A descriptor field in one line.
-export function dpF(id, schemaName, memberName, cardinality, hasDefault, type) {
-  return Object.freeze({ id, schemaName, memberName, cardinality, hasDefault, type });
+export function dpF(id, schemaName, memberName, cardinality, hasDefault, type, transferKey) {
+  return Object.freeze({ id, schemaName, memberName, cardinality, hasDefault, type, transferKey });
 }
 
 export const dpT = Object.freeze({
@@ -76,7 +76,7 @@ export function dpCloneAny(value) {
   if (value === null || value === undefined) return value;
   if (typeof value === 'object') {
     if (typeof value.dpClone === 'function') return value.dpClone();
-    if (value instanceof Uint8Array) return value.slice();
+    if (value instanceof Uint8Array) return new Uint8Array(value);
     if (Array.isArray(value)) return value.map(dpCloneAny);
     if (value instanceof Set) return new Set([...value].map(dpCloneAny));
     if (value instanceof Map) {
@@ -84,4 +84,14 @@ export function dpCloneAny(value) {
     }
   }
   return value;
+}
+
+const transferCache = new WeakMap();
+export function dpTransferKeys(schema) {
+  let keys = transferCache.get(schema);
+  if (!keys) {
+    keys = new Set(schema.fields.map(field => field.transferKey));
+    transferCache.set(schema, keys);
+  }
+  return keys;
 }

@@ -21,6 +21,9 @@ function parameterNameOf(schemaName: string): string {
 function columnContext(field: CsharpFieldContext, column: SqliteColumn, index: number) {
   return {
     memberName: field.memberName,
+    packed: !!column.packed,
+    json: column.packed?.format === 'dpjson',
+    format: column.packed?.format ?? '',
     parameterName: parameterNameOf(field.schemaName),
     declaredType: field.declaredType,
     index,
@@ -37,6 +40,8 @@ function columnContext(field: CsharpFieldContext, column: SqliteColumn, index: n
 }
 
 function tableContext(table: SqliteTable) {
+  if (table.columns.some(c => c.split)) throw new SqlitePlanError(
+    table.name + ': split is a read-only projection. Use --database sql or a packed record for native writes.');
   const record = projectCsharpRecord(table.record);
   const fieldOf = (column: SqliteColumn): CsharpFieldContext => record.fields[table.columns.indexOf(column)]!;
   const parameters = (columns: readonly SqliteColumn[]) =>

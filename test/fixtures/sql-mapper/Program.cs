@@ -55,6 +55,15 @@ var mapped = DpSql.Map<Monster>(new Dictionary<string, object?> { ["CID"] = 1L, 
 Check(mapped.LevelColumn.IsNull());
 Check(mapped.HpColumn.State == DpSqlValueState.Unset);
 Check(mapped.CidColumn.State == DpSqlValueState.Value);
+mapped.Icon = null;
+var assignedMonster = new Monster { Hp = 100 };
+assignedMonster.DpAssign(mapped);
+foreach (var copy in new[] { mapped.DpClone(), assignedMonster })
+{
+    Check(copy.Cid == 1 && copy.CidColumn.State == DpSqlValueState.Value);
+    Check(copy.Level == 7 && copy.LevelColumn.State == DpSqlValueState.DbNull);
+    Check(copy.HpColumn.State == DpSqlValueState.Unset && copy.IconColumn.State == DpSqlValueState.Null);
+}
 Reject(() => mapped.CidColumn.SetNull());
 Check(mapped.Cid == 1 && mapped.Level == 7 && mapped.Grade == Grade.Silver);
 Check(DpSql.Map<Monster>(new Dictionary<object, object?> { ["cid"] = 2 }).Cid == 2);
@@ -81,6 +90,29 @@ var invalidRow = DpSql.TryReadAll<Monster>(db, "SELECT NULL AS cid");
 Check(invalidRow.Code == DpSqlCode.Map && invalidRow.Error?.Cause is DataException);
 var collision = DpSql.Map<Collision>(new Dictionary<string, object?> { ["name"] = DBNull.Value, ["name_column"] = "value" });
 Check(collision.NameColumn_.IsNull() && collision.NameColumn == "value");
+using (var split = db.CreateCommand())
+{
+    split.CommandText = File.ReadAllText("ddl.sql");
+    split.ExecuteNonQuery();
+    split.CommandText = "INSERT INTO reward VALUES (1,'55*2','1, 2,3','600*1,603*2',NULL,'701*3')";
+    split.ExecuteNonQuery();
+    split.CommandText = "SELECT reward_item_3, cost, id, reward_item_2, weights, reward_item_1 FROM reward";
+    using var reader = split.ExecuteReader();
+    var reward = DpSql.ReadOne<Reward>(reader)!;
+    Check(reward.Cost?.Cid == 55 && reward.Cost.Count == 2);
+    Check(reward.Weights.SequenceEqual(new[] {1,2,3}));
+    Check(reward.RewardItems.Select(i => (i.Cid,i.Count)).SequenceEqual(new[] {(600L,1L),(603L,2L),(701L,3L)}));
+}
+var groupedReward = DpSql.Map<Reward>(new Dictionary<string,object?> {
+    ["id"]=1, ["reward_item_3"]="9*1", ["reward_item_2"]=" ", ["reward_item_1"]="7*2"
+});
+Check(groupedReward.RewardItems.Select(i => i.Cid).SequenceEqual(new long[]{7,9}));
+var copiedReward = new Reward();
+copiedReward.DpAssign(groupedReward);
+copiedReward.RewardItems[0].Count = 99;
+Check(groupedReward.RewardItems[0].Count == 2 && copiedReward.RewardItemsColumn.State == DpSqlValueState.Value);
+foreach (var invalid in new[] {"bad*2", "2*3*4", "2", "9999999999999999999999*2"})
+    Reject(() => DpSql.Map<Reward>(new Dictionary<string,object?> {["id"]=1, ["reward_item_1"]=invalid}));
 Console.WriteLine("SQL mapper OK");
 
 sealed class EngineSource : IDpSqlSource

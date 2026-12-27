@@ -44,6 +44,7 @@ export interface DeukPackRecord {
   annotations?: { [key: string]: string };
   keyFieldNames?: string[];
   extends?: string;
+  resolvedParent?: string;
   declarationKind?: DeukPackRecordDeclarationKind;
 }
 

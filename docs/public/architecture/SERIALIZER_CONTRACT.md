@@ -6,7 +6,7 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 | 겹 | 산출 | 스키마 의존 |
 |---|---|---|
-| 객체 | record · enum 파일 | 있음 |
+| 객체 | record, enum 파일 | 있음 |
 | 코덱 | record별 write, read (필드당 헬퍼 호출 한 줄) | 있음 |
 | 헬퍼 | 타입별 필드 처리 (presence, required, zero, expect, 컬렉션) | 없음 |
 | 포맷 | 포맷별 writer, reader, 입출력 | 없음 |
@@ -18,10 +18,10 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 - 단일 패키지 `deukpack`에 전체 모델 `dp_model.go` + 표준 라이브러리 기반 `dp_codec.go` 생성
 - `Pack(record)` → `([]byte, error)`, `Unpack(data, &record)` → `error`. 완전한 dppack 레코드 하나 처리
-- 포맷 지정 = `PackFormat(record, format)` · `UnpackFormat(data, &record, format)`. xpb · xtbinary · xtcompact · dpjson · dpcsv · dppack 지원
-- dppack 기본 경로 = 생성된 타입별 인코더 · 스키마 순서 디코더. 중첩 크기 추정으로 버퍼 예약, 고정폭 리스트 일괄 읽기
+- 포맷 지정 = `PackFormat(record, format)`, `UnpackFormat(data, &record, format)`. xpb, xtbinary, xtcompact, dpjson, dpcsv, dppack 지원
+- dppack 기본 경로 = 생성된 타입별 인코더, 스키마 순서 디코더. 중첩 크기 추정으로 버퍼 예약, 고정폭 리스트 일괄 읽기
 - 호환 포맷 생성기는 기본 코덱과 같은 IDL과 Go 타입 매핑을 입력으로 사용한다. 호환 어댑터의 필드 표에는 ID, 타입, 필수 여부, 이름, 기본값 및 반복 필드 인코딩 옵션이 들어간다. 이전 생성 모델은 구조체 태그로 같은 정보를 복원한다.
-- Go 바이너리 호환 코덱은 레코드마다 하나의 필드 쓰기 순서와 읽기용 필드 ID 분기를 생성한다. xpb·xtbinary·xtcompact에서 같은 코드를 사용하고 포맷 어댑터가 필드 헤더, 정수 표현, 컬렉션 경계를 담당한다. 읽기는 임시 레코드에 완료한 뒤 대상에 반영한다.
+- Go 바이너리 호환 코덱은 레코드마다 하나의 필드 쓰기 순서와 읽기용 필드 ID 분기를 생성한다. xpb, xtbinary와 xtcompact에서 같은 코드를 사용하고 포맷 어댑터가 필드 헤더, 정수 표현, 컬렉션 경계를 담당한다. 읽기는 임시 레코드에 완료한 뒤 대상에 반영한다.
 - 형식별 성능 및 재현 절차 = [Point 스트레스 결과](../POINT_STRESS.md)
 
 ## namespace 단위 생성 (Go 이외)
@@ -92,18 +92,18 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 ## 코덱 ↔ 포맷 접점
 
-- 접점 = writer · reader 연산 집합 하나
-- 코덱 한 벌이 `dppack` · `xpb` · `xtbinary` · `xtcompact` · `dpjson` · `dpcsv`를 모두 구동
+- 접점 = writer, reader 연산 집합 하나
+- 코덱 한 벌이 `dppack`, `xpb`, `xtbinary`, `xtcompact`, `dpjson`, `dpcsv`를 모두 구동
 
 일반 생성 모델의 `xpb`, `xtbinary`, `xtcompact` 호출 경로는 다음과 같다.
 
 | 대상 | 레코드 필드 처리 | 포맷 선택 |
 |---|---|---|
-| TypeScript · JavaScript | 생성된 레코드 코덱의 `write` / `read` | `createWriter` / `createReader` |
+| TypeScript, JavaScript | 생성된 레코드 코덱의 `write` / `read` | `createWriter` / `createReader` |
 | Python (생성 Python 코덱) | 생성된 레코드 코덱의 `write` / `read` | `create_writer` / `create_reader` |
 | C# | 생성된 타입별 코덱의 `Write` / `Read` | `DpSerializer.CreateWriter` / `CreateReader` |
 | C++ | 생성된 `DpWrite` / `DpRead`가 타입별 필드를 처리 | `DpCreateWriter` / `DpCreateReader` |
-| Rust | 생성된 레코드의 필드별 쓰기·읽기 연산 | `dp_create_writer` / `dp_create_reader` |
+| Rust | 생성된 레코드의 필드별 쓰기, 읽기 연산 | `dp_create_writer` / `dp_create_reader` |
 | Go | 생성된 멤버 접근, 필드 ID 분기 및 타입이 정해진 슬라이스를 세 호환 포맷에서 공유 | `PackFormat` / `UnpackFormat` |
 
 포맷 간에 모델과 필드 정의를 공유해도 호출당 할당, 숫자 변환, 버퍼 관리, 동적 호출 비용은 언어와 포맷에 따라 달라진다. 기본 포맷 전용 최적화 경로의 처리량은 동일 포맷 외부 구현 비교와 별도로 측정한다. [호환 코덱 성능표](../BENCHMARK_COMPAT.md)
@@ -140,14 +140,14 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - `fieldBegin()` → field id, 끝 = 0
 - `expect(type)` → 필드 wire 타입 불일치 시 오류
 - `skip()` → 미지 필드 소비
-- 스칼라 · 컬렉션 = writer와 대칭. `listBegin(elemType)` → count
+- 스칼라, 컬렉션 = writer와 대칭. `listBegin(elemType)` → count
 
 ### 규칙
 
 - `type` = `DpWireType` 값
 - `fields` = record의 `(id, name)` 상수표. 텍스트 포맷의 이름 ↔ id 변환 전용
 - enum = `i32`
-- 타입 판정은 코덱이 스키마로 확정. wire 타입은 검증 · skip에만 사용
+- 타입 판정은 코덱이 스키마로 확정. wire 타입은 검증, skip에만 사용
 - 코덱 실행 경로에 reflection, 디스크립터 해석, factory 주입 없음 [DR-25]
 
 ## presence
@@ -168,7 +168,7 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 - 기본값 생략 포맷 = `dppack` (득팩 코덱끼리), `json-sparse` (빠진 필드를 스스로 채우는 모델이 읽을 때)
 - 내보내기 포맷(`json`, `xpb`, `xtbinary`, `xtcompact`, `dpjson`, `dpcsv`) = 생략 없음, 값 전부 기록
 - 양쪽 코덱의 기본값이 다르면 읽는 쪽 기본값이 됨 (스키마 판이 다르면 기본값도 다른 것으로 봄)
-- `xpb` = zero 값이 wire에서 빠지는 포맷이고 선언 기본값이 없음. `required` · `implicit` 미등장 → 오류나 기본값 대신 zero
+- `xpb` = zero 값이 wire에서 빠지는 포맷이고 선언 기본값이 없음. `required`, `implicit` 미등장 → 오류나 기본값 대신 zero
 - 판정 기준 = wire에 그 필드가 있었는가. 객체에 값이 들어 있는지로 판정하지 않음
 
 ## 타입 운반
@@ -182,9 +182,9 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 
 - `DpOutput` = 버퍼 + 선택적 sink. 최상위 record 종료 시 sink로 flush
 - `DpInput` = 버퍼 + 선택적 source. 부족분만 source에서 보충
-- sink · source = 언어 표준 스트림
+- sink, source = 언어 표준 스트림
 - 파일 = 스트림의 파일 바인딩
-- 스트림 위 레코드 연속 = 포맷 자체 경계로 구분 (STOP · 줄 · JSON 값)
+- 스트림 위 레코드 연속 = 포맷 자체 경계로 구분 (STOP, 줄, JSON 값)
 - `xpb`는 자체 경계 없음 → 입력 하나에 record 하나. 스트림 연속 기록 없음
 
 ## 한계
@@ -195,5 +195,5 @@ IDL → serializer의 생성물 구조와 경계. 대상 범위는 `TARGET_SCOPE
 ## 오류
 
 - 포맷 오류 = 전용 오류 타입 하나 (`DpProtocolError`)
-- 잘린 입력 · 타입 불일치 · 한계 초과 · 잘못된 utf-8 = 전부 이 타입
-- 값 보정 · 폴백 없음
+- 잘린 입력, 타입 불일치, 한계 초과, 잘못된 utf-8 = 전부 이 타입
+- 값 보정, 폴백 없음

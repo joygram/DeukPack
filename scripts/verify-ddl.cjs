@@ -121,4 +121,8 @@ migrations_dir="migrations"
     } else sql('migration check b.deuk --target sqlite --database ' + tool + '.db');
     console.log(tool + ' passed');
   }
+  if (process.argv.includes('--python')) {
+    run('python', [path.join(root, 'scripts/verify-python-sql.py'), cwd]);
+    console.log('Python read all four migrated databases');
+  }
 }

@@ -4,22 +4,24 @@
 
 <h1 align="center">DeukPack</h1>
 
-**[3.5.0 · Entity DDL and migrations](docs/public/DPSQL.md)** · Flyway · Liquibase · dbmate · Wrangler D1 · C# SQLite
+**[3.5.0 Entity DDL and migrations](docs/public/DPSQL.md)** Flyway, Liquibase, dbmate, Wrangler D1, C# SQLite
 
-<p align="center"><b>Code generation CLI for AI coding agents · Shared DTOs · Binary serialization · C# SQL mapping</b><br>
+<p align="center"><b>Code generation CLI for AI coding agents, Shared DTOs, Binary serialization, C# SQL mapping</b><br>
 Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
 
-## DpSql · Write the SELECT once. Get a typed C# query.
+## Generate typed C# queries from SELECT statements with DpSql
 
 Skip the hand-written DTO and column mapping for each JOIN. DpSql generates **C# result types and query methods** from SQL and your database schema at build time. Rename a column alias and the compiler flags every reference to the old property.
 
-[Quick start](#quick-start) · [DpSql example](#sql-query-results-in-c) · [Agent guide](docs/public/AGENT_SKILL.md)
+[Quick start](#quick-start)    [DpSql example](#sql-query-results-in-c)    [Agent guide](docs/public/AGENT_SKILL.md)
 
-**Node.js SQLite** · [Generate JS queries and TS declarations](docs/public/DPSQL.md)
+**Python and C#** [Bind a record to one JSON column and read it back as a typed object](docs/public/DPSQL.md)
+
+**Node.js SQLite** [Generate JS queries and TS declarations](docs/public/DPSQL.md)
 
 ## Why use DeukPack?
 
-### Definition inheritance · pack the object directly, skip field-by-field mapping
+### Save game items directly with definition inheritance
 
 **Pack the bag item as it is and unpack it with the storage codec.** With `BagItem extends StoreItem`, the codec reads the ID, quantity, upgrade level, lock and owner without five manual assignments.
 
@@ -30,7 +32,7 @@ const saved = StoreItemCodec.pack(row, 'dppack');
 
 The first line gives you the storage row. Use the second when you need storage-only bytes. The bag's display label stays out of the saved file.
 
-**[Tutorial → Save in JS and restore in C#](docs/public/INHERITANCE.md)** · Complete schema · Mail branch · Field collisions · Persistence
+**[Tutorial → Save in JS and restore in C#](docs/public/INHERITANCE.md)** Complete schema, Mail branch, Field collisions, Persistence
 
 ### Preserve 64-bit IDs across languages
 
@@ -71,7 +73,7 @@ npm i -D deukpack
 
 > Use the deukpack skill to define Player in player.deuk with a required int64 id. Generate Python and JavaScript code. Pack 9007199254740993 in Python using dppack, read it in Node.js and assert the original value.
 
-[Quick start](#quick-start) · [Agent workflow](docs/public/AGENT_SKILL.md) · [Seven-language support](#support-matrix) · [Serialization benchmarks](#performance)
+[Quick start](#quick-start)    [Agent workflow](docs/public/AGENT_SKILL.md)    [Seven-language support](#support-matrix)    [Serialization benchmarks](#performance)
 
 [![DeukPack skill, schema inputs, wire compatibility and dppack performance](https://deuklab.com/assets/deuki-deukpack.png)](https://deuklab.com/deukpack/)
 
@@ -211,7 +213,7 @@ Other languages:
 
 ## SQL query results in C#
 
-**[Breaking changes in 3.4.0](docs/public/DPSQL.md)** · Regenerate C# output. Pass `DBNull.Value` for SQL NULL. Raw C# `null` parameters now fail binding.
+**[Breaking changes in 3.4.0](docs/public/DPSQL.md)** Regenerate C# output. Pass `DBNull.Value` for SQL NULL. Raw C# `null` parameters now fail binding.
 
 - [Connect the DpSql build plug-in](docs/public/DPSQL.md) to your target schema and supply an ADO.NET driver.
 - One SQL property generates `MonstersRow`, `DpQueries.Monsters` and `DpTryQueries.Monsters`.
@@ -230,7 +232,7 @@ static class World
     public static void Show(IDpSqlPool pool)
     {
         foreach (var row in DpQueries.Monsters(pool))
-            System.Console.WriteLine($"{row.Name} · {row.ZoneName ?? "—"}");
+            System.Console.WriteLine($"{row.Name}, {row.ZoneName ?? "—"}");
     }
 }
 ```
@@ -240,13 +242,13 @@ static class World
 - An expired session may still appear Open. Ping in `Validate` to discard a failed connection before executing application SQL.
 - [Pool examples, four database failure tests and latency](docs/public/DPSQL.md). npm installation registers the deukpack skill.
 
-### DpSql language support · 3.5.2
+### DpSql language support (3.5.3)
 
 | Target | Row models¹ | SQL → query API | External pools and diagnostics | Latency | Recovery |
 |---|:---:|:---:|:---:|---|---|
 | C# | ✅ | ✅ | ✅ | 4 databases measured | ✅ Tested |
 | Node.js (TS and JS) | ✅ | SQLite | — | Unmeasured | Untested |
-| Python | ✅ | — | — | Unmeasured | Untested |
+| Python | ✅ | SQLite, PostgreSQL, MySQL, SQL Server | — | Unmeasured | Untested |
 | Go | ✅ | — | — | Unmeasured | Untested |
 
 ¹ Models generated from the same inferred result IDL. **Node.js supports synchronous SQLite queries.** A dash means unavailable.
@@ -276,11 +278,11 @@ npx deukpack gen                   # regenerate: deukpack.json, or the same gen 
 
 ## Scope
 
-- Input IDL: `.deuk` · `.proto` · `.thrift`
-- Output languages: C# · Python · JavaScript · TypeScript · C++
-- Output languages: Rust · Go (byte slices)
-- Formats: DeukPack native (`dppack`) · protobuf-compatible (`xpb`) · Thrift-compatible (`xtbinary` `xtcompact`) · JSON (`dpjson`) · CSV (`dpcsv`)
-- I/O: bytes · stream · file
+- Input IDL: `.deuk`, `.proto`, `.thrift`
+- Output languages: C#, Python, JavaScript, TypeScript, C++
+- Output languages: Rust, Go (byte slices)
+- Formats: DeukPack native (`dppack`), protobuf-compatible (`xpb`), Thrift-compatible (`xtbinary` `xtcompact`), JSON (`dpjson`), CSV (`dpcsv`)
+- I/O: bytes, stream, file
 - Source of truth: [docs/public/architecture/TARGET_SCOPE.md](docs/public/architecture/TARGET_SCOPE.md)
 
 ## Support matrix
@@ -306,7 +308,7 @@ Only cells whose gate (`npm run verify`) passes are listed. An empty cell means 
 | Run bag → storage row | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Run storage row → bag | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-[Sample schema](docs/public/INHERITANCE.md) · dppack round trip verified · five shared fields preserved, bag label omitted
+[Sample schema](docs/public/INHERITANCE.md) verified with dppack. All five shared fields survived the round trip. The bag label was omitted.
 
 
 Go reads and writes all six formats. Cross-language checks use each format where the schema supports it.
@@ -335,7 +337,7 @@ Windows x64, i7-13700K, one worker. After 100,000 warm-up round trips, each lang
 
 ### Go protocol performance
 
-[Compatibility codec throughput by language (same wire format)](docs/public/BENCHMARK_COMPAT.md) · [Six-language measurements against native dppack and official libraries](docs/public/BENCHMARK_COMPAT_LANGUAGES.md) · [Compatibility throughput with dppack = 100](docs/public/BENCHMARK_DP_SCORES.md) · [Seven-language compatibility benchmarks and allocation measurements](docs/public/BENCHMARK_SCHEMA_FIELDS.md) · [Updated seven-language comparison against the reference codecs and dppack](docs/public/BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
+[Compatibility codec throughput by language (same wire format)](docs/public/BENCHMARK_COMPAT.md)    [Six-language measurements against native dppack and official libraries](docs/public/BENCHMARK_COMPAT_LANGUAGES.md)    [Compatibility throughput with dppack = 100](docs/public/BENCHMARK_DP_SCORES.md)    [Seven-language compatibility benchmarks and allocation measurements](docs/public/BENCHMARK_SCHEMA_FIELDS.md)    [Updated seven-language comparison against the reference codecs and dppack](docs/public/BENCHMARK_COMPAT_LANGUAGE_REVIEW.md)
 
 In the seven-language comparison, xtbinary and xtcompact each matched or exceeded the reference throughput on all 27 measured model/language pairs in both directions. For xpb, 5 of 21 pairs encoded more slowly and 9 decoded more slowly. The Go rows use the preceding run.
 
@@ -577,7 +579,7 @@ npx tsx scripts/compile-gate/serializer-gate.ts <language> [--idl <file>] [--fuz
 
 ## Deferred
 
-- Excel integration · Unity (UPM) · VS Code extension
+- Excel integration, Unity (UPM), VS Code extension
 - Languages: Java, Elixir
 
 ## Search by task and start with an AI coding agent
@@ -599,7 +601,7 @@ Install with `npm i -D deukpack` and mention the [deukpack skill](skills/deukpac
 
 ## License
 
-Apache License 2.0 — [LICENSE](LICENSE) · [NOTICE](NOTICE). Not an Apache Thrift subproject.
+Apache License 2.0 — [LICENSE](LICENSE)    [NOTICE](NOTICE). Not an Apache Thrift subproject.
 
 ---
 

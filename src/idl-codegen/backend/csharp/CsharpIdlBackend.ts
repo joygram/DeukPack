@@ -1,3 +1,6 @@
+import { objectTransfers } from '../../contracts/ObjectTransfer';
+import { sqlResultRecords } from '../../database/CsharpSqlBackend';
+import { packedColumn } from '../../database/SqlitePlan';
 import * as path from 'path';
 import type { GeneratedFile, IdlGenerationRequest } from '../../contracts/GeneratedFile';
 import type { IdlBackend } from '../IdlBackendRegistry';
@@ -53,6 +56,7 @@ export class CsharpIdlBackend implements IdlBackend {
   ) {}
 
   generate(request: IdlGenerationRequest): readonly GeneratedFile[] {
+    const transfer = objectTransfers(request.schema);
     const recordEntry = requireManifestEntry(this.manifest, 'deukpack-record');
     const enumEntry = requireManifestEntry(this.manifest, 'deukpack-enum');
     const sharedEntry = requireManifestEntry(this.manifest, 'deukpack-shared');
@@ -83,11 +87,19 @@ export class CsharpIdlBackend implements IdlBackend {
       const context = projectCsharpEnum(source);
       add(source.sourceModule, this.renderer.render(this.manifest, enumEntry, { ...context, sharedNamespace }));
     }
+    const results = this.sqlColumns ? sqlResultRecords(request.schema) : undefined;
     for (const record of request.schema.records) {
-      const context = this.sqlColumns ? projectCsharpSqlRecord(record) : projectCsharpRecord(record);
-      add(record.sourceModule, this.renderer.render(this.manifest, recordEntry, {
-        ...context, sharedNamespace, sqlColumns: this.sqlColumns,
-      }));
+      const sqlColumns = results?.has(record) ?? false;
+      const context = sqlColumns ? projectCsharpSqlRecord(record) : projectCsharpRecord(record);
+      add(record.sourceModule, this.renderer.render(this.manifest, recordEntry, transfer.project({
+        ...context, sharedNamespace, sqlColumns,
+        fields: sqlColumns ? context.fields.map((field, index) => {
+          const raw = record.fields[index]!;
+          const cell = raw.attributes.neutral.some(t => /^storage:/i.test(t))
+            ? packedColumn(raw, request.schema.records, record.qualifiedName) : undefined;
+          return { ...field, packed: !!cell, json: cell?.format === 'dpjson', format: cell?.format ?? '' };
+        }) : context.fields,
+      })));
     }
     for (const [module, parts] of modules) {
       files.push({ artifact: 'deukpack-record', path: `${module}.cs`, content: joinCsharpFiles(parts) });

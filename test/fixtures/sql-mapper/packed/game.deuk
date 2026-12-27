@@ -1,0 +1,13 @@
+namespace game
+record ItemStack {
+  1> int64 cid
+  2> int64 count
+}
+record Payload {
+  1> [columns:"item1, item2, item3"] [split:",*"] list<ItemStack> items
+}
+entity Reward [table:reward] {
+  1> [key] required int64 id
+  2> [storage:dpjson] required Payload payload
+  3> [storage:dppack] optional Payload packed_copy
+}

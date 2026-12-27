@@ -1,3 +1,4 @@
+import { objectTransfers } from '../../contracts/ObjectTransfer';
 import { headerArguments, protobufScalarTag } from '../CompatibilityHeader';
 import type {
   CanonicalEnum,
@@ -604,6 +605,7 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     codecLines.push('');
   }
 
+  const transfer = objectTransfers(schema);
   const codecRecords: RustCodecRecord[] = [];
   schema.records.forEach((source, index) => {
     const plan = plans[index]!;
@@ -650,6 +652,38 @@ export function projectRustCodec(schema: CanonicalObjectSchema): RustCodecContex
     item.push('}');
     moduleAt(model, segments).items.push({ module: source.sourceModule, text: item.join('\n') });
     codecLines = codecFor(source.sourceModule);
+
+    // Only generate conversions for members of the same inheritance tree.
+    const targetFields = new Map(plan.fields.map(f => [f.id, f]));
+    const copies: string[] = [];
+    for (const other of transfer.sources(source.qualifiedName)) {
+      const from = recordPaths[other.index]!;
+      copies.push('impl crate::dp_model::DpAssign<' + from + '> for ' + name + ' {',
+        '    fn dp_assign(&mut self, _source: &' + from + ') {');
+      if (from === path) {
+        copies.push('        self.clone_from(_source);', '    }', '}');
+        continue;
+      }
+      for (const f of other.fields) {
+        const member = rustMember(f.schemaName);
+        const field = targetFields.get(f.id)!;
+        let expression = '_source.' + member + '.clone()';
+        // A recursive member can be boxed on just one side of an inheritance boundary.
+        if (field.node.kind === 'record') {
+          const inner = recordPath(context, field.node.typeName);
+          const boxed = needsBox(context, inner);
+          if (boxed !== needsBox({ ...context, holder: from }, inner)) {
+            const wrap = boxed ? STD_BOX + '::new' : '';
+            expression = isOptionField(field)
+              ? expression + (boxed ? '.map(' + wrap + ')' : '.map(|v| *v)')
+              : boxed ? wrap + '(' + expression + ')' : '*' + expression;
+          }
+        }
+        copies.push('        self.' + member + ' = ' + expression + ';');
+      }
+      copies.push('    }', '}');
+    }
+    moduleAt(model, segments).items.push({ module: source.sourceModule, text: copies.join('\n') });
 
     // codec: one helper call per field over the runtime tags (ser_runtime "codec helpers")
     const zeroBody: string[] = [];

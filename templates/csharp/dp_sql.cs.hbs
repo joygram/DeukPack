@@ -27,8 +27,14 @@ public struct DpSqlColumn<T>
     private T value;
     public DpSqlValueState State { get; private set; }
 
-    internal DpSqlColumn(T initial, bool required)
+{{#if packed}}
+    private readonly Func<T, object>? encode;
+{{/if}}
+    internal DpSqlColumn(T initial, bool required{{#if packed}}, Func<T, object>? encode = null{{/if}})
     {
+{{#if packed}}
+        this.encode = encode;
+{{/if}}
         this.initial = value = initial;
         this.required = required;
         State = DpSqlValueState.Unset;
@@ -45,6 +51,12 @@ public struct DpSqlColumn<T>
         }
     }
 
+    internal void Restore(T copy, DpSqlValueState? state)
+    {
+        if (state is null) { Value = copy; return; }
+        value = copy;
+        State = state.Value;
+    }
     public bool IsNull() => State == DpSqlValueState.DbNull;
     public void SetNull() => MarkNull(true);
     internal void MarkNull(bool database)
@@ -61,7 +73,7 @@ public struct DpSqlColumn<T>
     public object ToParameter() => State switch
     {
         DpSqlValueState.DbNull => DBNull.Value,
-        DpSqlValueState.Value => value!,
+        DpSqlValueState.Value => {{#if packed}}encode != null ? encode(value) : {{/if}}value!,
         _ => throw new InvalidOperationException("Assign a value or call SetNull before binding")
     };
 }
@@ -166,7 +178,7 @@ public static class DpSql
                 return;
             }
             try { set(row, value); }
-            catch (Exception ex) when (ex is OverflowException || ex is InvalidCastException)
+            catch (Exception ex) when (ex is FormatException || ex is OverflowException || ex is InvalidCastException)
             {
                 throw new DataException($"Invalid value for column '{Name}'", ex);
             }
@@ -189,7 +201,7 @@ public static class DpSql
             {
 {{#each fields}}
                 new({{{name}}}, {{#if required}}true{{else}}false{{/if}}, static (row, v) => {{{assignment}}},
-                    static (row, database) => row.{{columnMember}}.MarkNull(database)),
+                    static (row, database) => {{#if grouped}}{ }{{else}}row.{{columnMember}}.MarkNull(database){{/if}}),
 {{/each}}
             };
 {{/each}}
@@ -445,6 +457,10 @@ public static class DpSql
             if (field != null) plan.Add((i, field));
         }
         Check(seen);
+{{#if grouped}}
+        // Apply grouped cells in declaration order even when SELECT reordered them.
+        plan.Sort((a, b) => Array.IndexOf(Schema<T>.All, a.Field).CompareTo(Array.IndexOf(Schema<T>.All, b.Field)));
+{{/if}}
         return () =>
         {
             var row = Schema<T>.Create();
@@ -482,8 +498,16 @@ public static class DpSql
     {
         var row = Schema<T>.Create();
         var seen = new HashSet<Field<T>>();
+{{#if grouped}}
+        var values = new Dictionary<Field<T>, object?>();
+        foreach (var pair in pairs)
+            if (pair.Key is string name && Match(seen, name) is { } field) values.Add(field, pair.Value);
+        foreach (var field in Schema<T>.All)
+            if (values.TryGetValue(field, out var value)) field.Assign(row, value);
+{{else}}
         foreach (var pair in pairs)
             if (pair.Key is string name) Match(seen, name)?.Assign(row, pair.Value);
+{{/if}}
         Check(seen);
         return row;
     }
