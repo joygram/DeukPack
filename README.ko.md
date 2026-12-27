@@ -21,6 +21,15 @@ JOIN 쿼리마다 DTO와 매핑 코드 직접 짤 필요 없다. DpSql이 SQL과
 
 ## 왜 득팩인가?
 
+### AI 코딩과 스키마 기반 테이블 관리
+
+- **DpTable 복합키와 테이블 관리자 자동 생성**. 검토한 `.deuk` 스키마에서 C# 행 타입, 기본키 조회 `Find`, 보조 인덱스 조회 `By…`와 쓰기 메서드 생성.
+- **DpTable과 DpSql 함께 사용**. 단일 테이블 키 조회는 생성된 리더 호출. JOIN, 집계, 계산 열은 DpSql 쿼리로 선언. 같은 생성 경로에서 행 타입, 매퍼, `IDpSqlSource` 공유.
+- **AI 코딩 에이전트의 작업 기준**. 열 이름, 필드 번호, 키 순서, 선택 여부를 스키마에서 확인. 스키마 수정 후 생성 코드를 컴파일해 오래된 호출부 발견. 실제 DB에서 결과 순서, 빈 값, 중복 및 복합키 바인딩 대조.
+- **CSV/TSV 스키마 생성과 숫자형 추론**. `owner:int64`처럼 헤더에 타입을 명시하고, 미지정 열만 추론. 초안 검토 뒤 `.deuk`를 정본으로 사용.
+
+[DpTable과 DpSql 사용법](docs/public/DPSQL.ko.md#dptable과-dpsql-테이블-관리)
+
 ### 정의 상속으로 게임 아이템을 그대로 저장하기
 
 **가방 아이템을 그대로 `pack`하고 저장 행 코덱으로 `unpack`한다.** `BagItem extends StoreItem`으로 정의하면 ID, 수량, 강화, 잠금, 소유자를 따로 골라 저장 객체에 대입할 필요가 없다.
@@ -54,6 +63,7 @@ JavaScript `Number`의 안전한 정수 범위 초과. 득팩 스키마에 `int6
 |---|---|---|
 | 여러 언어의 DTO 동기화 | TypeScript 타입, JSON Schema, Pydantic → `deukpack schema` | 필드 번호, 타입, 선택 여부 검토 |
 | 서버와 클라이언트 간 바이너리 통신 | 공유 IDL → `deukpack gen` | 송신 측 인코딩 → 수신 측 디코딩 → 원본 대조 |
+| CSV/TSV 스키마와 복합키 테이블 관리자 | 헤더 타입, 검토한 `.deuk` → DpTable | 실제 DB의 키 순서, 중복 처리, 행 순서 대조 |
 | C# JOIN 결과 매핑 | SQL 프로퍼티와 DB 스키마 → [DpSql](docs/public/DPSQL.ko.md) | 빌드 후 실제 DB에서 NULL, 별칭, 바인딩 확인 |
 
 **SQL 별칭 하나 바꾸면 C#에서 어디까지 고쳐야 할까?**

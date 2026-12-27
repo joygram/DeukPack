@@ -98,6 +98,7 @@ export interface CanonicalRecord {
   readonly namespace: readonly string[];
   readonly fields: readonly CanonicalField[];
   readonly keyFieldNames: readonly string[];
+  readonly lookupAnnotations?: Readonly<Record<string, string>>;
   readonly attributes: CanonicalAttributes;
   // Its namespace as a module name (MyGame.Dto → my_game_dto): the unit generated code is grouped by.
   readonly sourceModule: string;

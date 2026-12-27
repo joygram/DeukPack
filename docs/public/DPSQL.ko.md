@@ -1,5 +1,16 @@
 # DpSql로 Python, C#, Node.js에서 조회하기
 
+## DpTable과 DpSql 테이블 관리
+
+- `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`
+- 헤더 타입 예시 `owner:int64`, `slot:int16`, `label:string`. 생략한 열만 정수 폭, 실수, 문자열 추론. 값의 앞자리 0이 중요한 식별자는 `string`으로 명시.
+- 복합 기본키 `key = "slot, owner"`, 복합 보조 인덱스 `index_owner_slot = "owner, slot"`. 필드 번호와 별개로 키와 바인딩 순서를 선언. `unique_<이름>`은 단건 조회 생성.
+- `deukpack table gen entry.deuk --out generated` → SQLite용 C# 테이블 관리자. `--read-only`로 `IDpSqlSource`를 받는 조회 리더 생성.
+- 기존 DpSql 빌드에 함께 생성할 때 `deukpack gen app.deuk --lang csharp --database sql --table-readers entries,items --out generated`. 물리 테이블 이름을 지정. 한 번의 생성에서 공유 행 타입과 매퍼, `dp_table_readers.cs` 출력.
+- 단일 표 복합키 조회에는 DpTable 사용. JOIN, 집계, 그룹 행의 문맥과 저장 상태를 계산하는 조회에는 DpSql 사용.
+- Node SDK의 `DpTable.importTable`은 승인된 IDL로 스칼라 헤더, 값 타입, 중복 기본키 검사. 정수 바인딩은 `bigint`, DB 트랜잭션은 호출자가 소유.
+
+
 ## 테이블 한 행과 JSON 칼럼에 각각 스키마 적용하기 (3.5.3)
 
 보상 ID로 검색하고 아이템 목록은 통째로 읽는 예제다. `Reward`는 테이블 한 행, `Payload`는 가변 길이 목록을 담는 레코드다. `payload` 하나에 저장하므로 아이템 수에 따라 열을 추가할 필요가 없다. `packed_copy`는 바이너리 방식도 비교하기 위한 선택 필드다.

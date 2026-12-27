@@ -21,6 +21,15 @@ Skip the hand-written DTO and column mapping for each JOIN. DpSql generates **C#
 
 ## Why use DeukPack?
 
+### AI coding and schema-driven table management
+
+- **DpTable composite keys and typed table managers**. Generate C# rows, primary-key `Find`, indexed `By…` methods, and writes from a reviewed `.deuk` entity.
+- **DpTable and DpSql together**. Generated readers handle single-table key lookups. DpSql handles joins, aggregates, and computed columns. Both share generated rows, mapping, and `IDpSqlSource`.
+- **AI coding workflow**. Review field IDs, types, optionality, and key order in the schema. Regenerate to expose stale call sites during compilation. Compare bindings, row order, missing values, and duplicate behavior against an actual database.
+- **CSV/TSV schema generation and numeric type inference**. Declare header types such as `owner:int64` and infer the remaining columns. Review the draft and keep the `.deuk` file as the source of truth.
+
+[DpTable and DpSql guide](docs/public/DPSQL.md#dptable-managers-from-csv-or-tsv)
+
 ### Save game items directly with definition inheritance
 
 **Pack the bag item as it is and unpack it with the storage codec.** With `BagItem extends StoreItem`, the codec reads the ID, quantity, upgrade level, lock and owner without five manual assignments.
@@ -54,6 +63,7 @@ Declare `int64 id` once. DeukPack generates Python and JavaScript models and cod
 |---|---|---|
 | Share DTOs across languages | TypeScript types, JSON Schema or Pydantic → `deukpack schema` | Review field numbers, types and optionality |
 | Exchange binary data between services | Shared IDL → `deukpack gen` | Pack in one language, unpack in another and compare values |
+| Manage tables with composite keys | Typed CSV/TSV headers and reviewed `.deuk` → DpTable | Check key order, duplicate handling and row order in the database |
 | Map JOIN results in C# | SQL property and database schema → [DpSql](docs/public/DPSQL.md) | Build and check NULLs, aliases and bindings against the database |
 
 **Rename a SQL alias and the compiler points to the C# call site.**

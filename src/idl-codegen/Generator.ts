@@ -42,6 +42,7 @@ import { RustIdlBackend, RustSerializerBackend } from './serializer/rust/RustSer
 import { goObjects, goSerializer } from './serializer/go/GoBackend';
 import { pythonCells } from './database/PythonCells';
 import { generateCsharpSql } from './database/CsharpSqlBackend';
+import { generateCsharpTableReaders } from './database/CsharpTableReaders';
 import { DEFAULT_SQLITE_LIBRARY, generateCsharpSqlite } from './database/CsharpSqliteBackend';
 
 export const GENERATOR_LANGUAGES = ['typescript', 'javascript', 'python', 'cpp', 'csharp', 'rust', 'go'] as const;
@@ -92,6 +93,7 @@ export interface GenerateOptions {
   readonly database?: Database;
   // Inferred query projections have a fixed column set even when values are nullable.
   readonly strictSqlProjection?: boolean;
+  readonly tableReaders?: true | readonly string[];
   // The native library the generated driver loads. Absent: DEFAULT_SQLITE_LIBRARY.
   readonly sqliteLibrary?: string;
 }
@@ -345,6 +347,8 @@ export function generate(
   language: GeneratorLanguage,
   options: GenerateOptions,
 ): OutputFile[] {
+  if (options.tableReaders && (language !== 'csharp' || options.database !== 'sql'))
+    throw new GeneratorError('Table readers require C# and --database sql');
   const backends = BACKENDS[language];
   bindTypeNameScope(schema);
   const renderer = new StrictTemplateRenderer();
@@ -372,6 +376,8 @@ export function generate(
     if (options.database === 'sql') {
       if (options.sqliteLibrary !== undefined) throw new GeneratorError('sqliteLibrary requires --database sqlite');
       files.push(...generateCsharpSql(schema, options.templateRoot, renderer, options.strictSqlProjection));
+      if (options.tableReaders) files.push(generateCsharpTableReaders(schema,
+        options.tableReaders === true ? undefined : options.tableReaders));
     } else {
       files.push(...generateCsharpSqlite(schema, options.templateRoot, renderer, options.sqliteLibrary));
     }

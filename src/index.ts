@@ -30,3 +30,5 @@ export {
 
 export const VERSION = DEUKPACK_ENGINE_VERSION;
 export const ENGINE_NAME = 'DeukPack';
+
+export * as DpTable from './plugin/dptable';

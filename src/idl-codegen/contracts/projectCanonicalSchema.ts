@@ -228,6 +228,9 @@ export function projectRecord(
 ): CanonicalRecord {
   const namespace = projectNamespace(record.namespace, record.name, `record ${record.name}`);
 
+  const lookupAnnotations = Object.entries(record.annotations ?? {})
+    .filter(([name]) => /^(?:index|unique)_/.test(name));
+
   return Object.freeze({
     kind: 'record',
     declarationKind: projectDeclarationKind(record),
@@ -238,6 +241,7 @@ export function projectRecord(
       record.fields.map((field) => projectField(field, record.name, records)),
     ),
     keyFieldNames: projectKeyFieldNames(record, records),
+    ...(lookupAnnotations.length ? { lookupAnnotations: Object.freeze(Object.fromEntries(lookupAnnotations)) } : {}),
     attributes: projectAttributes(
       record.languageAttributes,
       record.deukBracketAttributes,

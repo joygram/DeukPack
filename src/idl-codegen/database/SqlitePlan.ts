@@ -210,6 +210,7 @@ function keyNames(record: CanonicalRecord): readonly string[] {
   }
   const names = tagged.length > 0 ? tagged : record.keyFieldNames;
   if (names.length === 0) throw new SqlitePlanError(`${where}: no [key] field`);
+  if (new Set(names).size !== names.length) throw new SqlitePlanError(`${where}: duplicate key field`);
   return names;
 }
 
@@ -302,6 +303,23 @@ function planTable(
   const insertSql = `INSERT INTO ${quote(name)} (${list(columns)}) VALUES (${columns.map((_one, index) => `?${index + 1}`).join(', ')})`;
   const rest = columns.filter((column) => !key.includes(column));
   const seen = new Set<string>();
+  // Entity annotations preserve access order independently of row layout and field IDs.
+  for (const [annotation, raw] of Object.entries(record.lookupAnnotations ?? {})) {
+    const match = /^(index|unique)_([A-Za-z_][A-Za-z0-9_]*)$/.exec(annotation);
+    if (!match) throw new SqlitePlanError(`${where}: invalid lookup annotation ${annotation}`);
+    const groupName = match[2]!;
+    if (groups.has(groupName)) throw new SqlitePlanError(`${where}: duplicate lookup ${groupName}`);
+    const seenColumns = new Set<string>();
+    const ordered = raw.split(',').map(part => {
+      const field = part.trim();
+      const column = columns.find(one => one.field.schemaName === field);
+      if (!column || column.split || column.packed || seenColumns.has(field))
+        throw new SqlitePlanError(`${where}: invalid ${annotation} field ${field}`);
+      seenColumns.add(field);
+      return column;
+    });
+    groups.set(groupName, { name: groupName, unique: match[1] === 'unique', columns: ordered });
+  }
   const lookups = [...groups.values()].map((group): SqliteLookup => {
     const id = group.columns.map((column) => column.name).join(',');
     if (seen.has(id)) throw new SqlitePlanError(`${where}: two indexes over (${id})`);
@@ -341,12 +359,17 @@ function planTable(
   };
 }
 
-export function planSqlite(schema: CanonicalObjectSchema): readonly SqliteTable[] {
+export function planSqlite(schema: CanonicalObjectSchema, tableNames?: readonly string[]): readonly SqliteTable[] {
   const records = schema.records.filter((record) => record.declarationKind === 'entity');
   if (records.length === 0) throw new SqlitePlanError('the schema declares no entity');
   const entities = new Map(records.map((record) => [record.qualifiedName, record] as const));
   const enums = new Map(schema.enums.map((one) => [one.qualifiedName, one] as const));
-  const tables = records.map((record) => planTable(schema.records, record, entities, enums));
+  const selected = tableNames === undefined ? records : records.filter(record => tableNames.includes(tableName(record)));
+  for (const name of tableNames ?? []) {
+    if (!selected.some(record => tableName(record) === name))
+      throw new SqlitePlanError('the schema does not declare table ' + name);
+  }
+  const tables = selected.map((record) => planTable(schema.records, record, entities, enums));
   const owner = new Map<string, string>();
   for (const table of tables) {
     const id = table.name.toLowerCase();

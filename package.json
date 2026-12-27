@@ -1,6 +1,6 @@
 {
   "name": "deukpack",
-  "version": "3.5.3",
+  "version": "3.5.4",
   "description": "Code generation CLI and skill for shared DTOs, binary codecs, typed C#, Python and Node.js SQL queries, entity DDL and database migration scripts with DpSql.",
   "main": "dist/index.js",
   "exports": {
@@ -81,12 +81,12 @@
   "license": "Apache-2.0",
   "dependencies": {
     "cross-spawn": "^7.1.2",
+    "csv-parse": "^6.2.1",
     "handlebars": "^4.7.9"
   },
   "devDependencies": {
     "@types/cross-spawn": "^6.0.6",
     "@types/node": "^20.19.0",
-    "csv-parse": "^6.2.1",
     "node-int64": "^0.4.0",
     "protobufjs": "^8.0.0",
     "rimraf": "^6.0.0",

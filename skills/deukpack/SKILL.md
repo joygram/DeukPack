@@ -141,6 +141,13 @@ deukpack gen shop.deuk --lang typescript,python,rust --out gen
 - Inferred projections check column names before reading. SchemaMismatch (2007) differs from an empty successful result.
 - Use DpQueryText and DpSql.BindRow from an application adapter. See examples/csharp/DpAsyncAdapter.cs. The caller owns the connection, transaction, cancellation and timing policy.
 
+## DpTable: schema-driven table management and composite keys
+
+- Draft a CSV/TSV table with `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`. Use typed headers like `slot:int16`. Review inferred types and keep the IDL as the source of truth.
+- Declare ordered primary and secondary keys with `(key = "slot, owner", index_owner_slot = "owner, slot")`. Run `deukpack table gen entry.deuk --out generated` to generate a typed SQLite manager.
+- With existing DpSql code, use `deukpack gen app.deuk --lang csharp --database sql --table-readers entries --out generated`. Readers and SQL projections share generated types, mapping and `IDpSqlSource`. Keep JOIN, aggregate and state-dependent projections in DpSql.
+- Before replacing a handwritten lookup, compare DB row order, empty results, duplicate keys and composite binding against the existing call.
+
 ## Rows in SQLite (C#)
 
 ```deuk

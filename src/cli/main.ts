@@ -25,6 +25,7 @@ import {
 
 import { schemaFromSources } from '../schema-infer';
 import { migrationCommand } from './migration';
+import { draftTableSchema, generateCsharpManager } from '../plugin/dptable';
 
 const CONFIG_FILE = 'deukpack.json';
 // the skill this package ships; register-skill copies it into each agent's skill folder
@@ -35,7 +36,7 @@ const USAGE = `deukpack ${DEUKPACK_ENGINE_VERSION}
 usage:
   deukpack init --idl <idl-file> --lang <lang>=<out-dir> [--lang ...] [--cpp-allocator <mode>] [--enum-text <rule>] [--no-serializer] [--force]
   deukpack gen [--config <${CONFIG_FILE}>]
-  deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>] [--enum-text <rule>] [--database <${DATABASES.join('|')}>] [--sqlite-library <name>]
+  deukpack gen <idl-file> --lang <${GENERATOR_LANGUAGES.join('|')}> --out <dir> [--no-serializer] [--cpp-allocator <${CPP_ALLOCATOR_MODES.join('|')}>] [--enum-text <rule>] [--database <${DATABASES.join('|')}>] [--sqlite-library <name>] [--table-readers <table,table>]
   deukpack sql ddl <schema.deuk> --target <sqlite|mysql|postgres|mssql> [--from old.deuk] --out <file.sql>
   deukpack sql migration check <schema.deuk> --target sqlite --database <existing.db>
   deukpack sql migration add <name> <schema.deuk> --version <digits> --target <db> --migrator <flyway|liquibase|dbmate|wrangler|native> [--from old.deuk] --out <directory>
@@ -45,6 +46,8 @@ usage:
   deukpack sql <csharp-dir> --target <sqlite|mysql|postgres|mssql> [--sqlite <schema.db>] [--schema <schema.deuk>] --out <generated-dir> [--namespace <ns>]
   deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
   deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
+  deukpack table schema <file.csv|file.tsv> --namespace <ns> --record <name> --table <name> --key <col,col> --out <file.deuk>
+  deukpack table gen <schema.deuk> --out <dir> [--read-only]
   deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
 
   init              writes ${CONFIG_FILE} in the current directory: the IDL and, per language, where its code goes
@@ -105,6 +108,7 @@ interface GenJob {
   readonly pythonNativeObjects?: boolean;
   readonly database?: Database;
   readonly sqliteLibrary?: string;
+  readonly tableReaders?: readonly string[];
 }
 
 function names(file: string, key: string, value: unknown): string[] {
@@ -258,6 +262,7 @@ function genJob(argv: readonly string[]): GenJob {
   let enumText: EnumTextRule | undefined;
   let database: string | undefined;
   let sqliteLibrary: string | undefined;
+  let tableReaders: string[] | undefined;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
     if (arg === '--lang') languages.push(...(argv[++i] ?? fail('--lang needs a value')).split(','));
@@ -267,6 +272,12 @@ function genJob(argv: readonly string[]): GenJob {
     else if (arg === '--cpp-allocator') cppAllocator = argv[++i] ?? fail('--cpp-allocator needs a value');
     else if (arg === '--enum-text') enumText = enumTextRule(argv[++i] ?? fail('--enum-text needs a value'), '--enum-text');
     else if (arg === '--database') database = argv[++i] ?? fail('--database needs a value');
+    else if (arg === '--table-readers') {
+      if (tableReaders) fail('--table-readers must be specified once');
+      tableReaders = (argv[++i] ?? fail('--table-readers needs physical table names')).split(',').map(name => name.trim());
+      if (tableReaders.some(name => !name || name.startsWith('--')) || new Set(tableReaders).size !== tableReaders.length)
+        fail('--table-readers needs distinct physical table names');
+    }
     else if (arg === '--sqlite-library') sqliteLibrary = argv[++i] ?? fail('--sqlite-library needs a value');
     else if (arg.startsWith('--')) fail(`unknown option ${arg}`);
     else if (idl === undefined) idl = arg;
@@ -275,7 +286,7 @@ function genJob(argv: readonly string[]): GenJob {
   if (idl === undefined) {
     if (out !== undefined || languages.length > 0) fail(`--out and --lang go with an idl file; without one, gen reads ${CONFIG_FILE}`);
     if (enumText !== undefined) fail(`--enum-text goes with an idl file; without one, gen reads "enumText" of ${CONFIG_FILE}`);
-    if (database !== undefined || sqliteLibrary !== undefined) {
+    if (database !== undefined || sqliteLibrary !== undefined || tableReaders) {
       fail(`--database goes with an idl file; without one, gen reads "database" of ${CONFIG_FILE}`);
     }
     return readConfig(path.resolve(config ?? CONFIG_FILE));
@@ -289,6 +300,7 @@ function genJob(argv: readonly string[]): GenJob {
     idl,
     targets,
     ...databaseOf(database, sqliteLibrary, targets),
+    ...(tableReaders ? { tableReaders } : {}),
     serializer,
     cppAllocator: allocator(cppAllocator),
     ...(enumText ? { enumText } : {}),
@@ -308,6 +320,7 @@ function gen(job: GenJob): void {
       ...(job.pythonNativeObjects ? { pythonNativeObjects: true } : {}),
       ...(job.database && DATABASE_LANGUAGES.includes(lang) ? { database: job.database } : {}),
       ...(job.sqliteLibrary !== undefined ? { sqliteLibrary: job.sqliteLibrary } : {}),
+      ...(job.tableReaders ? { tableReaders: job.tableReaders } : {}),
     });
     writeOutput(out, lang, files);
     process.stdout.write(`[deukpack] ${lang}: ${files.length} files -> ${out}\n`);
@@ -386,6 +399,41 @@ function schema(argv: string[]): void {
   process.stdout.write(`[deukpack] schema: ${records} records, ${enums} enums -> ${out}${review ? ` (${review} // infer: lines to review)` : ''}\n`);
 }
 
+function table(argv: string[]): void {
+  const [command, source, ...args] = argv;
+  if (!source || source.startsWith('--')) fail('table needs an input file');
+  if (command === 'gen') {
+    const [flag, out, mode, extra] = args;
+    if (flag !== '--out' || !out || out.startsWith('--') || (mode && mode !== '--read-only') || extra)
+      fail('table gen needs --out <dir> [--read-only]');
+    const files = generateCsharpManager(source, mode === '--read-only' ? 'read' : 'sqlite');
+    writeOutput(out, 'csharp', files);
+    process.stdout.write(`[deukpack] table: ${files.length} files -> ${out}\n`);
+    return;
+  }
+  if (command !== 'schema') fail('table needs schema or gen');
+
+  const options = new Map<string, string>();
+  for (let index = 0; index < args.length; index += 2) {
+    const flag = args[index]!;
+    const value = args[index + 1];
+    if (!['--namespace', '--record', '--table', '--key', '--out'].includes(flag) ||
+        !value || value.startsWith('--') || options.has(flag)) fail('invalid table schema option ' + flag);
+    options.set(flag, value);
+  }
+  const required = (flag: string) => options.get(flag) ?? fail('table schema needs ' + flag);
+  const ext = path.extname(source).toLowerCase();
+  if (ext !== '.csv' && ext !== '.tsv') fail('table schema needs a CSV or TSV file');
+  const out = required('--out');
+  const schema = draftTableSchema(fs.readFileSync(source, 'utf8'), {
+    namespace: required('--namespace'), record: required('--record'), table: required('--table'),
+    key: required('--key').split(',').map(part => part.trim()),
+    delimiter: ext === '.tsv' ? '\t' : ',', literal: ext === '.tsv',
+  });
+  fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+  fs.writeFileSync(out, schema, { flag: 'wx' });
+}
+
 function main(argv: string[]): void {
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(USAGE);
@@ -404,6 +452,7 @@ function main(argv: string[]): void {
   if (argv[0] === 'sql') return (require('../plugin/csharp-sql') as typeof import('../plugin/csharp-sql')).sqlQueries(argv.slice(1));
   if (argv[0] === 'gen') return gen(genJob(argv.slice(1)));
   if (argv[0] === 'native') return nativeWheel(argv.slice(1));
+  if (argv[0] === 'table') return table(argv.slice(1));
   if (argv[0] === 'schema') return schema(argv.slice(1));
   if (argv[0] === 'skill') {
     // AI 에이전트용 득팩 스킬 → Claude Code, Codex, Gemini CLI 스킬 폴더 (설치 때 자동, 이 명령은 다시 등록)

@@ -1,5 +1,16 @@
 # Query data with DpSql in Python, C# and Node.js
 
+## DpTable managers from CSV or TSV
+
+- New table draft: `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`
+- Typed header: `owner:int64`, `slot:int16`, `label:string`. Unannotated columns infer signed integer width, real, or text. Mark identifiers with significant leading zeros or decimal precision as `string`.
+- Reviewed entity key: `(key = "slot, owner", index_owner_slot = "owner, slot")`. Key and named lookup order independent of field IDs and declaration order. `unique_<name>` generates a single-row lookup.
+- Native C# manager: `deukpack table gen entry.deuk --out generated`. Typed `Find`, `By…`, `Insert`, `Upsert` and `Delete`.
+- Read manager with application-owned `IDpSqlSource`: add `--read-only`. Typed `Find`, `All` and `By…` with DpSql row mapping, including split-column projections.
+- Existing DpSql build: `deukpack gen app.deuk --lang csharp --database sql --table-readers entries,items --out generated`. Select physical table names and generate readers alongside the same rows, mapper and `IDpSqlSource`. Use DpSql declarations for joins, aggregates, and grouped or state-dependent projections.
+- Node SDK: `DpTable.draftTableSchema`, `DpTable.importTable`, `DpTable.tablePlan`, `DpTable.generateCsharpManager`. Imports bind signed integers as `bigint`, validate headers/types/duplicate keys before writes, and leave transaction ownership with the application.
+- CSV uses quoted cells. TSV CLI uses literal cells. SDK delimiters and quoting are explicit options. Drafts create new IDL files. Keep field IDs in the reviewed IDL after generation.
+
 ## Apply schemas to a table row and a JSON column (3.5.3)
 
 Look up a reward by ID and load its items together. The `Reward` entity describes a row. The `Payload` record holds a variable number of items in a single column. The optional `packed_copy` field demonstrates binary storage.
