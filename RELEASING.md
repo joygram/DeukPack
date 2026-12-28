@@ -23,8 +23,11 @@ npm pack --dry-run    # check the file list
 ```bash
 npm version <patch|minor|major>
 git push origin main
+npm run mirror:oss           # preview the public snapshot
+npm run mirror:oss -- --apply
 ```
 
-- Push the public snapshot tag `vX.Y.Z` to trigger `.github/workflows/publish.yml`. Confirm the registry version after the workflow succeeds.
+- Run the mirror command in the internal checkout. The temporary Git index builds the allowlisted snapshot. The command pushes the public commit and `vX.Y.Z` tag together.
+- Confirm the npm registry version after `.github/workflows/publish.yml` succeeds.
 - No token, no `npm login`: npm trusted publishing (OIDC) for `joygram/DeukPack`, workflow `publish.yml`
 - Rerun by hand: Actions, "Publish to npm", Run workflow
