@@ -1,8 +1,45 @@
 # DpSql로 Python, C#, Node.js에서 조회하기
 
+## 입력에 따라 스키마 경로 선택하기
+
+| 가지고 있는 것 | 시작점 | 검토할 결과 |
+|---|---|---|
+| JSON 샘플, JSONL, JSON Schema | `deukpack schema sample.json --out model.deuk` | 객체 구조와 선택 필드. DB 테이블로 쓰려면 별도로 엔티티와 키 결정 |
+| 새 CSV 또는 TSV | `deukpack table schema` | 물리 열 이름, 타입, 필드 번호, 기본키 순서를 담은 엔티티 초안 |
+| 이미 검토한 엔티티와 새 데이터 | `deukpack table import` | 기존 필드 번호를 유지하며 값과 키 검증 |
+| C#의 `[DpQuery]` SQL 프로퍼티와 DB 스키마 | DpSql 빌드 플러그인 | SELECT 결과 타입과 조회 메서드. 테이블 변경은 별도 DDL 마이그레이션 |
+
+### 기존 CSV에 타입 행 도입하기
+
+타입 행과 이관, 임포트는 DeukPack 3.5.6부터 지원. 설치한 버전은 `deukpack --version`으로 확인.
+
+```csv
+owner,slot,label
+int64,int16,string
+9007199254740993,2,001
+```
+
+- 첫 레코드는 열 이름, 둘째는 모든 열의 타입, 셋째부터 데이터. TSV는 탭으로 구분하며 따옴표도 값으로 유지
+- `--type-row`를 명시한 경우만 둘째 레코드를 타입으로 해석. `owner:int64` 같은 헤더와 혼용 금지
+- 지원 타입은 `string bool sbyte byte int16 uint16 int32 uint32 int64 float double`. bool 값은 0 또는 1. 앞자리 0이 중요한 코드는 string
+- 기본키 공란과 중복은 오류. 빈 문자열은 그대로 유지. 선택 숫자 열의 공란은 NULL. 선택 여부와 키 순서는 검토한 엔티티에서 관리
+- 아래 첫 명령은 스키마가 없을 때만 실행. 이미 타입 행이 있으면 첫 명령에 `--type-row` 추가 후 이관 생략
+
+```sh
+deukpack table schema input.csv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk
+# Review entry.deuk before continuing
+deukpack table migrate input.csv --schema entry.deuk --table entries --out typed.csv
+deukpack table import typed.csv --type-row --schema entry.deuk --table entries
+```
+
+- `migrate`는 원본 검증 후 같은 형식의 새 파일만 생성. `import`는 기본적으로 검증만 수행. 기존 CSV는 타입 행 없이도 검증 가능
+- DB에 추가하려면 마지막 명령에 `--sqlite game.db` 지정. Node의 `node:sqlite` 필요. 기존 DB 구조 대조 후 한 트랜잭션으로 INSERT. 충돌 시 전체 취소
+- Node SDK 경로는 `DpTable.addTypeRow` → `DpTable.importTable`에 `{ typeRow: true }` 전달. 스칼라 열 전용
+
 ## DpTable과 DpSql 테이블 관리
 
 - `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`
+- 초안의 물리 열 `owner, slot`은 필드 `col_1, col_2`에 연결. `--key slot,owner`의 결과는 `key = "col_2, col_1"`. 필드명 변경 시 키와 인덱스도 함께 변경
 - 헤더 타입 예시 `owner:int64`, `slot:int16`, `label:string`. 생략한 열만 정수 폭, 실수, 문자열 추론. 값의 앞자리 0이 중요한 식별자는 `string`으로 명시.
 - 복합 기본키 `key = "slot, owner"`, 복합 보조 인덱스 `index_owner_slot = "owner, slot"`. 필드 번호와 별개로 키와 바인딩 순서를 선언. `unique_<이름>`은 단건 조회 생성.
 - `deukpack table gen entry.deuk --out generated` → SQLite용 C# 테이블 관리자. `--read-only`로 `IDpSqlSource`를 받는 조회 리더 생성.

@@ -1,8 +1,45 @@
 # Query data with DpSql in Python, C# and Node.js
 
+## Choose a schema workflow
+
+| Input | Start here | Review |
+|---|---|---|
+| JSON samples, JSONL or JSON Schema | `deukpack schema sample.json --out model.deuk` | Object shape and optional fields. Choose an entity and key separately for table storage. |
+| New CSV or TSV | `deukpack table schema` | Draft entity with physical columns, types, field IDs and ordered keys |
+| Reviewed entity and incoming data | `deukpack table import` | Values and keys checked against existing field IDs |
+| C# `[DpQuery]` SQL property and database schema | DpSql build plugin | SELECT result type and query method. Use a separate DDL migration for database changes. |
+
+### Add a type row to an existing CSV
+
+Type rows, migration and import require DeukPack 3.5.6 or later. Check the installed version with `deukpack --version`.
+
+```csv
+owner,slot,label
+int64,int16,string
+9007199254740993,2,001
+```
+
+- Record one names the columns, record two supplies every type, and data starts at record three. TSV uses tabs and literal quotes.
+- Only `--type-row` consumes record two as types. Do not combine it with inline headers such as `owner:int64`.
+- Supported types are `string bool sbyte byte int16 uint16 int32 uint32 int64 float double`. Use 0 or 1 for bool and string for codes with leading zeros.
+- Blank or duplicate keys fail. Empty strings stay empty. Blank optional numbers become NULL. Keep presence and key order in the reviewed entity.
+- Run the first command only to draft a missing schema. If the file already contains types on record two, add `--type-row` to that command and skip migration.
+
+```sh
+deukpack table schema input.csv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk
+# Review entry.deuk before continuing
+deukpack table migrate input.csv --schema entry.deuk --table entries --out typed.csv
+deukpack table import typed.csv --type-row --schema entry.deuk --table entries
+```
+
+- Migration validates the source and writes a new file of the same format. Import validates by default. Omit `--type-row` for ordinary CSV.
+- To append rows, add `--sqlite game.db` to the last command. Requires `node:sqlite`. Checks the existing schema and rolls back the entire insert on conflict.
+- In the Node SDK use `DpTable.addTypeRow`, then pass `{ typeRow: true }` to `DpTable.importTable`. Scalar columns only.
+
 ## DpTable managers from CSV or TSV
 
 - New table draft: `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`
+- Physical columns `owner, slot` map to draft fields `col_1, col_2`. The option `--key slot,owner` produces `key = "col_2, col_1"`. Update key and index references if you rename fields.
 - Typed header: `owner:int64`, `slot:int16`, `label:string`. Unannotated columns infer signed integer width, real, or text. Mark identifiers with significant leading zeros or decimal precision as `string`.
 - Reviewed entity key: `(key = "slot, owner", index_owner_slot = "owner, slot")`. Key and named lookup order independent of field IDs and declaration order. `unique_<name>` generates a single-row lookup.
 - Native C# manager: `deukpack table gen entry.deuk --out generated`. Typed `Find`, `By…`, `Insert`, `Upsert` and `Delete`.

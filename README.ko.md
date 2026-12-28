@@ -4,14 +4,13 @@
 
 <h1 align="center">DeukPack</h1>
 
-**[3.5.0 Entity 기반 DDL과 마이그레이션](docs/public/DPSQL.ko.md)** Flyway, Liquibase, dbmate, Wrangler D1, C# SQLite
-
 <p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI, 공유 DTO, 바이너리 직렬화, C# SQL 매핑</b><br>
 Codex, Claude Code, Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
 
-## DpSql로 SELECT 한 번 쓰면 C# 조회 코드까지
+## DeukPack 3.5.6에서 DpTable과 DpSql은 어떻게 다를까?
 
-JOIN 쿼리마다 DTO와 매핑 코드 직접 짤 필요 없다. DpSql이 SQL과 DB 스키마에서 **C# 결과 타입과 조회 메서드**까지 생성한다. 컬럼 별칭 바꾸면 컴파일러가 수정할 곳까지 짚어 준다.
+- **DpTable**은 테이블 정의를 읽고, 저장된 행을 키로 찾거나 저장하는 코드를 만든다. 기본키 조회마다 SQL을 쓸 필요가 없다.
+- **DpSql**은 직접 작성한 SQL과 DB 스키마를 읽고, 조회 메서드와 결과 타입을 만든다. 합계처럼 테이블에 없는 값도 결과에 담을 수 있다.
 
 [빠른 시작](#빠른-시작)    [DpSql 코드 예제](#c-sql-조회)    [에이전트 작업 가이드](docs/public/AGENT_SKILL.ko.md)
 
@@ -19,14 +18,32 @@ JOIN 쿼리마다 DTO와 매핑 코드 직접 짤 필요 없다. DpSql이 SQL과
 
 **Node.js SQLite** [JS 조회 함수와 TS 타입 생성](docs/public/DPSQL.ko.md)
 
+**[3.5.0 Entity 기반 DDL과 마이그레이션](docs/public/DPSQL.ko.md)** Flyway, Liquibase, dbmate, Wrangler D1, C# SQLite
+
 ## 왜 득팩인가?
 
-### AI 코딩과 스키마 기반 테이블 관리
+### 물약이 어느 칸에 있나? 전부 몇 개인가?
 
-- **DpTable 복합키와 테이블 관리자 자동 생성**. 검토한 `.deuk` 스키마에서 C# 행 타입, 기본키 조회 `Find`, 보조 인덱스 조회 `By…`와 쓰기 메서드 생성.
-- **DpTable과 DpSql 함께 사용**. 단일 테이블 키 조회는 생성된 리더 호출. JOIN, 집계, 계산 열은 DpSql 쿼리로 선언. 같은 생성 경로에서 행 타입, 매퍼, `IDpSqlSource` 공유.
-- **AI 코딩 에이전트의 작업 기준**. 열 이름, 필드 번호, 키 순서, 선택 여부를 스키마에서 확인. 스키마 수정 후 생성 코드를 컴파일해 오래된 호출부 발견. 실제 DB에서 결과 순서, 빈 값, 중복 및 복합키 바인딩 대조.
-- **CSV/TSV 스키마 생성과 숫자형 추론**. `owner:int64`처럼 헤더에 타입을 명시하고, 미지정 열만 추론. 초안 검토 뒤 `.deuk`를 정본으로 사용.
+7번 플레이어가 2번 칸에 물약 3개, 5번 칸에 물약 4개를 보관 중이다.
+
+| 질문 | 도구와 입력 | 결과 |
+|---|---|---|
+| 2번 칸에 뭐가 있지? | DpTable 복합키 `slot, owner`로 `Find(db, 2, 7)` 호출 | 2번 칸의 물약 3개 |
+| 이 플레이어의 슬롯을 모두 보여줄래? | DpTable의 `owner` 인덱스로 생성한 `By…` 호출 | 2번 칸과 5번 칸, 두 행 |
+| 물약이 총 몇 개지? | DpSql로 해당 플레이어의 물약만 골라 `SUM(quantity) AS total` 계산 | 합계 한 행, `total = 7` |
+
+**선택 기준은 결과의 모양이다.** 저장된 행을 그대로 다루면 DpTable이 편하다. 슬롯 저장에는 SQLite 관리자의 `Insert`, `Upsert`를 쓴다. 한 테이블에서 합계를 구하거나 다른 테이블의 아이템 이름을 JOIN으로 붙일 때는 DpSql이 결과에 맞춰 C# 타입과 매퍼를 만든다.
+
+- **CSV에서 시작** → `owner:int64`처럼 타입을 지정하고 나머지 열만 추론. 앞자리 0을 보존할 코드는 `string`으로 지정
+- **기존 DpSql 프로젝트에 추가** → `--table-readers entries`로 읽기 전용 리더 생성. 기존 행 타입, 매퍼, `IDpSqlSource` 재사용
+
+### AI가 수정한 코드를 어떻게 검증할까?
+
+- **작업 전** → 검토한 `.deuk`에서 열 타입과 키 순서 확인. CSV에서 `owner`가 첫 열이어도 조회 인자 순서는 선언한 `slot, owner`
+- **빌드** → SQL 별칭 변경 후 재생성. 이전 속성을 읽는 C# 호출부는 [컴파일 오류로 확인](#ai-에이전트용-도구-선택-기준)
+- **실제 DB** → 타입이 같은 두 키를 뒤집어도 컴파일 가능. `(2, 7)`과 `(7, 2)`에 서로 다른 아이템을 넣고 조회 결과 대조
+
+[CSV 타입 행 도입과 JSON, SQL 입력별 스키마 선택](docs/public/DPSQL.ko.md#입력에-따라-스키마-경로-선택하기)
 
 [DpTable과 DpSql 사용법](docs/public/DPSQL.ko.md#dptable과-dpsql-테이블-관리)
 

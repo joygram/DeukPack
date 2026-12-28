@@ -4,14 +4,13 @@
 
 <h1 align="center">DeukPack</h1>
 
-**[3.5.0 Entity DDL and migrations](docs/public/DPSQL.md)** Flyway, Liquibase, dbmate, Wrangler D1, C# SQLite
-
 <p align="center"><b>Code generation CLI for AI coding agents, Shared DTOs, Binary serialization, C# SQL mapping</b><br>
 Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
 
-## Generate typed C# queries from SELECT statements with DpSql
+## When should you use DpTable or DpSql in DeukPack 3.5.6?
 
-Skip the hand-written DTO and column mapping for each JOIN. DpSql generates **C# result types and query methods** from SQL and your database schema at build time. Rename a column alias and the compiler flags every reference to the old property.
+- **DpTable** reads a table definition and generates methods to look up and save rows. You can fetch a row by key without writing SQL.
+- **DpSql** reads your SQL and database schema and generates a query method and a type for its results. Those results can include totals that no table stores.
 
 [Quick start](#quick-start)    [DpSql example](#sql-query-results-in-c)    [Agent guide](docs/public/AGENT_SKILL.md)
 
@@ -19,14 +18,32 @@ Skip the hand-written DTO and column mapping for each JOIN. DpSql generates **C#
 
 **Node.js SQLite** [Generate JS queries and TS declarations](docs/public/DPSQL.md)
 
+**[3.5.0 Entity DDL and migrations](docs/public/DPSQL.md)** Flyway, Liquibase, dbmate, Wrangler D1, C# SQLite
+
 ## Why use DeukPack?
 
-### AI coding and schema-driven table management
+### Where are the potions? How many are there?
 
-- **DpTable composite keys and typed table managers**. Generate C# rows, primary-key `Find`, indexed `By…` methods, and writes from a reviewed `.deuk` entity.
-- **DpTable and DpSql together**. Generated readers handle single-table key lookups. DpSql handles joins, aggregates, and computed columns. Both share generated rows, mapping, and `IDpSqlSource`.
-- **AI coding workflow**. Review field IDs, types, optionality, and key order in the schema. Regenerate to expose stale call sites during compilation. Compare bindings, row order, missing values, and duplicate behavior against an actual database.
-- **CSV/TSV schema generation and numeric type inference**. Declare header types such as `owner:int64` and infer the remaining columns. Review the draft and keep the `.deuk` file as the source of truth.
+Player 7 has three potions in slot 2 and four in slot 5.
+
+| Question | Tool and input | Result |
+|---|---|---|
+| What's in slot 2? | DpTable with a `slot, owner` key and `Find(db, 2, 7)` | One slot holding three potions |
+| Which slots does this player use? | DpTable's `By…` method generated from the `owner` index | Two rows, one for each slot |
+| How many potions does the player have? | DpSql with `SUM(quantity) AS total` filtered to this player and item | One row with `total = 7` |
+
+**Choose by the shape of the result.** DpTable works well when you need the stored rows. Its SQLite manager also generates `Insert` and `Upsert` for saving slots. For a sum over one table or a JOIN that adds item names from another, DpSql generates a C# type and mapper matching the query.
+
+- **Starting from CSV?** Declare types such as `owner:int64` and infer only the remaining columns. Use `string` for codes with significant leading zeros.
+- **Already using DpSql?** Add `--table-readers entries` to generate a read-only reader that reuses the row type, mapper and `IDpSqlSource`.
+
+### How can an AI agent check its changes?
+
+- **Before editing**, read the reviewed `.deuk` for types and key order. Even if the CSV starts with `owner`, the declared key puts `slot` first.
+- **At build time**, regenerate after renaming a SQL alias. The compiler flags C# callers that still read the old property.
+- **Against the database**, test key order. Swapping two arguments of the same type can compile. Put different items at `(2, 7)` and `(7, 2)` and verify which one comes back.
+
+[CSV type rows and schema workflows for JSON and SQL](docs/public/DPSQL.md#choose-a-schema-workflow)
 
 [DpTable and DpSql guide](docs/public/DPSQL.md#dptable-managers-from-csv-or-tsv)
 

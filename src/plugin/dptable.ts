@@ -6,6 +6,8 @@ import { planSqlite } from '../idl-codegen/database/SqlitePlan';
 export interface DpTableDialect {
   readonly delimiter?: ',' | '\t';
   readonly literal?: boolean;
+  /** Record two contains one scalar type per physical column. */
+  readonly typeRow?: boolean;
 }
 
 /** Read delimited data without changing case, whitespace, or numeric precision. */
@@ -18,7 +20,14 @@ export function readDelimited(text: string, dialect: DpTableDialect = {}) {
   const columns = rows.shift();
   if (!columns || columns.some(column => !column) || new Set(columns).size !== columns.length)
     throw new Error('DpTable requires distinct, nonempty column names');
-  return { columns, rows };
+  if (!dialect.typeRow) return { columns, rows };
+  const types = rows.shift();
+  if (!types) throw new Error('DpTable missing type row');
+  for (const [index, type] of types.entries()) {
+    if (columns[index]!.includes(':') || !explicitTypes.has(type))
+      throw new Error('DpTable invalid type row for ' + columns[index] + ': ' + type);
+  }
+  return { columns, rows, types };
 }
 
 export interface DpTableDraftOptions extends DpTableDialect {
@@ -35,8 +44,9 @@ const realLiteral = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 const canonicalInteger = /^(?:0|-?[1-9]\d*)$/;
 
 function typedDelimited(text: string, dialect: DpTableDialect) {
-  const { columns: headings, rows } = readDelimited(text, dialect);
-  const columns = headings.map(heading => {
+  const { columns: headings, rows, types } = readDelimited(text, dialect);
+  const columns = headings.map((heading, index) => {
+    if (types) return { name: heading, type: types[index]! };
     const at = heading.lastIndexOf(':');
     if (at < 0) return { name: heading };
     const name = heading.slice(0, at);
@@ -123,7 +133,7 @@ export function importTable(text: string, schema: string, table: string, dialect
   const bindings = rows.map((row, rowIndex) => {
     const values = plan.columns.map((column, index) => {
       const raw = row[positions[index]!]!;
-      const invalid = () => new Error('DpTable ' + table + ', row ' + (rowIndex + 2) + ', column ' + column.name);
+      const invalid = () => new Error('DpTable ' + table + ', row ' + (rowIndex + (dialect.typeRow ? 3 : 2)) + ', column ' + column.name);
       if (column.storage === 'TEXT' && raw !== '') return raw;
       if (raw === '') {
         if (keys.includes(index)) throw invalid();
@@ -148,9 +158,35 @@ export function importTable(text: string, schema: string, table: string, dialect
       return value;
     });
     const identity = JSON.stringify(keys.map(index => String(values[index])));
-    if (seen.has(identity)) throw new Error('DpTable duplicate key in ' + table + ', row ' + (rowIndex + 2));
+    if (seen.has(identity)) throw new Error('DpTable duplicate key in ' + table + ', row ' + (rowIndex + (dialect.typeRow ? 3 : 2)));
     seen.add(identity);
     return values;
   });
   return { plan, bindings };
+}
+
+/** Migrate an untyped or inline-typed source without reformatting its data records. */
+export function addTypeRow(text: string, schema: string, table: string, dialect: DpTableDialect = {}) {
+  if (dialect.typeRow) throw new Error('Expected input without a type row');
+  const { plan } = importTable(text, schema, table, dialect);
+  const { columns } = typedDelimited(text, dialect);
+  const delimiter = dialect.delimiter ?? ',';
+  const names = columns.map(({ name }) => dialect.literal || (!name.includes(delimiter) && !/["\r\n]/.test(name)) ? name : '"' + name.replace(/"/g, '""') + '"');
+  const types = columns.map(({ name }) => {
+    const field = plan.columns.find(column => column.name === name)!.field;
+    if (field.type.kind !== 'scalar' || !explicitTypes.has(field.type.scalar))
+      throw new Error('Unsupported DpTable type: ' + name);
+    return field.type.scalar;
+  });
+  const first: unknown = parse(text, { bom: true, delimiter, quote: dialect.literal ? false : '"', raw: true, to: 1 })[0];
+  if (!first || typeof first !== 'object' || !('raw' in first) || typeof first.raw !== 'string')
+    throw new Error('Cannot read DpTable header');
+  const source = text.replace(/^\uFEFF/, '');
+  const end = first.raw.replace(/[\r\n]+$/, '').length;
+  const newline = source.slice(end).match(/^(?:\r\n|\r|\n)/)?.[0] ?? '\n';
+  const body = source.slice(end + newline.length);
+  const result = (text.startsWith('\uFEFF') ? '\uFEFF' : '') + names.join(delimiter) + newline +
+    types.join(delimiter) + newline + body;
+  importTable(result, schema, table, { ...dialect, typeRow: true });
+  return result;
 }

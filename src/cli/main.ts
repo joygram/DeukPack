@@ -25,7 +25,8 @@ import {
 
 import { schemaFromSources } from '../schema-infer';
 import { migrationCommand } from './migration';
-import { draftTableSchema, generateCsharpManager } from '../plugin/dptable';
+import { checkSqlite } from './checkSqlite';
+import { addTypeRow, importTable, draftTableSchema, generateCsharpManager } from '../plugin/dptable';
 
 const CONFIG_FILE = 'deukpack.json';
 // the skill this package ships; register-skill copies it into each agent's skill folder
@@ -46,7 +47,9 @@ usage:
   deukpack sql <csharp-dir> --target <sqlite|mysql|postgres|mssql> [--sqlite <schema.db>] [--schema <schema.deuk>] --out <generated-dir> [--namespace <ns>]
   deukpack native pyodide --version <pyodide version> [--config <${CONFIG_FILE}>] [--out <dir>]
   deukpack schema <source...> --out <file.deuk> [--namespace <ns>] [--python <exe>] [--force]
-  deukpack table schema <file.csv|file.tsv> --namespace <ns> --record <name> --table <name> --key <col,col> --out <file.deuk>
+  deukpack table schema <file.csv|file.tsv> --namespace <ns> --record <name> --table <name> --key <col,col> --out <file.deuk> [--type-row]
+  deukpack table migrate <file.csv|file.tsv> --schema <file.deuk> --table <name> --out <typed.csv|typed.tsv>
+  deukpack table import <file.csv|file.tsv> --schema <file.deuk> --table <name> [--type-row] [--sqlite <existing.db>]
   deukpack table gen <schema.deuk> --out <dir> [--read-only]
   deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
 
@@ -411,27 +414,60 @@ function table(argv: string[]): void {
     process.stdout.write(`[deukpack] table: ${files.length} files -> ${out}\n`);
     return;
   }
-  if (command !== 'schema') fail('table needs schema or gen');
-
+  const flags = command === 'schema' ? ['--namespace', '--record', '--key', '--out']
+    : command === 'migrate' ? ['--schema', '--out']
+    : command === 'import' ? ['--schema', '--sqlite']
+    : fail('table needs schema, migrate, import or gen');
+  flags.push('--table');
   const options = new Map<string, string>();
-  for (let index = 0; index < args.length; index += 2) {
+  let typeRow = false;
+  for (let index = 0; index < args.length; index++) {
     const flag = args[index]!;
-    const value = args[index + 1];
-    if (!['--namespace', '--record', '--table', '--key', '--out'].includes(flag) ||
-        !value || value.startsWith('--') || options.has(flag)) fail('invalid table schema option ' + flag);
+    if (flag === '--type-row' && command !== 'migrate' && !typeRow) {
+      typeRow = true;
+      continue;
+    }
+    const value = args[++index];
+    if (!flags.includes(flag) || !value || value.startsWith('--') || options.has(flag))
+      fail('invalid table ' + command + ' option ' + flag);
     options.set(flag, value);
   }
-  const required = (flag: string) => options.get(flag) ?? fail('table schema needs ' + flag);
+  const required = (flag: string) => options.get(flag) ?? fail('table ' + command + ' needs ' + flag);
   const ext = path.extname(source).toLowerCase();
-  if (ext !== '.csv' && ext !== '.tsv') fail('table schema needs a CSV or TSV file');
+  if (ext !== '.csv' && ext !== '.tsv') fail('table needs a CSV or TSV file');
+  const dialect = { delimiter: ext === '.tsv' ? '\t' : ',', literal: ext === '.tsv', typeRow } as const;
+  const text = fs.readFileSync(source, 'utf8');
+  const name = required('--table');
+  if (command === 'import') {
+    const file = required('--schema');
+    const { plan, bindings } = importTable(text, fs.readFileSync(file, 'utf8'), name, dialect);
+    const target = options.get('--sqlite');
+    if (target) {
+      checkSqlite(file, target);
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(target);
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const insert = db.prepare(plan.insertSql);
+        for (const row of bindings) insert.run(Object.fromEntries(row.map((v, i) => ['?' + (i + 1), v])));
+        db.exec('COMMIT');
+      } finally {
+        db.close(); // SQLite rolls back an uncommitted transaction.
+      }
+    }
+    process.stdout.write(name + ': ' + bindings.length + (target ? ' inserted' : ' validated') + '\n');
+    return;
+  }
   const out = required('--out');
-  const schema = draftTableSchema(fs.readFileSync(source, 'utf8'), {
-    namespace: required('--namespace'), record: required('--record'), table: required('--table'),
-    key: required('--key').split(',').map(part => part.trim()),
-    delimiter: ext === '.tsv' ? '\t' : ',', literal: ext === '.tsv',
-  });
+  if (command === 'migrate' && path.extname(out).toLowerCase() !== ext) fail('keep the input file extension');
+  const output = command === 'migrate'
+    ? addTypeRow(text, fs.readFileSync(required('--schema'), 'utf8'), name, dialect)
+    : draftTableSchema(text, {
+      namespace: required('--namespace'), record: required('--record'), table: name,
+      key: required('--key').split(',').map(part => part.trim()), ...dialect,
+    });
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
-  fs.writeFileSync(out, schema, { flag: 'wx' });
+  fs.writeFileSync(out, output, { flag: 'wx' });
 }
 
 function main(argv: string[]): void {
