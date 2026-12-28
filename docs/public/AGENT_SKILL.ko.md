@@ -2,13 +2,15 @@
 
 # 득팩 에이전트 스킬
 
-- 이름 = `deukpack`. 스킬 하나, 모든 에이전트에 같은 내용
-- IDL 작성 → `deukpack gen` 실행 → 생성 코덱 호출
-- 원본 = [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
+- [deukpack](../../skills/deukpack/SKILL.md) → IDL, DTO, codecs
+- [dptable](../../skills/dptable/SKILL.md) → CSV, TSV, C# FK 일괄 조회
+- [dpsql](../../skills/dpsql/SKILL.md) → SQL, JOIN, 집계 결과 매핑
+
+Claude Code에서 `/dptable`, Codex에서 `$dptable`로 시작. SQL 집계는 `/dpsql`, `$dpsql` 사용.
 
 ## C# SQL 변경 요청 예시
 
-> deukpack 스킬로 몬스터 조회에 지역명 추가해 줘. 지역 없는 몬스터도 남겨야 해. 기존 연결 풀 그대로 쓰고 테스트 DB에서 결과 확인해 줘.
+> dpsql 스킬로 몬스터 조회에 지역명 추가해 줘. 지역 없는 몬스터도 남겨야 해. 기존 연결 풀 그대로 쓰고 테스트 DB에서 결과 확인해 줘.
 
 1. SQL 프로퍼티에 LEFT JOIN과 열 별칭 추가 후 빌드. 생성된 C# 파일 직접 수정 금지.
 2. 지역명 있는 행, DB NULL인 행, 검색 결과 0행 각각 확인. 추론한 열 누락 시 0행에서도 `SchemaMismatch(2007)` 확인.
@@ -53,9 +55,9 @@ assert.equal(PlayerCodec.unpack(bytes, 'dppack').id, 9007199254740993n);
 
 | 에이전트 | 위치 |
 |---|---|
-| Claude Code | `~/.claude/skills/deukpack/` |
-| Codex | `~/.codex/skills/deukpack/` |
-| Gemini CLI | `~/.gemini/skills/deukpack/` |
+| Claude Code | `~/.claude/skills/{deukpack,dptable,dpsql}/` |
+| Codex | `~/.codex/skills/{deukpack,dptable,dpsql}/` |
+| Gemini CLI | `~/.gemini/skills/{deukpack,dptable,dpsql}/` |
 
 - `npm i deukpack` (전역, 프로젝트 모두) → 자동 등록
 - 대상 = 홈에 있는 에이전트. 하나도 없으면 셋 모두

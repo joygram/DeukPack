@@ -2,13 +2,15 @@
 
 # DeukPack agent skill
 
-- Name: `deukpack`. One skill, the same for every agent
-- Teaches the agent to write the IDL, run `deukpack gen` and call the generated codecs
-- Source: [skills/deukpack/SKILL.md](../../skills/deukpack/SKILL.md)
+- [deukpack](../../skills/deukpack/SKILL.md) → IDL, DTO, codecs
+- [dptable](../../skills/dptable/SKILL.md) → CSV, TSV, C# FK batch reads
+- [dpsql](../../skills/dpsql/SKILL.md) → SQL, JOIN, aggregate mapping
+
+Start with `/dptable` in Claude Code or `$dptable` in Codex. For SQL aggregates use `/dpsql` or `$dpsql`.
 
 ## Ask an agent to update a C# query
 
-> Use the deukpack skill to add zone names to the monster query. Keep monsters with no zone. Reuse our connection pool and verify the results on a test database.
+> Use the dpsql skill to add zone names to the monster query. Keep monsters with no zone. Reuse our connection pool and verify the results on a test database.
 
 1. Add a LEFT JOIN and a column alias to the SQL property. Rebuild to regenerate C# files.
 2. Check a named zone, a database NULL and an empty result separately. An inferred column missing at runtime should yield `SchemaMismatch(2007)` even with zero rows.
@@ -53,9 +55,9 @@ assert.equal(PlayerCodec.unpack(bytes, 'dppack').id, 9007199254740993n);
 
 | Agent | Folder |
 |---|---|
-| Claude Code | `~/.claude/skills/deukpack/` |
-| Codex | `~/.codex/skills/deukpack/` |
-| Gemini CLI | `~/.gemini/skills/deukpack/` |
+| Claude Code | `~/.claude/skills/{deukpack,dptable,dpsql}/` |
+| Codex | `~/.codex/skills/{deukpack,dptable,dpsql}/` |
+| Gemini CLI | `~/.gemini/skills/{deukpack,dptable,dpsql}/` |
 
 - `npm i deukpack`, global or project → registered automatically
 - Goes to the agents present in your home; none found = all three

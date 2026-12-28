@@ -5,9 +5,21 @@
 <h1 align="center">DeukPack</h1>
 
 <p align="center"><b>Code generation CLI for AI coding agents, Shared DTOs, Binary serialization, C# SQL mapping</b><br>
-Includes a <a href="skills/deukpack/SKILL.md">deukpack skill</a> for Codex, Claude Code and Gemini CLI</p>
+Skills for Codex, Claude Code and Gemini CLI — <a href="skills/deukpack/SKILL.md">deukpack</a>, <a href="skills/dptable/SKILL.md">dptable</a>, <a href="skills/dpsql/SKILL.md">dpsql</a></p>
 
-## When should you use DpTable or DpSql in DeukPack 3.5.6?
+## Load items for 100 offers in one query
+
+Suppose 100 offers reference 12 items. Mark `ShopRow.item` with `[fk:item.cid]` and DpTable generates this C# lookup.
+
+```csharp
+var items = ItemRowReader.ForShopRowItem(source, offers);
+```
+
+- **One query.** The 12 distinct keys fit in the default page of 500. You get 100 positions in offer order, with `null` for missing items.
+- **Zero queries with a populated dictionary.** Pass it in place of `source`. Skip the hand-written deduplication and reorder loop.
+- **Typed sales totals.** DpSql generates the result type and mapper for a query with `SUM(quantity) AS total`. Rename the alias and regenerate to let the C# compiler flag callers still using the old property.
+
+## When should you use DpTable or DpSql in DeukPack 3.5.7?
 
 - **DpTable** reads a table definition and generates methods to look up and save rows. You can fetch a row by key without writing SQL.
 - **DpSql** reads your SQL and database schema and generates a query method and a type for its results. Those results can include totals that no table stores.
@@ -472,7 +484,7 @@ One machine, one run. Written by `npm run bench -- --write-doc`.
 
 ## AI agents
 
-- `npm i deukpack` (global or project) registers the DeukPack skill for three agents
+- `npm i deukpack` (global or project) registers all three skills
 - Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
 - Agents present in your home get it; none found = all three
 - Agents that read Agent Skills (Claude Code, Codex, Gemini CLI) then know how to write IDL, generate and call codecs

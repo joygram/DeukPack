@@ -38,12 +38,19 @@ deukpack table import typed.csv --type-row --schema entry.deuk --table entries
 
 ## DpTable managers from CSV or TSV
 
+On a record, `[table]` derives a snake_case table name and `[table:item]` selects the physical name `item`. Existing `entity` declarations also register tables. Field attributes `[key]`, `[fk:item.cid]`, `[unique]` and `[index]` require a table. An FK must match the type of a single primary or unique key in the loaded schema.
+
+The full namespace identifies the logical database of a table. Within `namespace game`, both `[fk:item.cid]` and `[fk:game.item.cid]` refer to the local table. The compiler rejects `[fk:user.auth.cid]` even when the target is included. Ordinary records can still carry values across namespaces. Physical table names omit the namespace. The caller chooses the connection.
+
 - New table draft: `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`
 - Physical columns `owner, slot` map to draft fields `col_1, col_2`. The option `--key slot,owner` produces `key = "col_2, col_1"`. Update key and index references if you rename fields.
 - Typed header: `owner:int64`, `slot:int16`, `label:string`. Unannotated columns infer signed integer width, real, or text. Mark identifiers with significant leading zeros or decimal precision as `string`.
 - Reviewed entity key: `(key = "slot, owner", index_owner_slot = "owner, slot")`. Key and named lookup order independent of field IDs and declaration order. `unique_<name>` generates a single-row lookup.
 - Native C# manager: `deukpack table gen entry.deuk --out generated`. Typed `Find`, `By…`, `Insert`, `Upsert` and `Delete`.
 - Read manager with application-owned `IDpSqlSource`: add `--read-only`. Typed `Find`, `All` and `By…` with DpSql row mapping, including split-column projections.
+- For single integer or string keys, C# read managers generate `FindMany(source, keys)` and `By<Field>Many(source, keys)`. Unique lookups return a row or null at each input position. Nonunique indexes return a primary-key-ordered list per position, empty for missing keys. This does not infer composite keys or continuations of sparse header rows.
+- Given `ItemRow [table:item]` with primary key `cid` and `[fk:item.cid]` on `ShopRow.item`, call `ItemRowReader.ForShopRowItem(source, offers)` to resolve rows in offer order. Pass an existing key dictionary instead of the source for zero SQL. Null optional references retain their positions without a lookup.
+- Distinct keys are bound once in pages of 500 by default. Set `pageSize` to fit the connection limit. Duplicate positions share instances, so treat results as read-only. The caller owns the transaction when pages need a consistent snapshot.
 - Existing DpSql build: `deukpack gen app.deuk --lang csharp --database sql --table-readers entries,items --out generated`. Select physical table names and generate readers alongside the same rows, mapper and `IDpSqlSource`. Use DpSql declarations for joins, aggregates, and grouped or state-dependent projections.
 - Node SDK: `DpTable.draftTableSchema`, `DpTable.importTable`, `DpTable.tablePlan`, `DpTable.generateCsharpManager`. Imports bind signed integers as `bigint`, validate headers/types/duplicate keys before writes, and leave transaction ownership with the application.
 - CSV uses quoted cells. TSV CLI uses literal cells. SDK delimiters and quoting are explicit options. Drafts create new IDL files. Keep field IDs in the reviewed IDL after generation.

@@ -12,6 +12,8 @@ description: Use DeukPack to generate shared DTOs and binary serializers across 
 
 ## Choose the workflow
 
+- For table keys, imports and FK batch reads, use the dptable skill. For SQL projections and migrations, use dpsql.
+
 - Existing TypeScript types, JSON Schema or Pydantic → inspect existing IDL first. Use `deukpack schema` for initial import. Review field IDs and optionality before generation.
 - Shared DTO or binary protocol → use `deukpack gen` for each target or the project config. Preserve field numbers. Compare actual bytes across consumers, including an int64 above 2^53 and absent optional fields.
 - C# query result mapping → use DpSql against the target schema. Verify aliases, NULLs and bound parameters. Use an application driver for execution.
@@ -173,7 +175,7 @@ List<Item> swords = ItemTable.ByKind(db, "sword");
 List<Item> rows = ItemTable.Where(db, "slot > ?1", row => row.Bind(1, 3));
 ```
 
-- One `entity` = one table. Tags after the field number: `[key]`, `[index]`, `[index:name]`, `[unique]`, `[unique:name]`, `[fk:Entity.field]`
+- One `entity` = one table. Tags after the field number: `[key]`, `[index]`, `[index:name]`, `[unique]`, `[unique:name]`, `[fk:table.field]`. Use the registered table name, optionally qualified with the same namespace. For `ItemRow [table:item]`, use `[fk:item.cid]`.
 - A column is named as its field, or by `[column:"items#2"]`
 - `optional` = NULL allowed. Lists, maps, records and `uint64` are not columns: generation stops
 - A stored value of another type, or NULL in a column that is not optional, throws `DpSqliteError` with the column name

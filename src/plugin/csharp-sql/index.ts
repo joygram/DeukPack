@@ -1,10 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { generate, loadSchema, loadSchemaFromSource, writeOutput } from '../../idl-codegen/Generator';
+import { generate, type OutputFile, loadSchema, loadSchemaFromSource, writeOutput } from '../../idl-codegen/Generator';
 import { StrictTemplateRenderer } from '../../idl-codegen/backend/StrictTemplateRenderer';
-import { projectCsharpRecord } from '../../idl-codegen/backend/csharp/CsharpProjector';
+import { namespaceOf, projectCsharpRecord } from '../../idl-codegen/backend/csharp/CsharpProjector';
 
+import { planSqlite } from '../../idl-codegen/database/SqlitePlan';
 import { Query, sqlite, record } from '../sql-schema';
 const templates = path.resolve(__dirname, '../../../templates');
 const scan = path.join(templates, 'sql-scan');
@@ -32,7 +33,7 @@ export function sqlQueries(args: string[]) {
   const flags = new Map<string, string>();
   for (let i = 0; i < options.length; i += 2) {
     const k = options[i]!;
-    if (!['--target','--sqlite','--schema','--out','--namespace'].includes(k) || !options[i+1] || flags.has(k))
+    if (!['--target','--sqlite','--schema','--out','--namespace','--table-readers'].includes(k) || !options[i+1] || flags.has(k))
       throw new Error('Invalid SQL option ' + k);
     flags.set(k, options[i+1]!);
   }
@@ -51,18 +52,35 @@ export function sqlQueries(args: string[]) {
   queries.sort((a,b) => a.name.localeCompare(b.name, 'en'));
   for (let i = 1; i < queries.length; i++)
     if (queries[i-1]!.name === queries[i]!.name) throw new Error('Duplicate query ' + queries[i]!.name + ' at ' + queries[i]!.location);
-  if (target === 'sqlite') sqlite(flags.get('--sqlite') ?? '', queries,
-    flags.has('--schema') ? loadSchema(flags.get('--schema')!) : undefined);
+  const source = flags.has('--schema') ? loadSchema(flags.get('--schema')!) : undefined;
+  const selected = flags.get('--table-readers')?.split(',').map(name => name.trim());
+  if (selected && (!source || target !== 'sqlite')) throw new Error('--table-readers requires a SQLite schema');
+  if (target === 'sqlite') sqlite(flags.get('--sqlite') ?? '', queries, source);
+  // A shared generation unit supplies the table records and mapper. Require every declared column. A deployed table may have extra physical columns.
+  const shared = new Map<Query, string>();
+  if (source && selected) {
+    const tables = new Map(planSqlite(source, selected).map(t => [t.name, t]));
+    for (const q of queries) {
+      const columns = q.columns;
+      const table = tables.get(columns?.[0]?.table ?? '');
+      if (!table || !columns || columns.length < table.columns.length || /^\s*--\s*dp:/m.test(q.sql)) continue;
+      const actual = new Set(columns.map(c => c.name));
+      if (actual.size !== columns.length || columns.some(c => c.database !== 'main' || c.table !== table.name || c.column !== c.name) ||
+          table.columns.some(c => !actual.has(c.name))) continue;
+      shared.set(q, projectCsharpRecord(table.record).recordName);
+    }
+  }
   if (target === 'mysql') {
     const columns = JSON.parse(run(process.execPath, [path.join(scan, 'mysql.cjs')], JSON.stringify(queries)));
     queries.forEach((q, i) => { q.columns = columns[i]; });
   }
-  const idl = 'namespace ' + ns + '\n\n' + queries.map(q => record(q, target)).join('\n\n') + '\n';
+  const idl = 'namespace ' + ns + '\n\n' + queries.filter(q => !shared.has(q)).map(q => record(q, target)).join('\n\n') + '\n';
   const schema = loadSchemaFromSource(idl, 'queries.deuk');
-  const output = generate(schema, 'csharp', { templateRoot: templates, serializer: false, gateArtifacts: false, database: 'sql', strictSqlProjection: true });
+  const output: OutputFile[] = selected ? [] : generate(schema, 'csharp', { templateRoot: templates, serializer: false, gateArtifacts: false, database: 'sql', strictSqlProjection: true });
   const records = schema.records.map(projectCsharpRecord);
-  const methods = queries.map((q, i) => {
-    const row = records[i]!.recordName;
+  let next = 0;
+  const methods = queries.map(q => {
+    const row = shared.get(q) ?? records[next++]!.recordName;
     const result = q.mode === 'one' ? row + '?' : (q.mode === 'many' ? 'List' : 'IEnumerable') + '<' + row + '>';
     const method = q.mode === 'one' ? 'ReadOne' : q.mode === 'many' ? 'ReadAll' : 'Read';
     const tryMethod = q.mode === 'one' ? 'ReadOne' : 'ReadAll';
@@ -71,7 +89,7 @@ export function sqlQueries(args: string[]) {
   });
   const api = new StrictTemplateRenderer().render(
     { language: 'csharp', templateDir: path.join(templates, 'csharp') },
-    { templateFile: 'dp_queries.cs.hbs' }, { namespaceName: records[0]!.namespaceName, methods });
+    { templateFile: 'dp_queries.cs.hbs' }, { namespaceName: namespaceOf(ns.split('.'), 'SQL queries'), methods });
   for (const file of output) {
     if (file.path.endsWith('.cs') && !file.content.startsWith('#nullable'))
       Object.assign(file, { content: '#nullable enable\n' + file.content });

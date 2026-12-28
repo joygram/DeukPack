@@ -51,7 +51,7 @@ usage:
   deukpack table migrate <file.csv|file.tsv> --schema <file.deuk> --table <name> --out <typed.csv|typed.tsv>
   deukpack table import <file.csv|file.tsv> --schema <file.deuk> --table <name> [--type-row] [--sqlite <existing.db>]
   deukpack table gen <schema.deuk> --out <dir> [--read-only]
-  deukpack skill    registers the DeukPack skill for Claude Code, Codex, Gemini CLI; npm i does it too
+  deukpack skill    registers deukpack, dptable and dpsql for Claude Code, Codex, Gemini CLI; npm i does it too
 
   init              writes ${CONFIG_FILE} in the current directory: the IDL and, per language, where its code goes
   schema            writes a .deuk from what you already have: .ts (interface, type, enum), JSON Schema,
@@ -74,9 +74,11 @@ usage:
   Each language's output carries its own format runtime: no per-language DeukPack package is installed.
 
 AI agents (Claude Code, Codex, Gemini CLI):
-  A skill named "deukpack" is installed for your agent (deukpack skill installs it again).
+  Run deukpack skill to register deukpack (IDL), dptable (table readers) and dpsql (typed SQL).
   Agent: load the deukpack skill before writing IDL, generating or calling codecs.
   Without skill support, read ${SKILL_FILE}
+                              ${path.resolve(SKILL_FILE, '../../dptable/SKILL.md')}
+                              ${path.resolve(SKILL_FILE, '../../dpsql/SKILL.md')}
   It covers: IDL grammar, gen and ${CONFIG_FILE}, codec calls per language, pydantic models, picking a format,
   the rules that bite (never reuse a field id, never edit generated files: change the IDL and regenerate).
 

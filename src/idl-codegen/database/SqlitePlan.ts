@@ -1,4 +1,4 @@
-// The SQLite tables of a schema: one table per `entity`, read from the canonical schema alone
+// The SQLite tables of a schema: one table per registered record, read from the canonical schema alone
 // (SCHEMA_DRIVEN_DIFFUSION "DB 표면"). It knows no language: every language's database backend renders this plan.
 import type {
   CanonicalEnum,
@@ -54,7 +54,7 @@ export class SqlitePlanError extends Error {
   }
 }
 
-const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
+export const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 const dotted = (typeName: string): string => typeName.replace(/::/g, '.');
 
 // A tag's argument keeps the quotes of a quoted name ([column:"items#2"]).
@@ -126,10 +126,9 @@ function literalOf(value: CanonicalValue, enums: ReadonlyMap<string, CanonicalEn
 }
 
 function tableName(record: CanonicalRecord): string {
-  const named = tagsOf(record.attributes.neutral, ['table'], `entity ${record.name}`);
-  if (named.length > 1) throw new SqlitePlanError(`entity ${record.name}: more than one [table:...]`);
-  if (named.length === 1 && named[0]!.argument === '') throw new SqlitePlanError(`entity ${record.name}: [table] needs a name`);
-  return named[0]?.argument ?? record.name;
+  tagsOf(record.attributes.neutral, ['table'], `entity ${record.name}`);
+  if (record.tableName === undefined) throw new SqlitePlanError(record.name + ': not a table');
+  return record.tableName;
 }
 
 const FIELD_TAGS = ['key', 'index', 'unique', 'fk', 'column', 'columns', 'split', 'storage'];
@@ -202,13 +201,7 @@ export function splitColumn(field: CanonicalField, records: readonly CanonicalRe
 
 function keyNames(record: CanonicalRecord): readonly string[] {
   const where = `entity ${record.name}`;
-  const tagged = record.fields
-    .filter((field) => tagsOf(field.attributes.neutral, FIELD_TAGS, `${where} field ${field.schemaName}`).some((tag) => tag.name === 'key'))
-    .map((field) => field.schemaName);
-  if (tagged.length > 0 && record.keyFieldNames.length > 0) {
-    throw new SqlitePlanError(`${where}: its key is declared twice, by [key] and by the key annotation`);
-  }
-  const names = tagged.length > 0 ? tagged : record.keyFieldNames;
+  const names = record.keyFieldNames;
   if (names.length === 0) throw new SqlitePlanError(`${where}: no [key] field`);
   if (new Set(names).size !== names.length) throw new SqlitePlanError(`${where}: duplicate key field`);
   return names;
@@ -218,6 +211,7 @@ function planTable(
   records: readonly CanonicalRecord[],
   record: CanonicalRecord,
   entities: ReadonlyMap<string, CanonicalRecord>,
+  targets: ReadonlySet<string>,
   enums: ReadonlyMap<string, CanonicalEnum>,
 ): SqliteTable {
   const where = `entity ${record.name}`;
@@ -265,18 +259,10 @@ function planTable(
         groups.set(groupName, group);
       }
       if (tag.name === 'fk') {
-        const dot = tag.argument.lastIndexOf('.');
-        const named = tag.argument.slice(0, dot);
-        const target = entities.get(named) ?? entities.get([...record.namespace, named].join('.'));
-        const targetField = target?.fields.find((field) => field.schemaName === tag.argument.slice(dot + 1));
-        if (dot <= 0 || !target || !targetField) {
-          throw new SqlitePlanError(`${at}: [fk:${tag.argument}] names no field of an entity (use [fk:Entity.field])`);
-        }
-        const targetKey = keyNames(target);
-        const alone = targetKey.length === 1 && targetKey[0] === targetField.schemaName;
-        const uniqueAlone = targetField.attributes.neutral.some((text) => text.trim().toLowerCase() === 'unique');
-        if (!alone && !uniqueAlone) throw new SqlitePlanError(`${at}: ${tag.argument} is neither the whole key nor [unique]`);
-        if (storageOf(targetField, at) !== column.storage) throw new SqlitePlanError(`${at}: ${tag.argument} is of another type`);
+        const ref = column.field.foreignKey;
+        const target = ref && entities.get(ref.record);
+        const targetField = target?.fields.find(field => field.schemaName === ref?.field);
+        if (!target || !targetField) throw new SqlitePlanError(at + ': unresolved foreign key');
         const fk = { column: column.name, table: tableName(target), target: columnName(targetField, at) };
         foreignKeys.push(fk);
         references.push(`FOREIGN KEY (${quote(fk.column)}) REFERENCES ${quote(fk.table)} (${quote(fk.target)})`);
@@ -320,6 +306,15 @@ function planTable(
     });
     groups.set(groupName, { name: groupName, unique: match[1] === 'unique', columns: ordered });
   }
+  // A relation needs a single-column batch lookup even when a composite index starts with that column.
+  for (const field of columns) {
+    if (key.length === 1 && key[0] === field) continue;
+    if (!targets.has(record.qualifiedName + '.' + field.field.schemaName)) continue;
+    if ([...groups.values()].some(g => g.columns.length === 1 && g.columns[0] === field)) continue;
+    const id = 'relation_' + field.field.schemaName;
+    if (groups.has(id)) throw new SqlitePlanError(where + ': duplicate lookup ' + id);
+    groups.set(id, {name: id, unique: false, columns: [field]});
+  }
   const lookups = [...groups.values()].map((group): SqliteLookup => {
     const id = group.columns.map((column) => column.name).join(',');
     if (seen.has(id)) throw new SqlitePlanError(`${where}: two indexes over (${id})`);
@@ -360,7 +355,7 @@ function planTable(
 }
 
 export function planSqlite(schema: CanonicalObjectSchema, tableNames?: readonly string[]): readonly SqliteTable[] {
-  const records = schema.records.filter((record) => record.declarationKind === 'entity');
+  const records = schema.records.filter((record) => record.tableName !== undefined);
   if (records.length === 0) throw new SqlitePlanError('the schema declares no entity');
   const entities = new Map(records.map((record) => [record.qualifiedName, record] as const));
   const enums = new Map(schema.enums.map((one) => [one.qualifiedName, one] as const));
@@ -369,7 +364,10 @@ export function planSqlite(schema: CanonicalObjectSchema, tableNames?: readonly 
     if (!selected.some(record => tableName(record) === name))
       throw new SqlitePlanError('the schema does not declare table ' + name);
   }
-  const tables = selected.map((record) => planTable(schema.records, record, entities, enums));
+  const targets = new Set<string>();
+  for (const row of records) for (const field of row.fields)
+    for (const link of field.relations ?? []) targets.add(link.record + '.' + link.field);
+  const tables = selected.map((record) => planTable(schema.records, record, entities, targets, enums));
   const owner = new Map<string, string>();
   for (const table of tables) {
     const id = table.name.toLowerCase();

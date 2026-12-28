@@ -12,6 +12,12 @@ public interface IDpSqlSource
     IEnumerable<IEnumerable<KeyValuePair<object, object?>>> Query(string sql, IReadOnlyList<object?> bindings);
 }
 
+// The source owns the connection and holds its lock only for the duration of read.
+public interface IDpSqlReaderSource : IDpSqlSource
+{
+    bool TryRead(string sql, IReadOnlyList<object?> bindings, Action<IDbConnection, string, IEnumerable<KeyValuePair<string, object?>>> execute);
+}
+
 public enum DpSqlCode
 {
     Ok = 0, Rent = 1001, Connection = 1002, Bind = 2001, Execute = 2002,
@@ -281,15 +287,7 @@ public static class DpSql
             command.CommandText = sql;
             if (pool?.CommandTimeout is int timeout) command.CommandTimeout = timeout;
             if (transaction != null) command.Transaction = transaction;
-            if (parameters != null)
-                foreach (var pair in parameters)
-                {
-                    var parameter = command.CreateParameter();
-                    parameter.ParameterName = pair.Key;
-                    parameter.Value = pair.Value ?? throw new ArgumentException(
-                        $"Parameter '{pair.Key}' is unset. Use DBNull.Value for SQL NULL.");
-                    command.Parameters.Add(parameter);
-                }
+            Bind(command, parameters);
             state.Stage = DpSqlCode.Execute;
             reader = command.ExecuteReader();
             foreach (var row in ReadRows<T>(reader, state)) yield return row;
@@ -417,16 +415,60 @@ public static class DpSql
         return state.Capture<T?>(() => First(Execute<T>(state, pool, null, sql, parameters, null)));
     }
 
+    private static void Bind(IDbCommand command, IEnumerable<KeyValuePair<string, object?>>? parameters)
+    {
+        if (parameters != null)
+            foreach (var pair in parameters)
+            {
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = pair.Key;
+                parameter.Value = pair.Value ?? throw new ArgumentException(
+                    $"Parameter '{pair.Key}' is unset. Use DBNull.Value for SQL NULL.");
+                command.Parameters.Add(parameter);
+            }
+    }
+
+    private static bool Project(IDpSqlReaderSource source, string sql, object?[] args, Action<IDataReader> read)
+        => source.TryRead(sql, args, (db, text, parameters) => ReadProjection(db, text, parameters, read));
+
+    private static void ReadProjection(IDbConnection db, string sql, IEnumerable<KeyValuePair<string, object?>> parameters,
+        Action<IDataReader> read)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        Bind(command, parameters);
+        using var reader = command.ExecuteReader();
+        read(reader);
+    }
+
     public static IEnumerable<T> Read<T>(IDpSqlSource source, string sql, params object?[] bindings) where T : class
+    {
+        if (source is IDpSqlReaderSource native)
+        {
+            List<T>? rows = null;
+            if (Project(native, sql, bindings, reader => rows = ReadAll<T>(reader))) return rows!;
+        }
+        return Mapped<T>(source, sql, bindings);
+    }
+
+    private static IEnumerable<T> Mapped<T>(IDpSqlSource source, string sql, object?[] bindings) where T : class
     {
         foreach (var row in source.Query(sql, bindings)) yield return Map<T>(row);
     }
 
     public static List<T> ReadAll<T>(IDpSqlSource source, string sql, params object?[] bindings) where T : class
-        => new(Read<T>(source, sql, bindings));
+    {
+        var rows = Read<T>(source, sql, bindings);
+        return rows as List<T> ?? new(rows);
+    }
 
     public static T? ReadOne<T>(IDpSqlSource source, string sql, params object?[] bindings) where T : class
-        => First(Read<T>(source, sql, bindings));
+    {
+        T? row = null;
+        if (source is IDpSqlReaderSource native && Project(native, sql, bindings, reader => row = First(Read<T>(reader))))
+            return row;
+        return First(Mapped<T>(source, sql, bindings));
+    }
 
     public static IEnumerable<T> Read<T>(IDataReader reader) where T : class
         => ReadRows<T>(reader, null);
@@ -486,6 +528,86 @@ public static class DpSql
     {
         foreach (var row in rows) return row;
         return null;
+    }
+
+    // Aliases identify slots even for dictionary adapters that reorder columns.
+    // The buffer belongs to one enumeration. No row retains the buffer.
+    internal sealed class JoinBuffer
+    {
+        private Dictionary<string, int>? positions;
+        private bool[]? seen;
+        private readonly object?[] Values;
+        private IDataReader? current;
+        internal object? this[int i] => current == null ? Values[i] : current.GetValue(i);
+
+        internal JoinBuffer(int count)
+        {
+            Values = new object?[count];
+        }
+
+        internal List<T> Read<T>(IDpSqlSource source, string sql, object?[] args, Func<T> map)
+        {
+            var result = new List<T>();
+            if (source is IDpSqlReaderSource native && Project(native, sql, args, reader =>
+            {
+                if (reader.FieldCount != Values.Length) throw new DpSqlSchemaException("Incomplete JOIN projection");
+                current = reader;
+                try { while (reader.Read()) result.Add(map()); }
+                finally { current = null; }
+            })) return result;
+            positions = new Dictionary<string, int>(Values.Length, StringComparer.Ordinal);
+            seen = new bool[Values.Length];
+            for (int i = 0; i < Values.Length; i++) positions.Add("c" + i.ToString(CultureInfo.InvariantCulture), i);
+            foreach (var columns in source.Query(sql, args))
+            {
+                Load(columns);
+                result.Add(map());
+            }
+            return result;
+        }
+
+        private void Load(IEnumerable<KeyValuePair<object, object?>> pairs)
+        {
+            Array.Clear(seen!, 0, Values.Length);
+            int count = 0;
+            foreach (var pair in pairs)
+            {
+                if (pair.Key is not string alias || !positions!.TryGetValue(alias, out int i) || seen![i])
+                    throw new DpSqlSchemaException("Invalid or repeated JOIN column");
+                seen[i] = true;
+                Values[i] = pair.Value;
+                count++;
+            }
+            if (count != Values.Length) throw new DpSqlSchemaException("Incomplete JOIN row");
+        }
+    }
+
+    internal sealed class JoinPart<T> where T : class
+    {
+        private readonly Field<T>[] fields;
+        private readonly Dictionary<object, T>? identities;
+        private readonly int key;
+        internal JoinPart(int key, params string[] names)
+        {
+            this.key = key;
+            if (key >= 0) identities = new Dictionary<object, T>();
+            var seen = new HashSet<Field<T>>();
+            fields = new Field<T>[names.Length];
+            for (int i = 0; i < names.Length; i++)
+                fields[i] = Match(seen, names[i]) ?? throw new DpSqlSchemaException("Unknown JOIN field " + names[i]);
+            Check(seen);
+        }
+
+        internal T Read(JoinBuffer buffer, int offset)
+        {
+            // Per execution and role. Equal IDs in different roles remain independent.
+            object? id = identities == null ? null : buffer[offset + key];
+            if (id != null && identities!.TryGetValue(id, out var match)) return match;
+            var row = Schema<T>.Create();
+            for (int i = 0; i < fields.Length; i++) fields[i].Assign(row, i == key ? id : buffer[offset + i]);
+            if (id != null) identities!.Add(id, row);
+            return row;
+        }
     }
 
     public static T Map<T>(IEnumerable<KeyValuePair<string, object?>> row) where T : class

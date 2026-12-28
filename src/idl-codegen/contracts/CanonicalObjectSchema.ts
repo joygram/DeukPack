@@ -79,6 +79,9 @@ export interface CanonicalAttributes {
 }
 
 export interface CanonicalField {
+  readonly groupBoundaries?: readonly string[];
+  readonly relations?: readonly { readonly record: string; readonly field: string }[];
+  readonly foreignKey?: { readonly record: string; readonly field: string };
   readonly id: number;
   readonly schemaName: string;
   readonly cardinality: 'required' | 'optional' | 'implicit';
@@ -90,6 +93,8 @@ export interface CanonicalField {
 }
 
 export interface CanonicalRecord {
+  /** Present only on table-backed records, independent of the source declaration kind. */
+  readonly tableName?: string;
   readonly kind: 'record';
   readonly parent?: string;
   readonly declarationKind: CanonicalDeclarationKind;

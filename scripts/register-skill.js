@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 득팩 스킬 등록: skills/deukpack/SKILL.md → 에이전트별 사용자 스킬 폴더
+// 득팩 스킬 등록: skills/<name>/SKILL.md → 에이전트별 사용자 스킬 폴더
 //   Claude Code = ~/.claude/skills, Codex = ~/.codex/skills, Gemini CLI = ~/.gemini/skills
 //   대상 = 홈에 그 에이전트 폴더가 있는 것. 하나도 없으면 셋 모두
 //   npm i (전역, 프로젝트 모두) 의 postinstall, deukpack skill 명령이 부름
@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const SOURCE = path.join(ROOT, 'skills', 'deukpack', 'SKILL.md');
+const SKILLS = ['deukpack', 'dptable', 'dpsql'];
 const AGENTS = [
   { name: 'Claude Code', home: '.claude' },
   { name: 'Codex', home: '.codex' },
@@ -21,13 +21,13 @@ const AGENTS = [
 function registerSkill(homeDir = os.homedir()) {
   const present = AGENTS.filter((agent) => fs.existsSync(path.join(homeDir, agent.home)));
   const targets = present.length ? present : AGENTS;
-  return targets.map((agent) => {
-    const dir = path.join(homeDir, agent.home, 'skills', 'deukpack');
+  return targets.flatMap((agent) => SKILLS.map((name) => {
+    const dir = path.join(homeDir, agent.home, 'skills', name);
     fs.mkdirSync(dir, { recursive: true });
     const target = path.join(dir, 'SKILL.md');
-    fs.copyFileSync(SOURCE, target);
+    fs.copyFileSync(path.join(ROOT, 'skills', name, 'SKILL.md'), target);
     return `${agent.name}: ${target}`;
-  });
+  }));
 }
 
 module.exports = { registerSkill };
@@ -39,7 +39,7 @@ if (require.main === module) {
   if (postinstall && process.env.INIT_CWD && path.resolve(process.env.INIT_CWD) === path.resolve(ROOT)) process.exit(0);
   try {
     for (const line of registerSkill()) console.log(`[deukpack] skill registered: ${line}`);
-    console.log('[deukpack] tell your agent: "use the deukpack skill" (it writes the IDL, runs deukpack gen, calls the codecs)');
+    console.log('[deukpack] tell your agent: "use the deukpack skill" for IDL, "use dptable" for table readers or "use dpsql" for typed queries');
   } catch (error) {
     console.warn(`[deukpack] skill not registered (${error.message}); run: deukpack skill`);
     if (!postinstall) process.exit(1);

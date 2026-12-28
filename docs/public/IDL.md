@@ -61,8 +61,12 @@ record Node {
 ## DB 표
 
 ```deuk
+entity Owner [table:owners] {
+  1> [key] required int64 id
+}
+
 entity Item [table:items] {
-  1> [key] [fk:Owner.id] required int64 owner
+  1> [key] [fk:owners.id] required int64 owner
   2> [key] int16 slot
   3> [index] required string kind
   4> [index:by_shelf] required int32 shelf
@@ -78,7 +82,7 @@ entity Item [table:items] {
 | `[key]` | 기본 키, 하나 이상 필수. 여러 필드 = 묶음 키 |
 | `[index]`, `[index:name]` | 인덱스. 같은 이름 = 묶음 인덱스 |
 | `[unique]`, `[unique:name]` | 중복 없는 인덱스 |
-| `[fk:Entity.field]` | 다른 entity 의 키 또는 `[unique]` 필드 참조 |
+| `[fk:table.field]` | 같은 namespace의 등록된 표 이름과 단일 키 또는 `[unique]` 필드를 지정한다. `[fk:namespace.table.field]`도 허용한다. |
 
 - 태그 자리 = 필드 번호 뒤, entity 이름 뒤
 - 생성 = `--database sqlite` 또는 `deukpack.json` 의 `"database": "sqlite"`

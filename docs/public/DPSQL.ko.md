@@ -38,11 +38,18 @@ deukpack table import typed.csv --type-row --schema entry.deuk --table entries
 
 ## DpTable과 DpSql 테이블 관리
 
+레코드의 `[table]`은 이름을 snake_case로 바꾸고 `[table:item]`은 실제 표 이름을 `item`으로 지정한다. 기존 `entity`도 테이블 선언이다. 일반 레코드의 필드에 `[key]`, `[fk:item.cid]`, `[unique]`, `[index]`를 붙이면 생성이 실패한다. FK 대상은 스키마에 포함된 테이블의 단일 기본 키나 단일 고유 필드여야 하며 타입도 일치해야 한다.
+
+테이블의 전체 namespace가 논리적 DB 소속을 결정한다. `namespace game` 안에서 `[fk:item.cid]`와 `[fk:game.item.cid]`는 같은 대상을 가리킨다. `[fk:user.auth.cid]`는 대상 선언을 include해도 생성 전에 거부한다. 일반 레코드에서 값을 전달하는 데는 이 제약이 없다. 물리적인 표 이름에는 namespace를 붙이지 않는다. DB 연결은 호출자가 선택한다.
+
 - `deukpack table schema input.tsv --namespace Game.Data --record Entry --table entries --key slot,owner --out entry.deuk`
 - 초안의 물리 열 `owner, slot`은 필드 `col_1, col_2`에 연결. `--key slot,owner`의 결과는 `key = "col_2, col_1"`. 필드명 변경 시 키와 인덱스도 함께 변경
 - 헤더 타입 예시 `owner:int64`, `slot:int16`, `label:string`. 생략한 열만 정수 폭, 실수, 문자열 추론. 값의 앞자리 0이 중요한 식별자는 `string`으로 명시.
 - 복합 기본키 `key = "slot, owner"`, 복합 보조 인덱스 `index_owner_slot = "owner, slot"`. 필드 번호와 별개로 키와 바인딩 순서를 선언. `unique_<이름>`은 단건 조회 생성.
 - `deukpack table gen entry.deuk --out generated` → SQLite용 C# 테이블 관리자. `--read-only`로 `IDpSqlSource`를 받는 조회 리더 생성.
+- C# 조회 리더에서 단일 정수 또는 문자열 키는 `FindMany(source, keys)`, 보조 키는 `By필드명Many(source, keys)`로 조회한다. 고유 키는 위치별 레코드 또는 null을 반환한다. 일반 인덱스는 위치마다 기본 키 순서의 목록을 반환하고 누락이면 빈 목록을 둔다. 복합 키와 상위 행에만 키가 있는 표는 이 경로로 추정하지 않는다.
+- `ShopRow.item`에 `[fk:item.cid]`를 선언하고 `ItemRow [table:item]`의 cid가 단일 기본 키라면 `ItemRowReader.ForShopRowItem(source, offers)`가 매물 순서대로 대상 행을 반환한다. 준비된 키 사전을 첫 인자로 주면 SQL을 실행하지 않는다. 선택적 FK가 null이면 결과 위치를 유지하고 조회에서 제외한다.
+- 중복 키는 한 번만 조회한다. 기본 페이지 크기는 500이며 연결의 바인딩 한도에 맞춰 `pageSize`를 지정할 수 있다. 중복 위치가 같은 객체를 공유하므로 읽기 전용으로 다룬다. 여러 페이지에 동일한 스냅샷이 필요하면 호출자가 트랜잭션을 유지한다.
 - 기존 DpSql 빌드에 함께 생성할 때 `deukpack gen app.deuk --lang csharp --database sql --table-readers entries,items --out generated`. 물리 테이블 이름을 지정. 한 번의 생성에서 공유 행 타입과 매퍼, `dp_table_readers.cs` 출력.
 - 단일 표 복합키 조회에는 DpTable 사용. JOIN, 집계, 그룹 행의 문맥과 저장 상태를 계산하는 조회에는 DpSql 사용.
 - Node SDK의 `DpTable.importTable`은 승인된 IDL로 스칼라 헤더, 값 타입, 중복 기본키 검사. 정수 바인딩은 `bigint`, DB 트랜잭션은 호출자가 소유.

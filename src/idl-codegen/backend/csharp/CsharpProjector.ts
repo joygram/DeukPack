@@ -422,7 +422,7 @@ function collectGuards(fields: readonly CsharpFieldContext[]): readonly CsharpGu
   );
 }
 
-function namespaceOf(namespace: readonly string[], where: string): string {
+export function namespaceOf(namespace: readonly string[], where: string): string {
   if (namespace.length === 0) {
     throw new CsharpProjectionError(`${where}: namespace is empty`);
   }

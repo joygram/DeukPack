@@ -84,7 +84,10 @@ function keyedFields(record: DeukPackRecord, records: RecordFieldLookup): readon
 }
 
 function projectKeyFieldNames(record: DeukPackRecord, records: RecordFieldLookup): readonly string[] {
-  const declared = record.keyFieldNames ?? [];
+  const tagged = record.fields.filter(f => f.deukBracketAttributes?.some(t => t.trim().toLowerCase() === 'key'));
+  if (tagged.length && record.keyFieldNames?.length)
+    throw new CanonicalProjectionError(record.name + ': its key is declared twice, by [key] and by the key annotation');
+  const declared = tagged.length ? tagged.map(f => f.name) : record.keyFieldNames ?? [];
   const fieldNames = new Set(keyedFields(record, records).map((field) => field.name));
 
   for (const keyName of declared) {
@@ -222,18 +225,51 @@ function projectEnumValues(source: DeukPackEnum, rule: EnumTextRule): CanonicalE
   return Object.freeze(values);
 }
 
+function projectTableName(record: DeukPackRecord): string | undefined {
+  const legacy = record.declarationKind === 'entity';
+  if (!legacy && record.declarationKind !== 'record') return undefined;
+  const tags = (record.deukBracketAttributes ?? []).filter(t => /^table\s*(?::|$)/i.test(t.trim()));
+  const name = fqnShortName(record.name);
+  if (!tags.length) return legacy ? name : undefined;
+  if (tags.length > 1) throw new CanonicalProjectionError(record.name + ': more than one [table:...]');
+  const tag = tags[0]!;
+  if (!tag.includes(':')) return toSnakeCase(name);
+  const raw = tag.slice(tag.indexOf(':') + 1).trim();
+  const physical = raw.startsWith('"') ? JSON.parse(raw) : raw;
+  if (!physical) throw new CanonicalProjectionError(record.name + ': [table] needs a name');
+  return physical;
+}
+
 export function projectRecord(
   record: DeukPackRecord,
   records: RecordFieldLookup = { fields: () => undefined, enumMember: () => undefined },
 ): CanonicalRecord {
   const namespace = projectNamespace(record.namespace, record.name, `record ${record.name}`);
 
+  const tableName = projectTableName(record);
+  for (const field of record.fields) {
+    const at = record.name + '.' + field.name;
+    const tags = (field.deukBracketAttributes ?? []).map(t => t.split(':')[0]!.trim().toLowerCase());
+    const relation = tags.find(t => ['key', 'fk', 'unique', 'index'].includes(t));
+    if (relation && tableName === undefined)
+      throw new CanonicalProjectionError(at + ': [' + relation + '] requires [table] or entity');
+    for (const tag of ['key', 'fk']) {
+      if (tags.filter(t => t === tag).length > 1)
+        throw new CanonicalProjectionError(at + ': duplicate [' + tag + ']');
+    }
+    if ((tags.includes('key') || record.keyFieldNames?.includes(field.name)) && field.presence === 'optional')
+      throw new CanonicalProjectionError(at + ': a key is not optional');
+  }
   const lookupAnnotations = Object.entries(record.annotations ?? {})
     .filter(([name]) => /^(?:index|unique)_/.test(name));
+  if (tableName === undefined && record.declarationKind !== 'table' &&
+      (record.keyFieldNames?.length || lookupAnnotations.length))
+    throw new CanonicalProjectionError(record.name + ': table key or index requires [table] or entity');
 
   return Object.freeze({
     kind: 'record',
     declarationKind: projectDeclarationKind(record),
+    ...(tableName !== undefined ? { tableName } : {}),
     name: fqnShortName(record.name),
     qualifiedName: buildQualifiedName(record.name, namespace),
     namespace,
@@ -272,6 +308,104 @@ export function projectEnum(source: DeukPackEnum, rule: EnumTextRule = DEFAULT_E
 
 export interface ProjectSchemaOptions {
   readonly enumText?: EnumTextRule;
+}
+
+/** Sparse groups restart on every header, including a repeated value or a parent header. */
+export function tableGroups(record: DeukPackRecord) {
+  const groups = new Map<string, {name: string; field: string; parent?: string; boundaries: string[]}>();
+  const note = record.annotations?.['row_groups'];
+  if (note === undefined) return [];
+  if (projectTableName(record) === undefined) throw new CanonicalProjectionError(record.name + ': row_groups requires a table');
+  for (const part of note.split(',')) {
+    const [, name, field, parent] = /^(\w+)\s*=\s*(\w+)(?:\s+in\s+(\w+))?$/.exec(part.trim()) ?? [];
+    if (!name || !field || groups.has(name) || !record.fields.some(f => f.name === field) ||
+        (parent && !groups.has(parent)) || [...groups.values()].some(g => g.field === field))
+      throw new CanonicalProjectionError(record.name + ': invalid row group ' + part);
+    const boundaries = [field, ...(parent ? groups.get(parent)!.boundaries : [])];
+    groups.set(name, {name, field, ...(parent ? {parent} : {}), boundaries});
+  }
+  return [...groups.values()];
+}
+
+/** Existing table annotations describe joins. Only [fk] imposes referential integrity. */
+export function tableRelations(record: DeukPackRecord) {
+  const result: {column: string; table: string; key: string; fk: boolean}[] = [];
+  const add = (column: string, target: string, fk: boolean) => {
+    const dot = target.lastIndexOf('.');
+    if (!record.fields.some(f => f.name === column) || dot < 1 || !target.slice(dot + 1))
+      throw new CanonicalProjectionError(record.name + ': invalid relation ' + column + ' -> ' + target);
+    const table = target.slice(0, dot), key = target.slice(dot + 1);
+    result.push({column, table, key, fk});
+  };
+  const note = record.annotations?.['relations'];
+  if (note !== undefined) for (const entry of note.split(',')) {
+    const pair = entry.split('->').map(v => v.trim());
+    if (pair.length !== 2) throw new CanonicalProjectionError(record.name + ': invalid relation ' + entry);
+    add(pair[0]!, pair[1]!, false);
+  }
+  for (const field of record.fields) for (const tag of field.deukBracketAttributes ?? []) {
+    if (!/^fk\s*(?::|$)/i.test(tag.trim())) continue;
+    const raw = tag.slice(tag.indexOf(':') + 1).trim();
+    add(field.name, raw.startsWith('"') ? JSON.parse(raw) : raw, true);
+  }
+  return result;
+}
+
+// Resolve after all declarations so forward references use the same rules as backward references.
+function resolveRelations(records: readonly CanonicalRecord[], sources: readonly DeukPackRecord[]): readonly CanonicalRecord[] {
+  const tables = new Map<string, CanonicalRecord>();
+  for (const row of records) {
+    if (row.tableName === undefined) continue;
+    const name = [...row.namespace, row.tableName].join('.');
+    const previous = tables.get(name);
+    if (previous)
+      throw new CanonicalProjectionError(previous.qualifiedName + ' and ' + row.qualifiedName + ' are both table ' + name);
+    tables.set(name, row);
+  }
+  return records.map((row, index) => {
+    const declarations = tableRelations(sources[index]!);
+    const groups = tableGroups(sources[index]!);
+    if (!declarations.length && !groups.length) return row;
+    if (row.tableName === undefined) throw new CanonicalProjectionError(row.name + ': relations require a table');
+    const fields = row.fields.map(field => {
+      const links = declarations.filter(link => link.column === field.schemaName);
+      const boundaries = groups.find(g => g.field === field.schemaName)?.boundaries;
+      if (boundaries) field = Object.freeze({...field, groupBoundaries: Object.freeze(boundaries)});
+      if (!links.length) return field;
+      const targets = new Set<string>();
+      const resolved = links.map(link => {
+        const owner = link.table;
+        const tag = (link.fk ? 'fk:' : '') + owner + '.' + link.key;
+        const target = tables.get(owner.includes('.') ? owner : [...row.namespace, owner].join('.'));
+        const key = target?.fields.find(f => f.schemaName === link.key);
+        const at = row.qualifiedName + '.' + field.schemaName + ' [' + tag + ']';
+        if (!target || !key)
+          throw new CanonicalProjectionError(at + ' names no field on a registered table (expected [fk:table.field] or [fk:namespace.table.field])');
+        // Includes make types visible without changing the database that owns each table.
+        if (row.namespace.join('.') !== target.namespace.join('.'))
+          throw new CanonicalProjectionError(at + ' crosses database namespaces: ' +
+            row.namespace.join('.') + ' -> ' + target.namespace.join('.'));
+        const primary = target.keyFieldNames.length === 1 && target.keyFieldNames[0] === key.schemaName;
+        const unique = key.attributes.neutral.some(t => t.trim().toLowerCase() === 'unique') ||
+          Object.entries(target.lookupAnnotations ?? {}).some(([name, value]) =>
+            name.startsWith('unique_') && value.trim() === key.schemaName);
+        if (link.fk && !primary && !unique)
+          throw new CanonicalProjectionError(at + ' is neither the whole key nor [unique]');
+        const a = field.type, b = key.type;
+        if (!(a.kind === 'scalar' && b.kind === 'scalar' && a.scalar === b.scalar ||
+              a.kind === 'enum' && b.kind === 'enum' && a.typeName === b.typeName ||
+              a.kind === 'logical' && b.kind === 'logical' && a.logical === b.logical))
+          throw new CanonicalProjectionError(at + ' is of another type');
+        const identity = target.qualifiedName + '.' + key.schemaName;
+        if (targets.has(identity)) throw new CanonicalProjectionError(at + ': duplicate relation');
+        targets.add(identity);
+        return Object.freeze({ record: target.qualifiedName, field: key.schemaName });
+      });
+      const fk = links.findIndex(link => link.fk);
+      return Object.freeze({ ...field, relations: Object.freeze(resolved), ...(fk < 0 ? {} : { foreignKey: resolved[fk]! }) });
+    });
+    return Object.freeze({ ...row, fields: Object.freeze(fields) });
+  });
 }
 
 export function projectCanonicalSchema(ast: DeukPackAST, options: ProjectSchemaOptions = {}): CanonicalObjectSchema {
@@ -326,5 +460,5 @@ export function projectCanonicalSchema(ast: DeukPackAST, options: ProjectSchemaO
     }
     owner.set(one.sourceModule, namespace);
   }
-  return Object.freeze({ records: Object.freeze(records), enums: Object.freeze(enums) });
+  return Object.freeze({ records: Object.freeze(resolveRelations(records, ast.records)), enums: Object.freeze(enums) });
 }

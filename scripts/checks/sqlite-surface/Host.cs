@@ -5,7 +5,7 @@ using System.Linq;
 using Store;
 
 // Writes and reads real SQLite files through the generated code. Exit 0 = every expectation held.
-internal static class Host
+internal static partial class Host
 {
     private static int _checks;
     private static readonly List<string> Problems = new List<string>();
@@ -43,6 +43,7 @@ internal static class Host
 
     private static int Main(string[] args)
     {
+        BatchChecks();
         var file = Path.Combine(args[0], "store.db");
         File.Delete(file);
         using (var db = DpSqlite.Open(file))

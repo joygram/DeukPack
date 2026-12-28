@@ -1,5 +1,6 @@
 // The SQLite surface: declarations it refuses, outputs it leaves alone, and real files written and read by the
 // generated C#.
+import { planSqlite } from '../../../src/idl-codegen/database/SqlitePlan';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
@@ -14,6 +15,63 @@ const SQLITE_PACKAGE: readonly [string, string] = ['SQLitePCLRaw.lib.e_sqlite3',
 const base = { templateRoot, serializer: true, gateArtifacts: false };
 
 const problems: string[] = [];
+const relations = loadSchemaFromSource(`namespace sample
+record ShopLine [table] (relations = "id -> detail.parent_id") {
+  1> [key] int32 id
+  2> [index] [fk:item.cid] optional int32 item
+  3> [fk:item.cid] optional int32 currency
+}
+struct ItemRow [table:item] {
+  1> [key] int32 cid
+}
+struct Packet { 1> int32 item }
+record Detail [table] {
+  1> [key] int32 id
+  2> int32 parent_id
+}
+`, 'relations.deuk');
+// Both tables exist and have matching keys. Only database ownership differs.
+const scopeDir = path.join(STAGE, 'namespaces');
+fs.mkdirSync(scopeDir, { recursive: true });
+fs.writeFileSync(path.join(scopeDir, 'user.deuk'), `namespace user
+struct Auth [table] { 1> [key] int32 cid }
+`);
+const gameFile = path.join(scopeDir, 'game.deuk');
+const game = `include "user.deuk"
+namespace game
+struct Auth [table:local_auth] { 1> [key] int32 cid }
+struct Item [table] {
+  1> [key] int32 cid
+  2> [fk:game.local_auth.cid] int32 auth_cid
+}
+struct Packet { 1> int32 auth_cid }
+`;
+fs.writeFileSync(gameFile, game);
+const local = loadSchema(gameFile).records.find(r => r.qualifiedName === 'game.Item');
+if (local?.fields[1]?.foreignKey?.record !== 'game.Auth') problems.push('qualified local FK');
+fs.writeFileSync(gameFile, game.replace('struct Auth [table:local_auth]', 'struct Account [table:local_auth]'));
+const renamed = loadSchema(gameFile);
+if (planSqlite(renamed).find(t => t.name === 'item')?.foreignKeys[0]?.table !== 'local_auth')
+  problems.push('record rename changed physical FK');
+fs.writeFileSync(gameFile, game.replace('fk:game.local_auth', 'fk:user.auth'));
+try {
+  loadSchema(gameFile);
+  problems.push('cross-database FK accepted');
+} catch (error) {
+  const message = (error as Error).message;
+  if (!message.includes('game.Item.auth_cid') || !message.includes('game -> user'))
+    problems.push('unexpected cross-database diagnostic: ' + message);
+}
+const shop = relations.records[0]!;
+if (shop.declarationKind !== 'record' || shop.tableName !== 'shop_line' ||
+    relations.records[1]!.declarationKind !== 'record' || relations.records[1]!.tableName !== 'item' ||
+    relations.records[2]!.tableName !== undefined) problems.push('table attribute changed record identity');
+const link = shop.fields[1]!.foreignKey;
+if (shop.keyFieldNames.join() !== 'id' || link?.record !== 'sample.ItemRow' || link.field !== 'cid' ||
+    relations.records[2]!.fields[0]!.foreignKey) problems.push('table property resolution');
+const ddl = planSqlite(relations);
+if (ddl.length !== 3 || ddl[0]!.foreignKeys.length !== 2 || !ddl[2]!.lookups.some(l => !l.unique && l.columns[0]?.name === "parent_id") || ddl[0]!.name !== 'shop_line' || ddl[1]!.name !== 'item' ||
+    ddl[0]!.foreignKeys[0]?.table !== 'item') problems.push('table name or physical reference');
 const schema = loadSchema(path.join(ROOT, 'test', 'fixtures', 'idl', 'store.deuk'));
 const plain = generate(schema, 'csharp', base);
 const files = generate(schema, 'csharp', { ...base, database: 'sqlite' });
@@ -29,6 +87,16 @@ for (const token of ['GetProperty', 'System.Reflection', 'DpSchema', 'DpSet(', '
 
 const entity = (fields: string, more = ''): string => `namespace bad\n${more}\nentity A {\n${fields}\n}\n`;
 const REFUSED: readonly (readonly [string, string, string])[] = [
+  ['missing join table', 'namespace bad\nentity A (relations = "id -> missing.id") { 1> [key] int32 id }', 'names no field'],
+  ['missing source column', 'namespace bad\nentity A (relations = "absent -> A.id") { 1> [key] int32 id }', 'invalid relation'],
+  ['duplicate join', 'namespace bad\nentity A (relations = "id -> A.id, id -> A.id") { 1> [key] int32 id }', 'duplicate relation'],
+  ['key outside table', 'namespace bad\nstruct Plain { 1> [key] int32 id }', 'requires [table]'],
+  ['fk outside table', 'namespace bad\nstruct Plain { 1> [fk:B.id] int32 id }', 'requires [table]'],
+  ['foreign namespace missing', entity('1> [key] [fk:other.B.id] int32 x', 'entity B { 1> [key] int32 id }'), 'names no field'],
+  ['record name is not a table alias', entity('1> [key] [fk:ItemRow.cid] int32 x', 'record ItemRow [table:item] { 1> [key] int32 cid }'), 'names no field on a registered table'],
+  ['ordinary target', entity('1> [key] [fk:B.id] int32 x', 'struct B { 1> int32 id }'), 'names no field'],
+  ['partial key', entity('1> [key] [fk:b.id] int32 x', 'struct B [table] { 1> [key] int32 id\n2> [key] int32 slot }'), 'neither the whole key'],
+  ['integer widths', entity('1> [key] [fk:B.id] int32 x', 'entity B { 1> [key] int64 id }'), 'of another type'],
   ['no entity', 'namespace bad\nrecord A { 1> int32 x }\n', 'declares no entity'],
   ['no key', entity('1> int32 x'), 'no [key] field'],
   ['an optional key', entity('1> [key] optional int32 x'), 'a key is not optional'],
@@ -36,7 +104,7 @@ const REFUSED: readonly (readonly [string, string, string])[] = [
   ['a list column', entity('1> [key] int32 x\n2> list<int32> y'), 'a list is not a column'],
   ['a record column', entity('1> [key] int32 x\n2> required B y', 'record B { 1> int32 z }'), 'a record is not a column'],
   ['a uint64 column', entity('1> [key] int32 x\n2> uint64 y'), 'uint64 does not fit'],
-  ['a reference to nothing', entity('1> [key] int32 x\n2> [fk:B.id] int32 y'), 'names no field of an entity'],
+  ['a reference to nothing', entity('1> [key] int32 x\n2> [fk:B.id] int32 y'), 'names no field on a registered table'],
   ['a reference to a loose field', entity('1> [key] int32 x\n2> [fk:B.z] int32 y', 'entity B { 1> [key] int32 id\n2> int32 z }'), 'neither the whole key'],
   ['a reference of another type', entity('1> [key] int32 x\n2> [fk:B.id] string y', 'entity B { 1> [key] int32 id }'), 'of another type'],
   ['one index of two kinds', entity('1> [key] int32 x\n2> [index:i] int32 y\n3> [unique:i] int32 z'), 'both [index] and [unique]'],
@@ -76,7 +144,10 @@ const file = (name: string, content: string): OutputFile => ({ artifact: 'projec
 // the generated field-by-field comparison of two records, which only gates get
 const comparisons = generate(schema, 'csharp', { ...base, gateArtifacts: true }).filter((one) => one.path.endsWith('.diff.cs'));
 const library = put('lib', [...files, ...comparisons, file('store.csproj', libraryProject())]);
+const batchReaders = generate(relations, 'csharp', { ...base, database: 'sql', tableReaders: true });
 const host = put('host', [
+  ...batchReaders,
+  file('Batch.cs', fs.readFileSync(path.join(__dirname, 'Batch.cs'), 'utf8')),
   file('Host.cs', fs.readFileSync(path.join(__dirname, 'Host.cs'), 'utf8')),
   file('host.csproj', hostProject(path.join('..', 'lib', 'store.csproj'), [SQLITE_PACKAGE])),
 ]);

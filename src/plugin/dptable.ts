@@ -1,3 +1,4 @@
+export { tableRelations, tableGroups } from '../idl-codegen/contracts/projectCanonicalSchema';
 import { parse } from 'csv-parse/sync';
 import { join } from 'node:path';
 import { generate, loadSchema, loadSchemaFromSource } from '../idl-codegen/Generator';

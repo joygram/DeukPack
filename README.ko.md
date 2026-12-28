@@ -5,9 +5,21 @@
 <h1 align="center">DeukPack</h1>
 
 <p align="center"><b>AI 코딩 에이전트용 코드 생성 CLI, 공유 DTO, 바이너리 직렬화, C# SQL 매핑</b><br>
-Codex, Claude Code, Gemini CLI용 <a href="skills/deukpack/SKILL.md">deukpack 스킬</a> 포함</p>
+Codex, Claude Code, Gemini CLI용 스킬 <a href="skills/deukpack/SKILL.md">deukpack</a>, <a href="skills/dptable/SKILL.md">dptable</a>, <a href="skills/dpsql/SKILL.md">dpsql</a></p>
 
-## DeukPack 3.5.6에서 DpTable과 DpSql은 어떻게 다를까?
+## 상점 상품 100개, 아이템 조회는 한 번
+
+상품 100개가 아이템 12종을 참조한다면? `ShopRow.item`에 `[fk:item.cid]`를 붙이면 DpTable이 C# 조회 메서드를 생성해요.
+
+```csharp
+var items = ItemRowReader.ForShopRowItem(source, offers);
+```
+
+- **SQL 1회**로 서로 다른 키 12개만 조회. 기본 페이지 크기는 500개. 결과는 상품 순서대로 100칸, 누락된 아이템은 해당 자리에 `null`.
+- **키 사전이 있으면 SQL 0회**. 사전을 `source` 자리에 전달하면 중복 제거와 순서 복원 코드도 생략 가능.
+- **판매량 집계도 타입으로**. DpSql이 `SUM(quantity) AS total`에 맞춰 결과 타입과 매핑 생성. 별칭 변경 후 다시 생성하면 이전 속성을 쓰는 곳을 C# 빌드에서 발견.
+
+## DeukPack 3.5.7에서 DpTable과 DpSql은 어떻게 다를까?
 
 - **DpTable**은 테이블 정의를 읽고, 저장된 행을 키로 찾거나 저장하는 코드를 만든다. 기본키 조회마다 SQL을 쓸 필요가 없다.
 - **DpSql**은 직접 작성한 SQL과 DB 스키마를 읽고, 조회 메서드와 결과 타입을 만든다. 합계처럼 테이블에 없는 값도 결과에 담을 수 있다.
@@ -472,7 +484,7 @@ Go 작업자 8개, 중첩 Bundles 100,000회 왕복 및 잘린 입력 100,000건
 
 ## AI 에이전트
 
-- `npm i deukpack` → 프로젝트, 전역 설치 시 득팩 스킬 자동 등록
+- `npm i deukpack` → 프로젝트, 전역 설치 시 스킬 3종 자동 등록
 - Claude Code `~/.claude/skills/`, Codex `~/.codex/skills/`, Gemini CLI `~/.gemini/skills/`
 - 대상 = 홈에 있는 에이전트. 하나도 없으면 셋 모두
 - 스킬 내용 → IDL 작성, 타입 생성, 언어별 코덱 호출법
